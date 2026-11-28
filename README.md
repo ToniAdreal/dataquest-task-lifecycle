@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2240 tests, all local
+npm test   # 2250 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1487,7 +1487,14 @@ dying as a bare `TypeError` or silently answering: `totalPaidOut()`,
 the first non-task entry, and `payoutMismatch()` throws
 `invalid payoutMismatch: task must be a TaskLifecycle` on a task that
 is not a task-shaped object — a string batch used to silently answer
-0, and a plain `{}` used to silently answer `undefined`.
+0, and a plain `{}` used to silently answer `undefined`. Since
+backlog #1459, `totalPaidOut()` and `totalQuoted()` also reject a
+task id appearing twice in the batch —
+`invalid totalPaidOut: duplicate task "<id>"` /
+`invalid totalQuoted: duplicate task "<id>"` — checked before any
+figure is summed, so the same task passed twice can never double a
+settlement total; the check covers every task regardless of state,
+the same rule `summarizeTaskSettlements()` already applies.
 
 The batch form of the owed half is `totalQuoted()`: it sums the last
 `ACCEPT` quote across `PAID` tasks in integer minor units, the exact
@@ -2950,7 +2957,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2240 tests covering the happy path, reject→resubmit
+`npm test` runs 2250 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

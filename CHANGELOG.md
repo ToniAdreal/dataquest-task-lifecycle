@@ -11,6 +11,20 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Duplicate-task guard for `totalPaidOut()` / `totalQuoted()`
+  (2026-11-28, backlog #1459): a task id appearing twice in the
+  batch throws `invalid totalPaidOut: duplicate task "<id>"` /
+  `invalid totalQuoted: duplicate task "<id>"` before any figure is
+  summed, so the same task passed twice can never double a
+  settlement total. The check covers every task regardless of state
+  and runs before the overflow gate, mirroring the
+  `summarizeTaskSettlements()` rule (backlog #1324).
+  `test/totalPaidOutTotalQuotedDuplicates.test.ts` (10 cases) pins
+  both functions: same object twice, two objects sharing one id,
+  non-PAID duplicates, duplicates beside distinct tasks, first
+  repeated id named, distinct-task totals unchanged, empty/single
+  batches unchanged, and duplicate-before-overflow on both halves.
+
 - End-to-end replay rejection for `verifyPayoutWebhookStrict`
   (2026-11-28, backlog #1456):
   `test/verifyPayoutWebhookStrictReplay.test.ts` (5 cases) pins the

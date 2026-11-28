@@ -2364,12 +2364,34 @@ function assertTask(task: unknown, fnName: string): asserts task is TaskLifecycl
  * array`, and a non-task entry throws naming its index — a string
  * batch used to iterate its characters and silently answer 0 ("zero
  * paid out"), and a `null` entry died as a bare `TypeError`. See
- * {@link assertTaskBatch} for the shape the guard checks.
+ * {@link assertTaskBatch} for the shape the guard checks. Since
+ * backlog #1459, a task id appearing twice in the batch also throws
+ * `invalid totalPaidOut: duplicate task "<id>"` before any figure is
+ * summed — the same task counted twice would double its settled
+ * amount in the total; the check covers every task regardless of
+ * state, mirroring {@link summarizeTaskSettlements} (#1324).
  *
  * Pure: reads the tasks, never mutates or dispatches.
  */
 export function totalPaidOut(tasks: readonly TaskLifecycle[]): number {
   assertTaskBatch(tasks, "totalPaidOut");
+  // A task id may appear only once in the batch (backlog #1459): the
+  // same task passed twice would otherwise be counted twice and
+  // double its settled amount in the total. Checked before any figure
+  // is summed, so the duplicate-task error is the one the caller sees
+  // even when the batch also carries an overflowing amount — and it
+  // covers every task regardless of state, mirroring
+  // summarizeTaskSettlements (#1324): a duplicated id is a caller
+  // bug, not a total detail.
+  const seenTaskIds = new Set<string>();
+  for (const task of tasks) {
+    if (seenTaskIds.has(task.id)) {
+      throw new Error(
+        `invalid totalPaidOut: duplicate task ${JSON.stringify(task.id)}`,
+      );
+    }
+    seenTaskIds.add(task.id);
+  }
   let totalMinorUnits = 0;
   for (const task of tasks) {
     if (task.state !== "PAID") continue;
@@ -2480,12 +2502,31 @@ export function totalPaidOut(tasks: readonly TaskLifecycle[]): number {
  * {@link assertTaskBatch} guard as {@link totalPaidOut} — a non-array
  * batch throws `invalid totalQuoted: tasks must be an array`, and a
  * non-task entry throws naming its index. A string batch used to
- * silently answer 0 the same way.
+ * silently answer 0 the same way. Since backlog #1459, a task id
+ * appearing twice in the batch also throws
+ * `invalid totalQuoted: duplicate task "<id>"` before any figure is
+ * summed — the same task counted twice would double its quoted
+ * amount; the check covers every task regardless of state, mirroring
+ * {@link summarizeTaskSettlements} (#1324).
  *
  * Pure: reads the tasks, never mutates or dispatches.
  */
 export function totalQuoted(tasks: readonly TaskLifecycle[]): number {
   assertTaskBatch(tasks, "totalQuoted");
+  // Same duplicate-task pre-scan as totalPaidOut (backlog #1459):
+  // the same task passed twice would otherwise be counted twice and
+  // double its quoted amount in the total. Checked before any figure
+  // is summed, covering every task regardless of state, mirroring
+  // summarizeTaskSettlements (#1324).
+  const seenTaskIds = new Set<string>();
+  for (const task of tasks) {
+    if (seenTaskIds.has(task.id)) {
+      throw new Error(
+        `invalid totalQuoted: duplicate task ${JSON.stringify(task.id)}`,
+      );
+    }
+    seenTaskIds.add(task.id);
+  }
   let totalMinorUnits = 0;
   for (const task of tasks) {
     if (task.state !== "PAID") continue;
