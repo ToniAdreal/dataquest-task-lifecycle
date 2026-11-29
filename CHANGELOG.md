@@ -248,6 +248,28 @@ change type; no entry describes a feature that is not in the history.
 
 ### Fixed
 
+- Payout webhook signing now canonicalizes with sorted keys
+  (2026-11-29, backlog #1465): `canonicalJson` was a bare
+  `JSON.stringify`, i.e. insertion order, so a receiver that rebuilt
+  the payload object in a different key order (a `JSON.parse` plus
+  respread, or a field-by-field rebuild) produced different bytes and
+  failed verification despite identical semantics — a false
+  rejection. The signer now sorts object keys recursively (arrays
+  keep their order; non-finite numbers and `undefined` values are
+  refused rather than silently normalized), mirroring the dedupe
+  snapshot canonicalizer, and the built payload literal is
+  constructed in that same sorted order, so `JSON.stringify` of a
+  built payload is still exactly the signed bytes. The wire format
+  changes (sorted instead of literal order): raw bytes captured
+  before this change no longer verify against signatures minted
+  after it. `test/payoutWebhookCanonicalKeyOrder.test.ts` (10 cases)
+  pins the fix — reordered-object and nested-reorder verification,
+  the old wire bytes failing, tamper rejection, array-order
+  sensitivity, non-finite/`undefined` fail-closed, and the delivered
+  body being exactly the canonical signed bytes — and the two
+  hand-signed freshness fixtures now declare their bodies in
+  canonical order. The test count rises by ten (2250 to 2260 tests).
+
 - `buildPayoutWebhook` now derives its default `eventId` deterministically
   from the settlement evidence (2026-11-26, backlog #1426): the default was
   `crypto.randomUUID()`, so two independent builds of the same PAID task

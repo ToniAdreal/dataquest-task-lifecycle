@@ -79,13 +79,13 @@ test("maximal payload: exact field set, canonical order, and signed bytes (snaps
   });
   const { payload, signature } = buildPayoutWebhook(task, "s3cr3t", FIXED);
   assert.deepEqual(Object.keys(payload), [
-    "event",
-    "taskId",
-    "payoutRef",
-    "payoutAmount",
-    "quotedAmount",
     "at",
+    "event",
     "eventId",
+    "payoutAmount",
+    "payoutRef",
+    "quotedAmount",
+    "taskId",
   ]);
   assert.deepEqual(payload, {
     event: "PAYOUT_COMPLETE",
@@ -98,10 +98,12 @@ test("maximal payload: exact field set, canonical order, and signed bytes (snaps
   });
   // The canonical serialization IS the signed byte string: pin it
   // byte-for-byte so any future field addition/removal/reorder is a
-  // deliberate, test-visible change.
+  // deliberate, test-visible change. Keys are in canonical (sorted)
+  // order — the wire form since backlog #1465, when the signer
+  // stopped using insertion order.
   assert.equal(
     JSON.stringify(payload),
-    '{"event":"PAYOUT_COMPLETE","taskId":"task-fieldset","payoutRef":"xfer-fs1","payoutAmount":100,"quotedAmount":120,"at":"2026-10-12T10:58:00.000Z","eventId":"evt-fieldset-1"}',
+    '{"at":"2026-10-12T10:58:00.000Z","event":"PAYOUT_COMPLETE","eventId":"evt-fieldset-1","payoutAmount":100,"payoutRef":"xfer-fs1","quotedAmount":120,"taskId":"task-fieldset"}',
   );
   assert.equal(verifyPayoutWebhook(JSON.stringify(payload), signature, "s3cr3t"), true);
 });
@@ -109,10 +111,10 @@ test("maximal payload: exact field set, canonical order, and signed bytes (snaps
 test("minimal payload: exact field set when no history field is recorded", () => {
   const task = toPaid("task-fieldset-bare");
   const { payload, signature } = buildPayoutWebhook(task, "s3cr3t", FIXED);
-  assert.deepEqual(Object.keys(payload), ["event", "taskId", "at", "eventId"]);
+  assert.deepEqual(Object.keys(payload), ["at", "event", "eventId", "taskId"]);
   assert.equal(
     JSON.stringify(payload),
-    '{"event":"PAYOUT_COMPLETE","taskId":"task-fieldset-bare","at":"2026-10-12T10:58:00.000Z","eventId":"evt-fieldset-1"}',
+    '{"at":"2026-10-12T10:58:00.000Z","event":"PAYOUT_COMPLETE","eventId":"evt-fieldset-1","taskId":"task-fieldset-bare"}',
   );
   assert.equal(verifyPayoutWebhook(JSON.stringify(payload), signature, "s3cr3t"), true);
 });
@@ -124,11 +126,11 @@ test("partial payloads: each optional field alone lands in its canonical slot", 
     FIXED,
   ).payload;
   assert.deepEqual(Object.keys(refOnly), [
-    "event",
-    "taskId",
-    "payoutRef",
     "at",
+    "event",
     "eventId",
+    "payoutRef",
+    "taskId",
   ]);
   const amountOnly = buildPayoutWebhook(
     toPaid("task-fs-amount", { payoutAmount: 7 }),
@@ -136,11 +138,11 @@ test("partial payloads: each optional field alone lands in its canonical slot", 
     FIXED,
   ).payload;
   assert.deepEqual(Object.keys(amountOnly), [
-    "event",
-    "taskId",
-    "payoutAmount",
     "at",
+    "event",
     "eventId",
+    "payoutAmount",
+    "taskId",
   ]);
   const quoteOnly = buildPayoutWebhook(
     toPaid("task-fs-quote", { quoted: 9 }),
@@ -148,11 +150,11 @@ test("partial payloads: each optional field alone lands in its canonical slot", 
     FIXED,
   ).payload;
   assert.deepEqual(Object.keys(quoteOnly), [
-    "event",
-    "taskId",
-    "quotedAmount",
     "at",
+    "event",
     "eventId",
+    "quotedAmount",
+    "taskId",
   ]);
 });
 
@@ -228,7 +230,7 @@ test("the field set itself is signed: stripping or adding a key fails verificati
   );
   assert.equal(
     verifyPayoutWebhook(
-      raw.replace('{"event"', '{"extra":"x","event"'),
+      raw.replace('{"at"', '{"extra":"x","at"'),
       signature,
       "s3cr3t",
     ),
@@ -263,11 +265,11 @@ test("omission rule: a quote-only history omits the settled keys and still verif
   } as unknown as TaskLifecycle;
   const { payload, signature } = buildPayoutWebhook(stub, "s3cr3t", FIXED);
   assert.deepEqual(Object.keys(payload), [
-    "event",
-    "taskId",
-    "quotedAmount",
     "at",
+    "event",
     "eventId",
+    "quotedAmount",
+    "taskId",
   ]);
   assert.ok(!("payoutRef" in payload) && !("payoutAmount" in payload));
   assert.equal(verifyPayoutWebhook(JSON.stringify(payload), signature, "s3cr3t"), true);

@@ -71,13 +71,13 @@ test("payload carries quotedAmount from the ACCEPT entry, in canonical key order
   const { payload, signature } = buildPayoutWebhook(task, "s3cr3t", FIXED);
   assert.equal(payload.quotedAmount, 120);
   assert.deepEqual(Object.keys(payload), [
-    "event",
-    "taskId",
-    "payoutRef",
-    "payoutAmount",
-    "quotedAmount",
     "at",
+    "event",
     "eventId",
+    "payoutAmount",
+    "payoutRef",
+    "quotedAmount",
+    "taskId",
   ]);
   assert.equal(verifyPayoutWebhook(JSON.stringify(payload), signature, "s3cr3t"), true);
   // Same-source cross-check: the webhook quote is exactly the quote
@@ -112,12 +112,12 @@ test("no quote on the ACCEPT entry omits the whole key and still verifies", () =
   const { payload, signature } = buildPayoutWebhook(task, "s3cr3t", FIXED);
   assert.ok(!("quotedAmount" in payload));
   assert.deepEqual(Object.keys(payload), [
-    "event",
-    "taskId",
-    "payoutRef",
-    "payoutAmount",
     "at",
+    "event",
     "eventId",
+    "payoutAmount",
+    "payoutRef",
+    "taskId",
   ]);
   assert.equal(verifyPayoutWebhook(JSON.stringify(payload), signature, "s3cr3t"), true);
   assert.equal(payoutMismatch(task), undefined, "no quote, no in-repo mismatch either");

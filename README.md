@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2250 tests, all local
+npm test   # 2260 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1677,6 +1677,12 @@ locally, without querying the sender's store. Each field follows the
 same advisory omission rule: when its source entry carries no value,
 the key is omitted entirely (legacy `PAID` tasks keep building
 unchanged), and every present field is covered by the signature. The
+signed bytes are the canonical JSON serialization of the payload:
+object keys sorted recursively (arrays keep their order), so a
+receiver that rebuilds the payload object in a different key order
+still verifies — verify over the raw body bytes when you have them,
+and over the parsed object only in-process. The wire form is the
+sorted order, not the field order the payload is documented in. The
 payload only carries the data — whether a `quotedAmount` /
 `payoutAmount` difference is a problem, and what to do about it,
 remains the receiver's adjudication. Opt-in gate: pass
@@ -2957,7 +2963,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2250 tests covering the happy path, reject→resubmit
+`npm test` runs 2260 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
@@ -3063,7 +3069,7 @@ negated settled total, no-payout-amount quoteless case, empty batch,
 non-PAID exclusion), cent-exact multi-task sums,
 and purity with rehydrated tasks, and the payout
 webhook carrying the same derived quote (`quotedAmount`: canonical
-key order after `payoutAmount`, signature-covered with tamper
+(sorted) key order — after `payoutRef` —, signature-covered with tamper
 rejection, whole-key omission when the last ACCEPT entry is quoteless,
 zero quote not omitted, and last-ACCEPT-wins cross-checked against
 `payoutMismatch` on the same histories)), and the batch settlement

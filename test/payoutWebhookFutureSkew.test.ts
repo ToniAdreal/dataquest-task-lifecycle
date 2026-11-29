@@ -231,11 +231,13 @@ test("maxAgeMs and maxFutureSkewMs together form a two-sided window", () => {
 });
 
 test("unparseable at with only maxFutureSkewMs set fails closed; without it the signature decides", () => {
+  // Declared in canonical (sorted) key order, so JSON.stringify(bad)
+  // is exactly the signed bytes (backlog #1465).
   const bad: PayoutWebhookPayload = {
-    event: "PAYOUT_COMPLETE",
-    taskId: "task-bad-at-skew",
     at: "banana",
+    event: "PAYOUT_COMPLETE",
     eventId: "evt-bad-at-skew",
+    taskId: "task-bad-at-skew",
   };
   const body = JSON.stringify(bad);
   const sig = signBodyString(body);

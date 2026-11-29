@@ -245,11 +245,13 @@ test("tampered at fails on the signature check, before any freshness gate", () =
 });
 
 test("invalid at with maxAgeMs fails closed; without it the signature alone decides", () => {
+  // Declared in canonical (sorted) key order, so JSON.stringify(bad)
+  // is exactly the signed bytes (backlog #1465).
   const bad: PayoutWebhookPayload = {
-    event: "PAYOUT_COMPLETE",
-    taskId: "task-bad-at",
     at: "banana",
+    event: "PAYOUT_COMPLETE",
     eventId: "evt-bad-at",
+    taskId: "task-bad-at",
   };
   const body = JSON.stringify(bad);
   const sig = signBodyString(body);

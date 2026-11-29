@@ -14,7 +14,7 @@ import {
  *  - buildPayoutWebhook only accepts PAID tasks; the payload derives
  *    everything from the task's audit history (the PAYOUT_COMPLETE entry
  *    that moved it to PAID) — nothing is invented
- *  - payload has a fixed literal key order, eventId defaults to the
+ *  - payload has a canonical (sorted) key order, eventId defaults to the
  *    deterministic settlement-evidence derivation (backlog #1426),
  *    and injected eventId/now values make signatures byte-deterministic
  *  - verifyPayoutWebhook returns true only for an exact HMAC-SHA256 match
@@ -43,16 +43,16 @@ function toPaid(id: string, opts: { payoutRef?: string; payoutAmount?: number } 
   return t;
 }
 
-test("payload derives everything from the audit history, in fixed key order", () => {
+test("payload derives everything from the audit history, in canonical (sorted) key order", () => {
   const task = toPaid("task-042", { payoutRef: "xfer-88f2", payoutAmount: 10098.5 });
   const { payload, signature } = buildPayoutWebhook(task, "s3cr3t");
   assert.deepEqual(Object.keys(payload), [
-    "event",
-    "taskId",
-    "payoutRef",
-    "payoutAmount",
     "at",
+    "event",
     "eventId",
+    "payoutAmount",
+    "payoutRef",
+    "taskId",
   ]);
   assert.equal(payload.event, "PAYOUT_COMPLETE");
   assert.equal(payload.taskId, "task-042");
@@ -211,7 +211,7 @@ test("bad injected options throw configuration errors", () => {
 test("PAID task with no ref/amount still builds, fields omitted", () => {
   const task = toPaid("task-bare");
   const { payload, signature } = buildPayoutWebhook(task, "s3cr3t");
-  assert.deepEqual(Object.keys(payload), ["event", "taskId", "at", "eventId"]);
+  assert.deepEqual(Object.keys(payload), ["at", "event", "eventId", "taskId"]);
   assert.ok(!("payoutRef" in payload) && !("payoutAmount" in payload));
   assert.equal(verifyPayoutWebhook(JSON.stringify(payload), signature, "s3cr3t"), true);
 });

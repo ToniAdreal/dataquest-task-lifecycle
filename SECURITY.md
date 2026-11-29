@@ -184,8 +184,9 @@ webhook signatures (`src/settlementWebhook.ts`).
   `timingSafeEqual`; malformed signatures return `false` rather than
   throwing, so hostile input cannot turn verification into an
   unhandled exception. Verify over the raw body bytes — the object
-  overload re-stringifies with a fixed key order for in-process
-  convenience, but raw bytes are the transport-safe path. An empty
+  overload re-stringifies with sorted (canonical) key order, so a
+  receiver that rebuilds the payload object in a different key order
+  still verifies, but raw bytes are the transport-safe path. An empty
   secret (positional, or any entry of `secrets`) is a caller
   configuration error and throws; passing both the positional secret
   and `secrets` also throws. **Signatures do not expire on their own:**

@@ -30,9 +30,10 @@
  * - Secret distribution is the caller's responsibility. Whoever holds the
  *   secret can forge signatures; store it like any other API credential.
  * - `verifyPayoutWebhook` should run over the raw request body bytes. A
- *   parsed object is re-stringified (byte-identical in-process because the
- *   payload is built with a fixed literal key order), but raw bytes are
- *   the transport-safe path. Verification is signature-only by default;
+ *   parsed object is re-stringified in canonical form (keys sorted
+ *   recursively, so a receiver that rebuilds the payload object in a
+ *   different key order still verifies), but raw bytes are the
+ *   transport-safe path. Verification is signature-only by default;
  *   an opt-in `maxAgeMs` freshness window additionally bounds replays of
  *   legitimately-signed old payloads, and an opt-in `maxFutureSkewMs`
  *   bounds how far in the future a payload `at` may lie, but receivers
@@ -116,10 +117,10 @@ export interface PayoutWebhookPayload {
    * `quotedAmount` and `payoutAmount` is a problem, and what to do
    * about it, remains the receiver's adjudication. The `| undefined`
    * is deliberate: a receiver-side caller may strip the field
-   * explicitly (`{ ...payload, quotedAmount: undefined }`, which drops
-   * the key on re-stringification), and that tampered body must verify
-   * as `false`, never throw — the same rule `payoutRef`/`payoutAmount`
-   * follow.
+   * explicitly (`{ ...payload, quotedAmount: undefined }`, which the
+   * canonicalizer refuses as a non-JSON value), and that tampered
+   * body must verify as `false`, never throw — the same rule
+   * `payoutRef`/`payoutAmount` follow.
    */
   quotedAmount?: number | undefined;
   /** ISO-8601 timestamp of when the payload was built. */
@@ -294,14 +295,47 @@ function assertObjectInput(
 }
 
 /**
- * Fixed-literal-key-order serialization. The payload object is constructed
- * below with one literal key order (`event`, `taskId`, `payoutRef`,
- * `payoutAmount`, `quotedAmount`, `at`, `eventId`), so `JSON.stringify` is
- * deterministic; the same deterministic serialization is what the signature
- * covers.
+ * Canonical JSON for payout webhook signing: object keys sorted
+ * recursively (so a receiver that rebuilds the payload object in a
+ * different key order still verifies — the old bare `JSON.stringify`
+ * was insertion order, so a reordered rebuild failed verification
+ * despite identical semantics), array order preserved (reordering
+ * entries would change the signed document, so it must change the
+ * signature), and primitives via `JSON.stringify`. A non-JSON value
+ * (notably `undefined`, which `JSON.stringify` would silently drop,
+ * and non-finite numbers, which it would silently coerce to `null`)
+ * throws instead of being silently normalized — a signature computed
+ * over a silently altered document would be worse than no signature.
+ * Same shape as the sibling `canonicalJsonForSnapshot` used for
+ * dedupe snapshot MACing; the two stay separate functions because
+ * their error context differs (webhook signing vs snapshot MACing).
+ * `buildPayoutWebhook` constructs the payload literal in this same
+ * sorted order, so `JSON.stringify(payload)` of a built payload is
+ * exactly the signed bytes.
  */
-function canonicalJson(payload: PayoutWebhookPayload): string {
-  return JSON.stringify(payload);
+function canonicalJson(value: unknown): string {
+  if (value === null) return "null";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value))
+      throw new Error(
+        "cannot verify payout webhook: cannot canonicalize a non-finite number for signing",
+      );
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string" || typeof value === "boolean")
+    return JSON.stringify(value);
+  if (Array.isArray(value))
+    return `[${value.map((entry) => canonicalJson(entry)).join(",")}]`;
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    return `{${keys
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",")}}`;
+  }
+  throw new Error(
+    `cannot verify payout webhook: cannot canonicalize a non-JSON value of type ${typeof value} for signing`,
+  );
 }
 
 function sign(body: string, secret: string | Buffer): string {
@@ -462,17 +496,20 @@ export function buildPayoutWebhook(
     );
   }
   const quotedAmount = quotedAmountFromHistory(task);
-  // Fixed literal key order — this order IS the signed serialization.
+  // Canonical (sorted) key order — this order IS the signed
+  // serialization, so JSON.stringify(payload) is exactly the signed
+  // bytes. Conditional keys slot into their sorted positions, so the
+  // order holds whichever optional fields are present.
   const payload: PayoutWebhookPayload = {
+    at,
     event: "PAYOUT_COMPLETE",
-    taskId: task.id,
-    ...(complete?.payoutRef !== undefined ? { payoutRef: complete.payoutRef } : {}),
+    eventId,
     ...(complete?.payoutAmount !== undefined
       ? { payoutAmount: complete.payoutAmount }
       : {}),
+    ...(complete?.payoutRef !== undefined ? { payoutRef: complete.payoutRef } : {}),
     ...(quotedAmount !== undefined ? { quotedAmount } : {}),
-    at,
-    eventId,
+    taskId: task.id,
   };
   const signature = sign(canonicalJson(payload), secret);
   return { payload, signature };
@@ -819,13 +856,17 @@ export interface VerifyPayoutWebhookOptions {
  * a field.
  *
  * Prefer passing the raw body `string`; a parsed object is re-stringified
- * (fine in-process, but raw bytes are the safe transport path).
+ * in canonical form (keys sorted recursively, so a receiver that
+ * rebuilds the payload object in a different key order still
+ * verifies — fine in-process, but raw bytes are the safe transport
+ * path).
  * Malformed signatures return `false` rather than throwing, so a hostile
  * input can never turn verification into an unhandled exception. The same
- * holds for an object body that cannot be serialized (a `BigInt` value,
- * a circular reference, a throwing `toJSON`): it returns `false` instead
- * of throwing — such a body could never have produced a matching
- * signature. The comparison runs in constant time (`timingSafeEqual`).
+ * holds for an object body that cannot be canonicalized (a `BigInt` value,
+ * a non-finite number, an `undefined` value, a circular reference): it
+ * returns `false` instead of throwing — such a body could never have
+ * produced a matching signature. The comparison runs in constant time
+ * (`timingSafeEqual`).
  *
  * Note: `eventId` is not validated separately by default — it is part
  * of the signed body, so any tampering with it breaks the signature
@@ -988,11 +1029,14 @@ export function verifyPayoutWebhook(
   }
   const match = /^sha256=([0-9a-f]{64})$/.exec(signature);
   if (!match) return false;
-  // An object body that cannot be serialized (BigInt values, circular
-  // references, a throwing toJSON) can never have produced a matching
-  // signature: fail closed as `false`, never throw. `JSON.stringify`
-  // throws `TypeError` for BigInt/circular inputs and rethrows whatever
-  // a hostile `toJSON` throws, so the catch must be untyped. String
+  // An object body that cannot be canonicalized (BigInt values,
+  // non-finite numbers, `undefined` values, circular references)
+  // can never have produced a matching signature: fail closed as
+  // `false`, never throw. `canonicalJson` throws on those shapes
+  // (a circular reference exhausts the stack as a `RangeError`),
+  // so the catch must be untyped. A `toJSON` on the body is ignored
+  // by the recursive walk — only own enumerable keys are read — so
+  // a hostile one cannot smuggle bytes in or throw out. String
   // bodies bypass serialization entirely and are unaffected.
   let bodyString: string;
   if (typeof body === "string") {
@@ -1325,9 +1369,9 @@ export interface PayoutEventDedupeSignedSnapshotEnvelope {
  * instead of being silently normalized — a MAC computed over a
  * silently altered document would be worse than no MAC.
  * Same semantics as the sibling escrow `SettlementEventDedupe`
- * signed snapshot's canonical form. (Named distinctly from the
- * payload-shaped `canonicalJson` above, which only handles
- * `PayoutWebhookPayload`.)
+ * signed snapshot's canonical form, and as the payload-signing
+ * `canonicalJson` above (same shape, different error context:
+ * snapshot MACing here, webhook signing there).
  */
 function canonicalJsonForSnapshot(value: unknown): string {
   if (value === null) return "null";
