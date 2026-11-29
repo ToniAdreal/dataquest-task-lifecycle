@@ -124,6 +124,7 @@ import {
   diffTaskSnapshots,
   diffTaskSettlementsSummaries,
   verifyPayoutWebhook,
+  verifyPayoutWebhookStrict,
   type TaskEvent,
   type TaskHistoryEntry,
   type TaskState,
@@ -1027,6 +1028,11 @@ Payout webhook event-id gate (verifyPayoutWebhook with { requireEventId: true } 
   with the gate: keyed verifies: true; keyless verifies: false (fail-closed — a signed-but-keyless notification would leave a receiver that deduplicates on eventId with no key, silently defeating replay detection)
   without the gate (legacy default): keyed verifies: true; keyless verifies: true (the gate is opt-in — a keyless payload still verifies on its signature alone)
 
+Payout webhook strict verification (verifyPayoutWebhookStrict applies all three gates by default — 5-minute maxAgeMs, 60-second maxFutureSkewMs, requireEventId):
+  notification (main task DEMO-001, fixed signing time <timestamp>): eventId evt_demo_strict_webhook signed with the demo secret; strict defaults: maxAgeMs 300000 ms (5 minutes), maxFutureSkewMs 60000 ms (60 seconds), requireEventId true — the secret itself is never printed
+  fresh: receiver now <timestamp> (1 minute after signing) -> verifies: true; stale replay fails closed: receiver now <timestamp> (10 minutes after signing, same body and signature) -> verifies: false (the signature alone still verifies: true — only the strict age gate rejects it, so a captured webhook cannot be replayed past the 5-minute window)
+  keyless fails closed: the same payload with eventId dropped and re-signed over its own bytes, receiver now <timestamp> -> verifies: false (the default requireEventId gate leaves a receiver that deduplicates on eventId with no key — strict is the recommended receiver path, not signature-only verification)
+
 Payout reference enforcement (requirePayoutRef: true rejects a PAYOUT_COMPLETE that carries no payoutRef):
   enforced task DEMO-024 (constructed with requirePayoutRef: true, driven to PAYOUT_PENDING under fixed timestamps): PAYOUT_COMPLETE without a payoutRef -> rejected: "payout reference required: PAYOUT_COMPLETE must carry a non-empty payoutRef when requirePayoutRef is enabled"; state after rejection: PAYOUT_PENDING, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
   enforced task with the reference: PAYOUT_COMPLETE with payoutRef "xfer-demo-require-ref" at <timestamp> -> PAID; history last entry: seq 8 PAYOUT_COMPLETE payoutRef=xfer-demo-require-ref (the audit trail now names the transfer the settlement claims)
@@ -1289,7 +1295,7 @@ Caller string length limits (dispatch actor, webhook eventId, task id, dispatch 
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1127);
+  assert.equal(lines.length, 1132);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5148,7 +5154,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1127);
+  assert.equal(out.trimEnd().split("\n").length, 1132);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -7800,6 +7806,163 @@ test("demo shows the payout webhook event-id gate segment in-process: keyed veri
     ) > gateAt,
     "payout reference enforcement segment must follow the payout webhook event-id gate segment",
   );
+});
+
+test("demo shows the payout webhook strict verification segment in-process: fresh verifies, stale and keyless fail closed under the three default gates", async () => {
+  const {
+    task,
+    strictWebhook,
+    strictFresh,
+    strictStale,
+    strictStaleSignatureOnly,
+    strictKeyless,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // Hand-written expectations — written out here from the
+  // verifyPayoutWebhookStrict docs in
+  // src/settlementWebhook.ts and
+  // test/verifyPayoutWebhookStrict.test.ts /
+  // test/verifyPayoutWebhookStrictReplay.test.ts, never
+  // derived by calling verifyPayoutWebhookStrict itself.
+  assert.equal(strictWebhook.payload.taskId, "DEMO-001");
+  assert.equal(strictWebhook.payload.event, "PAYOUT_COMPLETE");
+  assert.equal(strictWebhook.payload.eventId, "evt_demo_strict_webhook");
+  assert.equal(strictWebhook.payload.at, "2026-03-28T11:00:00.000Z");
+  assert.equal(strictWebhook.payload.payoutRef, "xfer-88f2");
+  assert.equal(strictWebhook.payload.payoutAmount, 10098.5);
+  assert.equal(strictFresh, true);
+  assert.equal(strictStale, false);
+  assert.equal(strictStaleSignatureOnly, true);
+  assert.equal(strictKeyless, false);
+  // Independent checks built in the test — the demo segment
+  // is not self-certifying: a fresh keyed notification and
+  // its keyless copy built here from the demo's PAID task
+  // under the same pinned time reproduce every verdict on
+  // their own (the scripts from the strict tests).
+  const independent = buildPayoutWebhook(task, DEMO_WEBHOOK_SECRET, {
+    eventId: "evt-test-strict-webhook",
+    now: new Date("2026-03-28T11:00:00.000Z"),
+  });
+  const independentBody = JSON.stringify(independent.payload);
+  const { eventId: _dropped, ...independentKeylessPayload } =
+    independent.payload;
+  const independentKeylessBody = JSON.stringify(independentKeylessPayload);
+  const independentKeylessSignature =
+    "sha256=" +
+    createHmac("sha256", DEMO_WEBHOOK_SECRET)
+      .update(independentKeylessBody, "utf8")
+      .digest("hex");
+  assert.equal(
+    verifyPayoutWebhookStrict(
+      independentBody,
+      independent.signature,
+      DEMO_WEBHOOK_SECRET,
+      { now: new Date("2026-03-28T11:01:00.000Z") },
+    ),
+    true,
+    "fresh inside the default 5-minute window verifies",
+  );
+  assert.equal(
+    verifyPayoutWebhookStrict(
+      independentBody,
+      independent.signature,
+      DEMO_WEBHOOK_SECRET,
+      { now: new Date("2026-03-28T11:05:00.000Z") },
+    ),
+    true,
+    "age exactly the default maxAgeMs is inclusive",
+  );
+  assert.equal(
+    verifyPayoutWebhookStrict(
+      independentBody,
+      independent.signature,
+      DEMO_WEBHOOK_SECRET,
+      { now: new Date("2026-03-28T11:05:00.001Z") },
+    ),
+    false,
+    "one millisecond past the default window fails",
+  );
+  assert.equal(
+    verifyPayoutWebhookStrict(
+      independentBody,
+      independent.signature,
+      DEMO_WEBHOOK_SECRET,
+      { now: new Date("2026-03-28T11:10:00.000Z") },
+    ),
+    false,
+    "10 minutes after signing fails closed under the default window",
+  );
+  assert.equal(
+    verifyPayoutWebhook(
+      independentBody,
+      independent.signature,
+      DEMO_WEBHOOK_SECRET,
+    ),
+    true,
+    "without any gate the same stale signature still verifies",
+  );
+  assert.equal(
+    verifyPayoutWebhookStrict(
+      independentKeylessBody,
+      independentKeylessSignature,
+      DEMO_WEBHOOK_SECRET,
+      { now: new Date("2026-03-28T11:01:00.000Z") },
+    ),
+    false,
+    "signed-but-keyless fails closed under the default requireEventId gate",
+  );
+  // The segment follows the payout webhook event-id gate
+  // segment and prints its lines verbatim (the payout
+  // reference enforcement segment follows it).
+  const strictAt = text.indexOf(
+    "Payout webhook strict verification (verifyPayoutWebhookStrict applies all three gates by default — 5-minute maxAgeMs, 60-second maxFutureSkewMs, requireEventId):",
+  );
+  assert.ok(
+    strictAt >
+      text.indexOf(
+        "Payout webhook event-id gate (verifyPayoutWebhook with { requireEventId: true } rejects a validly signed notification that carries no eventId):",
+      ),
+    "payout webhook strict verification segment must follow the payout webhook event-id gate segment",
+  );
+  for (const line of [
+    "  notification (main task DEMO-001, fixed signing time 2026-03-28T11:00:00.000Z): eventId evt_demo_strict_webhook signed with the demo secret; strict defaults: maxAgeMs 300000 ms (5 minutes), maxFutureSkewMs 60000 ms (60 seconds), requireEventId true — the secret itself is never printed",
+    "  fresh: receiver now 2026-03-28T11:01:00.000Z (1 minute after signing) -> verifies: true; stale replay fails closed: receiver now 2026-03-28T11:10:00.000Z (10 minutes after signing, same body and signature) -> verifies: false (the signature alone still verifies: true — only the strict age gate rejects it, so a captured webhook cannot be replayed past the 5-minute window)",
+    "  keyless fails closed: the same payload with eventId dropped and re-signed over its own bytes, receiver now 2026-03-28T11:01:00.000Z -> verifies: false (the default requireEventId gate leaves a receiver that deduplicates on eventId with no key — strict is the recommended receiver path, not signature-only verification)",
+  ]) {
+    assert.ok(text.includes(line), `missing strict verification line: ${line}`);
+  }
+  assert.ok(
+    text.indexOf(
+      "Payout reference enforcement (requirePayoutRef: true rejects a PAYOUT_COMPLETE that carries no payoutRef):",
+    ) > strictAt,
+    "payout reference enforcement segment must follow the payout webhook strict verification segment",
+  );
+});
+
+test("demo payout webhook strict verification segment is deterministic: two runs print byte-identical strict lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf("Payout webhook strict verification (verifyPayoutWebhookStrict applies all three gates by default — 5-minute maxAgeMs, 60-second maxFutureSkewMs, requireEventId):"),
+      ls.indexOf("Payout reference enforcement (requirePayoutRef: true rejects a PAYOUT_COMPLETE that carries no payoutRef):") - 1,
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + notification / fresh-stale / keyless lines;
+  // every value in the segment is a fixed literal (fixed
+  // signing time, injected receiver clocks, pinned
+  // defaults), so no normalization is needed — the
+  // signature itself is asserted in-process above, not
+  // printed here.
+  assert.equal(segA.length, 4);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.deepEqual(a.strictWebhook, b.strictWebhook);
+  assert.equal(a.strictFresh, b.strictFresh);
+  assert.equal(a.strictStale, b.strictStale);
+  assert.equal(a.strictStaleSignatureOnly, b.strictStaleSignatureOnly);
+  assert.equal(a.strictKeyless, b.strictKeyless);
 });
 
 test("demo shows the payout reference enforcement segment in-process: ref-less completion rejected, referenced completion settles, default stays advisory", async () => {

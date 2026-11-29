@@ -11,6 +11,26 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Strict payout webhook segment in the CLI demo
+  (2026-11-29, backlog #1474): `npm run demo` now shows the
+  recommended receiver path `verifyPayoutWebhookStrict` — one
+  fixed notification from the main task at a pinned signing
+  time (2026-03-28T11:00:00.000Z, eventId
+  `evt_demo_strict_webhook`) verified under injected receiver
+  clocks: fresh (1 minute after signing) it verifies, 10
+  minutes after signing it fails closed even though the
+  signature alone still verifies, and the same payload with
+  `eventId` dropped and re-signed over its own bytes fails
+  closed at the fresh clock. `DemoResult` gains
+  `strictWebhook`, `strictFresh`, `strictStale`,
+  `strictStaleSignatureOnly`, and `strictKeyless`, and the
+  demo asserts the hand-pinned contract in-process.
+  `test/demo.test.ts` (2 cases) pins the segment: the
+  in-process verdicts with independent rebuilds (including
+  the inclusive 5-minute boundary) and the byte-identical
+  two-run determinism, plus the golden output lines. The
+  test count rises by two (2266 to 2268 tests).
+
 - Symmetric downgrade guard for `verifyPayoutWebhookStrict`
   (2026-11-29, backlog #1468): explicitly passing
   `maxFutureSkewMs: undefined` together with `requireEventId: false`

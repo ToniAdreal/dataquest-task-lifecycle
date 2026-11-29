@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2266 tests, all local
+npm test   # 2268 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -492,7 +492,16 @@ verifies with and without the opt-in `requireEventId`
 gate, the keyless one fails closed under the gate and
 still verifies without it (the legacy default) — the
 dedupe-key guard, shown instead of only asserted by the
-requireEventId tests. — and a closing payout reference enforcement
+requireEventId tests. — and a payout webhook strict verification
+segment that runs one fixed notification from the main task at
+a pinned signing time through `verifyPayoutWebhookStrict`
+under injected receiver clocks: fresh (1 minute after signing)
+it verifies, 10 minutes after signing it fails closed even
+though the signature alone still verifies, and the same
+payload with `eventId` dropped and re-signed over its own
+bytes fails closed at the fresh clock — the three-gates-on
+recommended receiver path, shown instead of only asserted by
+the verifyPayoutWebhookStrict tests. — and a closing payout reference enforcement
 segment that drives a dedicated task constructed with
 `requirePayoutRef: true` to PAYOUT_PENDING under fixed
 timestamps: its `PAYOUT_COMPLETE` without a `payoutRef`
@@ -2964,7 +2973,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2266 tests covering the happy path, reject→resubmit
+`npm test` runs 2268 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
