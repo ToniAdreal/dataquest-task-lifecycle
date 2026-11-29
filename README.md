@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2268 tests, all local
+npm test   # 2282 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2803,6 +2803,50 @@ trace, advances under the allowlisted actors, runs its uncovered
 events actor-less, and a policy-free task arbitrates actor-less
 exactly as before.
 
+## Arbitration evidence
+
+An arbitration ruling is a moderator trust decision: the audit log
+records who ruled, when, and which way — but by default not on what
+basis. `dispatch("ARBITRATE_APPROVE" | "ARBITRATE_REJECT", { evidence })`
+attaches an evidence reference (a dispute case id, a ticket URL, an
+attestation hash) to the ruling's audit entry, so a later review can
+tell an evidenced ruling from an unevidenced one. Evidence is
+arbitration-only: any other event carrying it throws
+`invalid dispatch options: evidence only allowed on
+ARBITRATE_APPROVE/ARBITRATE_REJECT events, got …` up front, before
+anything mutates. The reference must be a non-empty string of at most
+32,768 characters (`MAX_EVIDENCE_LENGTH`, exported); `parseHistory()`
+(and hence `fromJSON()` / `fromHistory()` and the NDJSON import)
+applies the same bar, so a reference on a non-arbitration entry — or
+an empty, non-string, or overlong one — in a stored log is rejected,
+never silently accepted. Evidence is covered by the audit hash chain:
+rewriting the cited reference on a persisted entry breaks
+`verifyHistoryChain`. It also joins the idempotency fingerprint, so a
+retry under the same key citing different evidence is a different
+dispatch (`dispatch conflict`), not a silent no-op.
+
+Deployments that need every ruling to cite its basis can opt in to
+the gate: constructing the task with
+`new TaskLifecycle(id, { requireArbitrationEvidence: true })` makes an
+arbitration dispatch without `evidence` throw
+`arbitration evidence required: dispatch("…") requires a non-empty
+evidence reference when requireArbitrationEvidence is enabled`
+(checked after the transition/RBAC/budget checks, before the
+idempotency key is consumed — a rejected dispatch leaves no trace and
+consumes nothing). Unlike the payout/actor gates, this switch is pure
+instance configuration: it is NEVER written into the `toJSON()`
+snapshot, so a restored task always starts gate-off and the gate must
+be re-enabled explicitly (`fromJSON(snapshot,
+{ requireArbitrationEvidence: true })` or `fromHistory(id, history,
+{ requireArbitrationEvidence: true })`).
+
+Honest caveat: requiring evidence cannot verify the evidence is real
+or supports the ruling — the library cannot check the cited case, and
+a moderator could cite a bogus reference. The gate only guarantees the
+audit trail records what was cited, mirroring
+escrow-state-machine-ts's `requireVerifyEvidence` gate for
+`VERIFY_PASS`.
+
 ## Dispatch subscriptions
 
 `dispatch()` has an in-process notification seam — the starting point
@@ -2973,7 +3017,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2268 tests covering the happy path, reject→resubmit
+`npm test` runs 2282 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

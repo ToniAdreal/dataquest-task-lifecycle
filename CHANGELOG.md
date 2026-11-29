@@ -11,6 +11,29 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Arbitration evidence reference with opt-in gate (2026-11-29,
+  backlog #1480): `dispatch("ARBITRATE_APPROVE" |
+  "ARBITRATE_REJECT", { evidence })` records the cited basis (a
+  dispute case id, a ticket URL, an attestation hash) on the ruling's
+  audit entry; evidence is arbitration-only (any other event carrying
+  it throws `invalid dispatch options: …`), a non-empty string of at
+  most 32,768 characters (`MAX_EVIDENCE_LENGTH`, exported), covered
+  by the audit hash chain and bound into the idempotency fingerprint,
+  and `parseHistory()` / `parseSnapshot()` reject smuggled or
+  malformed evidence fail-closed. `TaskLifecycleOptions.
+  requireArbitrationEvidence` (default off) refuses an unevidenced
+  ruling with `arbitration evidence required: …` before the
+  idempotency key is consumed; unlike the payout/actor gates the flag
+  is pure instance configuration, never written into the `toJSON()`
+  snapshot, so a restored task starts gate-off and re-enables it via
+  `fromJSON` / `fromHistory` options. Mirrors
+  escrow-state-machine-ts's `requireVerifyEvidence` gate for
+  `VERIFY_PASS`. `test/arbitrationEvidence.test.ts` (14 cases) pins
+  the gate, the arbitration-only rule, the shape cap, the
+  snapshot-excluded flag, the parser rejections, the idempotency
+  binding, and the hash-chain coverage. The test count rises by
+  fourteen (2268 to 2282 tests).
+
 - `verifyPayoutWebhookStrict` benchmark row (2026-11-29, backlog #1477):
   `npm run bench` now measures the recommended receiver path on its
   own row — one timed pass is a single `verifyPayoutWebhookStrict`

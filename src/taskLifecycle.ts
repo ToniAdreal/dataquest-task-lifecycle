@@ -28,6 +28,27 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 export const MAX_NOTE_LENGTH = 32_768;
 
 /**
+ * Maximum arbitration-evidence length accepted by dispatch() and
+ * parseHistory().
+ *
+ * Rationale: evidence is a reference, not a payload — a dispute case
+ * id, a ticket URL, or an attestation hash is normally tens of
+ * characters — so the same 32,768-character ceiling as
+ * {@link MAX_NOTE_LENGTH} is deliberately generous: it keeps a single
+ * evidence reference well under ~128 KiB worst case while leaving
+ * orders of magnitude of headroom over any honest identifier. The cap
+ * is enforced at the same two points as the note cap (`dispatch()` and
+ * the snapshot/history parser), so an oversized reference can neither
+ * be written by the live path nor smuggled in through a rehydrated
+ * snapshot, and it can never inflate the append-only history or the
+ * signed snapshot envelope that serializes it verbatim. Callers that
+ * need to point at a larger artifact should store it out-of-band and
+ * reference it by ID. Mirrors escrow-state-machine-ts's
+ * `MAX_EVIDENCE_LENGTH` (same value, same enforcement points).
+ */
+export const MAX_EVIDENCE_LENGTH = 32_768;
+
+/**
  * Maximum payoutRef length accepted by dispatch(), parseHistory(), and
  * reconcilePayouts().
  *
@@ -3438,6 +3459,25 @@ export interface TaskHistoryEntry {
    */
   quotedAmount?: number;
   /**
+   * Reference to the evidence behind an arbitration decision — a
+   * dispute case id, a ticket URL, an attestation hash — recorded on
+   * `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` entries via
+   * `dispatch(event, { evidence })`. Evidence is a reference, not a
+   * verdict: the library cannot verify that the referenced evidence is
+   * real or that it supports the decision; it only guarantees the
+   * audit trail records what the moderator cited, so a later review
+   * can tell an evidenced ruling from an unevidenced one. Only
+   * arbitration entries may carry it — `dispatch()` and
+   * `parseHistory()` both reject `evidence` on any other event, so a
+   * stray reference can neither be written nor smuggled back in
+   * through an untrusted log. At most
+   * {@link MAX_EVIDENCE_LENGTH} characters (see
+   * {@link DispatchOptions}). When the task was constructed with
+   * {@link TaskLifecycleOptions.requireArbitrationEvidence}, an
+   * arbitration dispatch without one is refused outright.
+   */
+  evidence?: string;
+  /**
    * Hash-chain link to the previous audit entry (see the "Audit-history
    * hash chain" section). `dispatch()` writes both fields on every
    * entry: `prevHash` is the previous entry's `hash` (the genesis
@@ -3638,6 +3678,27 @@ export type RolePolicy = Partial<Record<TaskEvent, string[]>>;
  * it on a history-only rebuild. Invalid values throw
  * `invalid option: …` at construction.
  *
+ * `requireArbitrationEvidence` is an optional boolean (default
+ * `false`): when `true`, `dispatch("ARBITRATE_APPROVE")` and
+ * `dispatch("ARBITRATE_REJECT")` without an `evidence` reference throw
+ * `arbitration evidence required: …` and append nothing. This is the
+ * opt-in up-front counterpart to the advisory default, under which an
+ * unevidenced ruling is legal and the entry simply omits the evidence
+ * — for audit regimes where a moderator's ruling must cite its basis,
+ * so a later review can tell an evidenced ruling from an unevidenced
+ * one. Requiring evidence cannot verify the evidence is real or
+ * supports the ruling — arbitration is a moderator trust decision,
+ * and the library cannot check the cited case — it only guarantees
+ * the audit trail records what was cited. Unlike `requirePayoutRef`,
+ * the switch is pure instance configuration: it is NEVER written into
+ * the `toJSON()` snapshot, so a rehydrated task restores gate-off and
+ * must be re-enabled explicitly (`fromJSON(snapshot,
+ * { requireArbitrationEvidence: true })` or `fromHistory(id, history,
+ * { requireArbitrationEvidence: true })`). Mirrors
+ * escrow-state-machine-ts's `EscrowOptions.requireVerifyEvidence`
+ * (backlog #78) for the `VERIFY_PASS` gate. Invalid values throw
+ * `invalid option: …` at construction.
+ *
  * `auditSecret` is an optional secret (string or Buffer) that upgrades
  * the audit-history hash chain from plain SHA-256 to HMAC-SHA256
  * (keyed mode): every entry's `hash` becomes
@@ -3668,6 +3729,7 @@ export interface TaskLifecycleOptions {
   requirePayoutAmount?: boolean;
   requireExactPayout?: boolean;
   requireActor?: boolean;
+  requireArbitrationEvidence?: boolean;
   idempotencyKeys?: string[];
   idempotencyKeyFingerprints?: Record<string, IdempotencyFingerprint>;
   auditSecret?: AuditSecret;
@@ -3710,6 +3772,7 @@ const TASK_OPTION_FIELDS = new Set([
   "requirePayoutAmount",
   "requireExactPayout",
   "requireActor",
+  "requireArbitrationEvidence",
   "idempotencyKeys",
   "idempotencyKeyFingerprints",
   "auditSecret",
@@ -3737,6 +3800,7 @@ const DISPATCH_OPTION_FIELDS = new Set([
   "payoutRef",
   "payoutAmount",
   "quotedAmount",
+  "evidence",
   "idempotencyKey",
   "expectedSeq",
 ]);
@@ -3776,6 +3840,19 @@ function assertRequireActor(value: unknown, tag: string): boolean {
   if (typeof value !== "boolean") {
     throw new Error(
       `${tag}: requireActor must be a boolean, got ${String(value)}`,
+    );
+  }
+  return value;
+}
+
+function assertRequireArbitrationEvidence(
+  value: unknown,
+  tag: string,
+): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") {
+    throw new Error(
+      `${tag}: requireArbitrationEvidence must be a boolean, got ${String(value)}`,
     );
   }
   return value;
@@ -3823,7 +3900,11 @@ function assertIdempotencyKeys(
  * The dispatch a consumed idempotency key is bound to (backlog #1424):
  * the event it first executed, plus the payload fields that identify
  * that execution — `actor`, `payoutRef`, `payoutAmount`,
- * `quotedAmount`, each recorded only when the dispatch carried it.
+ * `quotedAmount`, `evidence`, each recorded only when the dispatch
+ * carried it. `evidence` belongs here for the same reason `payoutRef`
+ * does: the cited basis identifies the arbitration decision, so a
+ * retry citing different evidence is a different dispatch, not a
+ * redelivery of the first ruling.
  * `at` and `expectedSeq` are deliberately NOT part of the fingerprint:
  * a legitimate retry may legitimately carry a fresh timestamp or a
  * fresh seq, and binding those would turn a retry into a conflict.
@@ -3843,6 +3924,7 @@ export interface IdempotencyFingerprint {
   payoutRef?: string;
   payoutAmount?: number;
   quotedAmount?: number;
+  evidence?: string;
 }
 
 /** Whitelist of {@link IdempotencyFingerprint} field names. */
@@ -3852,6 +3934,7 @@ const IDEMPOTENCY_FINGERPRINT_FIELDS = new Set([
   "payoutRef",
   "payoutAmount",
   "quotedAmount",
+  "evidence",
 ]);
 
 /**
@@ -3872,6 +3955,7 @@ function buildIdempotencyFingerprint(
     fingerprint.payoutAmount = opts.payoutAmount;
   if (opts?.quotedAmount !== undefined)
     fingerprint.quotedAmount = opts.quotedAmount;
+  if (opts?.evidence !== undefined) fingerprint.evidence = opts.evidence;
   return fingerprint;
 }
 
@@ -3892,7 +3976,8 @@ function sameIdempotencyFingerprint(
     a.actor === b.actor &&
     a.payoutRef === b.payoutRef &&
     a.payoutAmount === b.payoutAmount &&
-    a.quotedAmount === b.quotedAmount
+    a.quotedAmount === b.quotedAmount &&
+    a.evidence === b.evidence
   );
 }
 
@@ -4012,6 +4097,19 @@ function assertIdempotencyKeyFingerprints(
         );
       }
       fingerprint.quotedAmount = raw.quotedAmount;
+    }
+    if (raw.evidence !== undefined) {
+      if (typeof raw.evidence !== "string" || raw.evidence.length === 0) {
+        throw new Error(
+          `${tag}: idempotencyKeyFingerprints[${JSON.stringify(key)}] evidence must be a non-empty string, got ${JSON.stringify(raw.evidence)}`,
+        );
+      }
+      if (raw.evidence.length > MAX_EVIDENCE_LENGTH) {
+        throw new Error(
+          `${tag}: idempotencyKeyFingerprints[${JSON.stringify(key)}] evidence must be at most ${MAX_EVIDENCE_LENGTH} characters, got ${raw.evidence.length}`,
+        );
+      }
+      fingerprint.evidence = raw.evidence;
     }
     fingerprints.set(key, fingerprint);
   }
@@ -4280,6 +4378,20 @@ export interface DispatchOptions {
    * Conventionally attached to `ACCEPT`, the moment the price is agreed.
    */
   quotedAmount?: number;
+  /**
+   * Reference to the evidence behind an arbitration decision
+   * ({@link TaskHistoryEntry.evidence}). Only accepted on
+   * `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` — any other event carrying
+   * it throws `invalid dispatch options: …` up front, before anything
+   * mutates. Must be a non-empty string of at most
+   * {@link MAX_EVIDENCE_LENGTH} characters when provided; an empty,
+   * non-string, or overlong value throws the same way. When the task
+   * was constructed with
+   * {@link TaskLifecycleOptions.requireArbitrationEvidence}, an
+   * arbitration dispatch without one is refused outright (see
+   * {@link TaskLifecycleOptions}).
+   */
+  evidence?: string;
   idempotencyKey?: string;
   /**
    * Optimistic-concurrency guard: the history length (last entry's
@@ -4385,6 +4497,12 @@ export interface SubscribeOptions {
  * that gate off — the pre-#1257 shape, in which a restored task
  * silently lost the gate and accepted a reference-free, amount-free,
  * or anonymous `PAYOUT_COMPLETE` it would previously have rejected.
+ * `requireArbitrationEvidence` is the deliberate exception: it is
+ * NEVER written into the snapshot (see
+ * {@link TaskLifecycleOptions.requireArbitrationEvidence}), so a
+ * restored task always starts gate-off and the gate must be re-enabled
+ * explicitly — the evidence requirement is an instance policy, not
+ * persisted configuration.
  * The same convention as the sibling escrow-state-machine-ts repo's
  * `requireSettlementRef` / `requireRefundRef` persistence (backlog
  * #1256).
@@ -4524,6 +4642,7 @@ const HISTORY_ENTRY_FIELDS = new Set([
   "payoutRef",
   "payoutAmount",
   "quotedAmount",
+  "evidence",
   "prevHash",
   "hash",
 ]);
@@ -4879,6 +4998,29 @@ function assertTaskSnapshotShape(snapshot: unknown, tag: string): void {
       ) {
         throw new Error(
           `${entryTag}: quotedAmount must be a non-negative finite number, got ${String(raw.quotedAmount)}`,
+        );
+      }
+    }
+    if (raw.evidence !== undefined) {
+      // Same bar as parseHistory: evidence is an arbitration-only
+      // reference, so a reference on any other event in a stored
+      // snapshot is malformed — it never came from this library.
+      if (
+        raw.event !== "ARBITRATE_APPROVE" &&
+        raw.event !== "ARBITRATE_REJECT"
+      ) {
+        throw new Error(
+          `${entryTag}: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT entries`,
+        );
+      }
+      if (typeof raw.evidence !== "string" || raw.evidence.length === 0) {
+        throw new Error(
+          `${entryTag}: evidence must be a non-empty string, got ${JSON.stringify(raw.evidence)}`,
+        );
+      }
+      if (raw.evidence.length > MAX_EVIDENCE_LENGTH) {
+        throw new Error(
+          `${entryTag}: evidence must be at most ${MAX_EVIDENCE_LENGTH} characters, got ${raw.evidence.length}`,
         );
       }
     }
@@ -5294,7 +5436,8 @@ function assertAuditSecret(
 /**
  * Canonical serialization of a history entry for hashing: fixed key order
  * (seq, event, from, to, at, then the optional fields in declaration
- * order: actor, note, payoutRef, payoutAmount, quotedAmount, prevHash), `undefined`
+ * order: actor, note, payoutRef, payoutAmount, quotedAmount, evidence,
+ * prevHash), `undefined`
  * values omitted.
  * `hash` itself is never part of the hashed content (it is what we are
  * computing). Deterministic: the same entry always serializes to the
@@ -5316,6 +5459,7 @@ function canonicalHistoryEntry(
   if (entry.payoutRef !== undefined) obj.payoutRef = entry.payoutRef;
   if (entry.payoutAmount !== undefined) obj.payoutAmount = entry.payoutAmount;
   if (entry.quotedAmount !== undefined) obj.quotedAmount = entry.quotedAmount;
+  if (entry.evidence !== undefined) obj.evidence = entry.evidence;
   if (entry.prevHash !== undefined) obj.prevHash = entry.prevHash;
   return JSON.stringify(obj);
 }
@@ -5686,6 +5830,29 @@ export function parseHistory(
         );
       }
       entry.quotedAmount = raw.quotedAmount;
+    }
+    if (raw.evidence !== undefined) {
+      // Same bar as dispatch(): evidence is an arbitration-only
+      // reference, so a reference on any other event in an untrusted
+      // log is malformed — it never came from this library. An empty,
+      // non-string, or overlong reference is malformed the same way:
+      // dispatch() caps evidence at MAX_EVIDENCE_LENGTH.
+      if (event !== "ARBITRATE_APPROVE" && event !== "ARBITRATE_REJECT") {
+        throw new Error(
+          `${tag}: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT entries`,
+        );
+      }
+      if (typeof raw.evidence !== "string" || raw.evidence.length === 0) {
+        throw new Error(
+          `${tag}: evidence must be a non-empty string, got ${JSON.stringify(raw.evidence)}`,
+        );
+      }
+      if (raw.evidence.length > MAX_EVIDENCE_LENGTH) {
+        throw new Error(
+          `${tag}: evidence must be at most ${MAX_EVIDENCE_LENGTH} characters, got ${raw.evidence.length}`,
+        );
+      }
+      entry.evidence = raw.evidence;
     }
     // Hash-chain fields are all-or-nothing per entry: one without the
     // other is malformed. Chain CONTENT verification happens after the
@@ -6245,6 +6412,15 @@ export class TaskLifecycle {
    */
   private _requireActor: boolean;
   /**
+   * Up-front enforcement that an arbitration ruling cites its evidence.
+   * Task configuration: NEVER written into the JSON snapshot (see
+   * {@link TaskLifecycleOptions.requireArbitrationEvidence}), so a
+   * rehydrated task restores gate-off; a history-only rebuild
+   * re-enables it via fromHistory(id, history,
+   * { requireArbitrationEvidence }).
+   */
+  private _requireArbitrationEvidence: boolean;
+  /**
    * Idempotency keys consumed by successful dispatches, each bound to
    * the dispatch it first executed — or `undefined` for a legacy bare
    * key (seeded, or restored from a pre-fingerprint snapshot), which
@@ -6305,6 +6481,10 @@ export class TaskLifecycle {
     );
     this._requireActor = assertRequireActor(
       opts?.requireActor,
+      "invalid option",
+    );
+    this._requireArbitrationEvidence = assertRequireArbitrationEvidence(
+      opts?.requireArbitrationEvidence,
       "invalid option",
     );
     // Seeded keys are legacy bare keys (no fingerprint recorded — the
@@ -6842,6 +7022,26 @@ export class TaskLifecycle {
         );
       }
     }
+    if (opts?.evidence !== undefined) {
+      // An evidence reference is written verbatim into the append-only
+      // audit history and serialized on every toJSON()/historyToNdjson()
+      // export, so an unbounded reference permanently inflates the
+      // persisted log — cap it at MAX_EVIDENCE_LENGTH (rejected, never
+      // truncated: truncating would change which case it cites).
+      // The event-scope check (arbitration only) runs with the gates
+      // below, after the transition check, so an unknown event still
+      // reports its own transition error first.
+      if (typeof opts.evidence !== "string" || opts.evidence.length === 0) {
+        throw new Error(
+          `invalid dispatch options: evidence must be a non-empty string, got ${JSON.stringify(opts.evidence)}`,
+        );
+      }
+      if (opts.evidence.length > MAX_EVIDENCE_LENGTH) {
+        throw new Error(
+          `invalid dispatch options: evidence must be at most ${MAX_EVIDENCE_LENGTH} characters, got ${opts.evidence.length}`,
+        );
+      }
+    }
     if (opts?.payoutRef !== undefined) {
       if (typeof opts.payoutRef !== "string" || opts.payoutRef.length === 0) {
         throw new Error(
@@ -7074,6 +7274,38 @@ export class TaskLifecycle {
         }
       }
     }
+    if (opts?.evidence !== undefined) {
+      // Evidence is an arbitration-only reference: a reference on any
+      // other event is a caller error, not an annotation — the audit
+      // trail must never record a "basis" for a decision that is not
+      // an arbitration ruling. Checked here, after the transition /
+      // RBAC / budget checks and before the idempotency key is
+      // consumed, so a rejected dispatch consumes nothing. The shape
+      // (non-empty, within the length cap) was already validated up
+      // front with the other option shapes.
+      if (event !== "ARBITRATE_APPROVE" && event !== "ARBITRATE_REJECT") {
+        throw new Error(
+          `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got ${event}`,
+        );
+      }
+    }
+    if (
+      (event === "ARBITRATE_APPROVE" || event === "ARBITRATE_REJECT") &&
+      this._requireArbitrationEvidence &&
+      opts?.evidence === undefined
+    ) {
+      // Up-front enforcement is opt-in configuration: the advisory
+      // default stays legal, and requiring the reference cannot prove
+      // the cited evidence is real or supports the ruling — arbitration
+      // is a moderator trust decision — it only guarantees the audit
+      // trail records what the moderator cited, so a later review can
+      // tell an evidenced ruling from an unevidenced one. Checked
+      // before the idempotency key is consumed, so a rejected dispatch
+      // consumes nothing.
+      throw new Error(
+        `arbitration evidence required: dispatch("${event}") requires a non-empty evidence reference when requireArbitrationEvidence is enabled`,
+      );
+    }
     // All checks passed: consume the idempotency key exactly once, with the
     // successful append, bound to this dispatch (see the dedupe check
     // above). Keys are never recorded for failed dispatches,
@@ -7107,6 +7339,7 @@ export class TaskLifecycle {
     if (opts?.payoutRef !== undefined) entry.payoutRef = opts.payoutRef;
     if (opts?.payoutAmount !== undefined) entry.payoutAmount = opts.payoutAmount;
     if (opts?.quotedAmount !== undefined) entry.quotedAmount = opts.quotedAmount;
+    if (opts?.evidence !== undefined) entry.evidence = opts.evidence;
     entry.hash = hashHistoryEntry(
       canonicalHistoryEntry(entry),
       prevHash,

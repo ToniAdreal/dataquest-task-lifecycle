@@ -12,6 +12,7 @@ export {
   isSettlementComplete,
   isTerminal,
   MAX_ACTOR_LENGTH,
+  MAX_EVIDENCE_LENGTH,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_NOTE_LENGTH,
   MAX_PAYOUT_REF_LENGTH,
