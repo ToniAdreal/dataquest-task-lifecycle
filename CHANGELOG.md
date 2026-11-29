@@ -1138,6 +1138,21 @@ change type; no entry describes a feature that is not in the history.
   double-run byte-identical assertion plus pinned `at`/`eventId`
   checks (test count 1663 to 1664).
 
+### Documentation
+
+- `SECURITY.md` "Money precision" section rewritten (2026-11-29,
+  backlog #1462): it still claimed only the aggregation helpers round
+  a summed total to cents (`Math.round(x * 100) / 100`) and that this
+  had "not been audited". Both claims are now false — dispatch
+  rejects sub-cent amounts through the minor-unit round-trip gate,
+  `toMinorUnits` converts decimal-exactly and fails fast on overflow
+  or non-safe-integer counts, and `totalPaidOut` / `totalQuoted` /
+  `summarizeTaskSettlements` sum in integer cents with a
+  `Number.isSafeInteger` check after every addition, throwing instead
+  of returning `Infinity`. The section now describes that behaviour
+  and keeps the honest "plain numbers, not big-decimal" caveat. No
+  code changed.
+
 ### Tests
 
 - `toMinorUnits` / `fromMinorUnits` round-trip property/fuzz tests

@@ -235,10 +235,30 @@ webhook signatures (`src/settlementWebhook.ts`).
 
 Amounts are plain JavaScript numbers, not big-decimal arithmetic.
 `payoutAmount` and `quotedAmount` are validated at dispatch (finite
-number ≥ 0; anything else throws) and stored verbatim on the audit
-entry with no rounding at write time (`src/taskLifecycle.ts`); only
-aggregation helpers such as `totalPaidOut` round a summed total to
-cents (`Math.round(x * 100) / 100`). This has **not** been audited.
+number ≥ 0; anything else throws) and must also pass a minor-unit
+round-trip gate (`toMinorUnits(x) / 100 === x`): more than two
+decimal places is rejected, never silently stored. Amounts that pass
+are stored verbatim on the audit entry with no rounding at write
+time (`src/taskLifecycle.ts`).
+
+Conversion and aggregation run in integer minor units (cents).
+`toMinorUnits` converts decimal-exactly — integer arithmetic on the
+shortest decimal string, ties rounding half away from zero — and
+fails fast, throwing `minor units conversion overflowed: …`, on a
+non-finite input, an input too large to represent in minor units, or
+a minor-unit count past `Number.MAX_SAFE_INTEGER`. The aggregation
+helpers (`totalPaidOut`, `totalQuoted`,
+`summarizeTaskSettlements`) convert each entry with `toMinorUnits`
+and sum in integer cents, checking `Number.isSafeInteger` after
+every addition; an overflowing batch throws `… computation
+overflowed: inputs too large` instead of returning `Infinity`. The
+only rounding that remains is per entry, not per total: a legacy
+sub-cent amount read from an old snapshot is rounded to the nearest
+cent by `toMinorUnits` when it is converted, never at the batch
+total. This behaviour is covered by the test suite
+(`test/minorUnits.test.ts`, `test/totalPaidOutOverflow.test.ts`,
+`test/summarizeTaskSettlements.test.ts`).
+
 Do not use for precision-critical accounting.
 
 ## Deliberately NOT here (production would need it)
