@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2260 tests, all local
+npm test   # 2262 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1823,9 +1823,10 @@ field — pass an explicit `maxAgeMs` (one hour accepts a 10-minute-old
 payload), `maxFutureSkewMs`, or `requireEventId: false` — and an
 explicit `undefined` for a window field means "use the strict
 default". One combination throws a configuration error instead of
-verifying: explicitly passing `maxAgeMs: undefined` together with
-`requireEventId: false`, which would strip two of the three gates at
-once, so strict cannot be quietly downgraded back to signature-only
+verifying: explicitly passing `maxAgeMs: undefined` (or
+`maxFutureSkewMs: undefined`) together with `requireEventId: false`,
+which would strip two of the three gates at once, so strict cannot be
+quietly downgraded back to signature-only
 verification. The defaults themselves are exported as
 `STRICT_PAYOUT_WEBHOOK_MAX_AGE_MS` and
 `STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS`. The legacy
@@ -2963,7 +2964,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2260 tests covering the happy path, reject→resubmit
+`npm test` runs 2262 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

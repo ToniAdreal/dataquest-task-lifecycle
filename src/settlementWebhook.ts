@@ -1110,12 +1110,13 @@ export const STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS = 60_000;
  * explicit `undefined` for a window field means "use the strict
  * default", exactly like omitting it — except for one combination,
  * which is a caller configuration error that throws: explicitly
- * passing `maxAgeMs: undefined` together with `requireEventId: false`
- * would strip two of the three gates at once, so strict refuses to be
- * quietly downgraded back toward signature-only verification
- * (`cannot verify payout webhook (strict): maxAgeMs must not be
- * explicitly disabled while requireEventId is false …`). The same
- * applies when both windows are explicitly disabled that way.
+ * passing `maxAgeMs: undefined` (or `maxFutureSkewMs: undefined`)
+ * together with `requireEventId: false` would strip two of the
+ * three gates at once, so strict refuses to be quietly downgraded
+ * back toward signature-only verification (`cannot verify payout
+ * webhook (strict): maxAgeMs must not be explicitly disabled while
+ * requireEventId is false …`, mirrored for `maxFutureSkewMs`). The
+ * same applies when both windows are explicitly disabled that way.
  *
  * Nothing else changes: the signature is still checked first (a
  * forgery never reaches the gates), unknown option keys and illegal
@@ -1136,10 +1137,12 @@ export function verifyPayoutWebhookStrict(
   // the same configuration error `verifyPayoutWebhook` raises, never a
   // bare `TypeError` from the `"maxAgeMs" in opts` check below.
   assertOptionsObject(opts, "cannot verify payout webhook (strict)");
-  // Downgrade guard: explicitly disabling the age window while also
-  // switching the eventId gate off strips two of the three strict
-  // gates at once. Refuse it as a configuration error rather than
-  // silently verifying a payload strict was asked to bound.
+  // Downgrade guard: explicitly disabling either freshness window
+  // while also switching the eventId gate off strips two of the
+  // three strict gates at once. Refuse it as a configuration error
+  // rather than silently verifying a payload strict was asked to
+  // bound. The `maxAgeMs` leg is checked first, so disabling both
+  // windows at once still reports the `maxAgeMs` error.
   if (
     "maxAgeMs" in opts &&
     opts.maxAgeMs === undefined &&
@@ -1147,6 +1150,15 @@ export function verifyPayoutWebhookStrict(
   ) {
     throw new Error(
       "cannot verify payout webhook (strict): maxAgeMs must not be explicitly disabled while requireEventId is false; strict verification cannot be downgraded to signature-only",
+    );
+  }
+  if (
+    "maxFutureSkewMs" in opts &&
+    opts.maxFutureSkewMs === undefined &&
+    opts.requireEventId === false
+  ) {
+    throw new Error(
+      "cannot verify payout webhook (strict): maxFutureSkewMs must not be explicitly disabled while requireEventId is false; strict verification cannot be downgraded to signature-only",
     );
   }
   return verifyPayoutWebhook(body, signature, secret, {

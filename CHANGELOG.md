@@ -11,6 +11,22 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Symmetric downgrade guard for `verifyPayoutWebhookStrict`
+  (2026-11-29, backlog #1468): explicitly passing
+  `maxFutureSkewMs: undefined` together with `requireEventId: false`
+  now throws `cannot verify payout webhook (strict):
+  maxFutureSkewMs must not be explicitly disabled while requireEventId
+  is false; strict verification cannot be downgraded to
+  signature-only`, mirroring the existing `maxAgeMs` leg — a caller
+  stripping two of the three strict gates at once is a configuration
+  error on either window. Passing `maxFutureSkewMs: undefined` on its
+  own still falls back to the 60-second default, and disabling both
+  windows at once still reports the `maxAgeMs` error.
+  `test/verifyPayoutWebhookStrict.test.ts` (2 cases) pins the mirror
+  throw and the lone-`undefined` fallback (fresh passes, 61 seconds
+  in the future fails, exactly 60 passes). The test count rises by
+  two (2260 to 2262 tests).
+
 - Duplicate-task guard for `totalPaidOut()` / `totalQuoted()`
   (2026-11-28, backlog #1459): a task id appearing twice in the
   batch throws `invalid totalPaidOut: duplicate task "<id>"` /

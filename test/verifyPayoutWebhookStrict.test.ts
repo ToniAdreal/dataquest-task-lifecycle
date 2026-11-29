@@ -33,7 +33,11 @@ import type {
  *    same old/keyless payloads still verify on their signature alone
  *  - downgrade guard: explicitly passing `maxAgeMs: undefined` together
  *    with `requireEventId: false` throws a configuration error, so
- *    strict cannot be quietly downgraded to signature-only
+ *    strict cannot be quietly downgraded to signature-only; the
+ *    mirror combination (`maxFutureSkewMs: undefined` with
+ *    `requireEventId: false`) throws the mirrored error, and an
+ *    explicit `maxFutureSkewMs: undefined` on its own falls back to
+ *    the 60-second default
  *  - an explicit `maxAgeMs: undefined` on its own falls back to the
  *    300-second default (it does not disable the window)
  *  - boundaries are inclusive: exactly 5 minutes old passes, 1ms more
@@ -310,6 +314,71 @@ test("strict: explicit maxAgeMs: undefined with requireEventId: false throws", (
         bothDisabledOpts,
       ),
     /cannot verify payout webhook \(strict\): maxAgeMs must not be explicitly disabled while requireEventId is false/,
+  );
+});
+
+test("strict: explicit maxFutureSkewMs: undefined with requireEventId: false throws (mirror guard)", () => {
+  const { payload, signature } = keyedBody(NOW);
+  // Same `exactOptionalPropertyTypes` cast as the maxAgeMs guard test:
+  // this stands in for a JavaScript caller disabling the future-skew
+  // window while also switching the eventId gate off — the mirror
+  // combination the maxAgeMs leg already refused (backlog #1468).
+  const downgradeOpts = {
+    maxFutureSkewMs: undefined,
+    requireEventId: false,
+    now: new Date(NOW),
+  } as unknown as VerifyPayoutWebhookOptions;
+  assert.throws(
+    () =>
+      verifyPayoutWebhookStrict(
+        JSON.stringify(payload),
+        signature,
+        SECRET,
+        downgradeOpts,
+      ),
+    /cannot verify payout webhook \(strict\): maxFutureSkewMs must not be explicitly disabled while requireEventId is false/,
+  );
+});
+
+test("strict: explicit maxFutureSkewMs: undefined alone falls back to the 60-second default", () => {
+  // Same cast as the guard tests above: a JavaScript caller passing
+  // an explicit `undefined` for the skew window while leaving the
+  // eventId gate on gets the strict default, not a disabled window.
+  const unsetSkewOpts = {
+    maxFutureSkewMs: undefined,
+    now: new Date(NOW),
+  } as unknown as VerifyPayoutWebhookOptions;
+  const fresh = keyedBody(NOW);
+  assert.equal(
+    verifyPayoutWebhookStrict(
+      JSON.stringify(fresh.payload),
+      fresh.signature,
+      SECRET,
+      unsetSkewOpts,
+    ),
+    true,
+  );
+  // The restored 60-second default still bounds the future: 61
+  // seconds ahead fails, exactly 60 seconds ahead passes.
+  const tooFar = keyedBody(NOW + 61_000);
+  assert.equal(
+    verifyPayoutWebhookStrict(
+      JSON.stringify(tooFar.payload),
+      tooFar.signature,
+      SECRET,
+      unsetSkewOpts,
+    ),
+    false,
+  );
+  const atBoundary = keyedBody(NOW + 60_000);
+  assert.equal(
+    verifyPayoutWebhookStrict(
+      JSON.stringify(atBoundary.payload),
+      atBoundary.signature,
+      SECRET,
+      unsetSkewOpts,
+    ),
+    true,
   );
 });
 
