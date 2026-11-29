@@ -3911,6 +3911,14 @@ export interface DeliverWebhookResult {
  * Returns `undefined` when the value is absent or unparsable, in which
  * case the caller falls back to exponential backoff. A past HTTP-date
  * yields 0 (retry immediately) rather than a negative sleep.
+ * The returned delay is clamped to `MAX_NODE_TIMER_MS` (see
+ * {@link clampTimerMs}): a server hint above ~24.8 days would otherwise
+ * come back as a delay Node's `setTimeout` cannot arm — anything over
+ * `2^31 - 1` ms fires after ~1ms instead of waiting — so a direct
+ * caller arming the returned value would retry immediately into a
+ * retry storm instead of waiting out the hint. The clamped value is
+ * still the longest wait the timer can express, matching this module's
+ * own timer discipline for backoffs, timeouts, and deadlines.
  * `nowMs` must be a finite epoch-millisecond number: a non-finite clock
  * (NaN, Infinity, or a non-number) throws instead of letting the HTTP-date
  * branch return NaN, which `retryDelayMs` would pass through to
@@ -3953,7 +3961,12 @@ export function parsePayoutRetryAfter(
   const trimmed = value.trim();
   if (/^\d+(\.\d+)?$/.test(trimmed)) {
     const seconds = Number(trimmed);
-    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      // Clamp, don't pass through: an unbounded hint such as
+      // "999999999999999999999" parses to 1e21 ms, which no Node timer
+      // can arm (see the `MAX_NODE_TIMER_MS` note below).
+      return clampTimerMs(seconds * 1000);
+    }
     return undefined;
   }
   // "-5" is neither a legal delay-seconds value nor a date; Date.parse
@@ -3961,7 +3974,9 @@ export function parsePayoutRetryAfter(
   if (/^[+-]/.test(trimmed)) return undefined;
   const when = Date.parse(trimmed);
   if (Number.isNaN(when)) return undefined;
-  return Math.max(0, when - nowMs);
+  // A far-future HTTP-date has the same over-ceiling hazard as a huge
+  // delay-seconds value, so it is clamped by the same rule.
+  return clampTimerMs(Math.max(0, when - nowMs));
 }
 
 /**

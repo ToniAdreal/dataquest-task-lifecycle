@@ -264,6 +264,21 @@ change type; no entry describes a feature that is not in the history.
 
 ### Fixed
 
+- `parsePayoutRetryAfter` now clamps its returned delay to the Node
+  timer ceiling (2026-11-29, backlog #1471): a delay-seconds hint
+  such as `"999999999999999999999"` used to parse to 1e21 ms with no
+  upper bound, and a far-future HTTP-date had the same hazard — a
+  value no `setTimeout` can arm, since anything over `2^31 - 1` ms
+  fires after ~1ms instead of waiting, so a direct caller arming the
+  returned value would retry immediately into a retry storm. Both
+  branches now return at most `2^31 - 1` ms (~24.8 days) via the
+  module's existing `clampTimerMs`, matching its own timer discipline
+  for backoffs, timeouts, and deadlines; ordinary hints are unchanged.
+  `test/parsePayoutRetryAfterClamp.test.ts` (4 cases) pins the huge
+  hint, the ceiling boundary (2147483.647 s passes through,
+  2147483.648 s clamps), the far-future HTTP-date, and the unchanged
+  ordinary values. The test count rises by four (2262 to 2266 tests).
+
 - Payout webhook signing now canonicalizes with sorted keys
   (2026-11-29, backlog #1465): `canonicalJson` was a bare
   `JSON.stringify`, i.e. insertion order, so a receiver that rebuilt
