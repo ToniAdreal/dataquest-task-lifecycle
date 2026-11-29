@@ -11,6 +11,18 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- `verifyPayoutWebhookStrict` benchmark row (2026-11-29, backlog #1477):
+  `npm run bench` now measures the recommended receiver path on its
+  own row — one timed pass is a single `verifyPayoutWebhookStrict`
+  call over the fixed signed webhook at the fixed signing clock,
+  self-checked per iteration for exactly `true` under the three
+  strict defaults (5-minute `maxAgeMs`, 60-second
+  `maxFutureSkewMs`, `requireEventId`), with a payload 1 ms past
+  the strict 5-minute window pinned to `false` once outside the
+  timed loop. The README Benchmarks table gains the row and the
+  hot-path count rises from 120 to 121. Measured at ~102,069
+  ops/sec (9.80 µs/op) on Node v24.22.1, linux/x64.
+
 - Strict payout webhook segment in the CLI demo
   (2026-11-29, backlog #1474): `npm run demo` now shows the
   recommended receiver path `verifyPayoutWebhookStrict` — one
