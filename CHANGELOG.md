@@ -11,6 +11,22 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Stuck-task screening demo segment (2026-11-29, backlog #1483):
+  the CLI demo now shows `stuckTasks()` partitioning the overdue
+  set: three more tasks screened at the SLA branch's fixed
+  screening `now` (2026-03-06T09:00:00.000Z) — an overdue REJECTED
+  task with no `EXPIRE` edge (the only stuck one), an overdue OPEN
+  task (the expirable remainder), and a not-yet-overdue ACCEPTED
+  task selected by neither — with the printed `expiredTasks()`
+  selection, `stuckTasks()` selection, expirable remainder, and
+  partition verdict (stuck + expirable == overdue, no overlap, no
+  omission). `DemoResult` gains `stuckBatchTasks` /
+  `stuckBatchOverdue` / `stuckBatchStuck` / `stuckBatchExpirable` /
+  `stuckBatchPartitionHolds`; `test/demo.test.ts` gains two tests
+  pinning the selections, the partition, the segment order, and
+  byte-identical output across runs. The test count rises by two
+  (2282 to 2284 tests).
+
 - Arbitration evidence reference with opt-in gate (2026-11-29,
   backlog #1480): `dispatch("ARBITRATE_APPROVE" |
   "ARBITRATE_REJECT", { evidence })` records the cited basis (a

@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2282 tests, all local
+npm test   # 2284 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -213,8 +213,16 @@ executor's EXPIRE audit entries are pinned to the same fixed
 screening `now` via its `at` argument, and the segment prints
 each successful result's entry citation — seq/event/from/to/at,
 with a "no entry" line for any failed dispatch — so its printed
-lines are byte-identical across runs, like the rest of the demo)
-— and a closing event-sourcing
+lines are byte-identical across runs, like the rest of the demo),
+a stuck-task screening branch that screens three more tasks at
+the very same fixed screening `now` with `expiredTasks()` and
+`stuckTasks()`: an overdue REJECTED task with no EXPIRE edge is
+the only stuck one, an overdue OPEN task is the expirable
+remainder, and a not-yet-overdue ACCEPTED task is selected by
+neither — stuck + expirable partition the overdue set with no
+overlap and no omission, so the operator routes the stuck task to
+a human decision and the expirable one to the watchdog's next
+expiry round — and a closing event-sourcing
 segment that exports the main task's audit history with
 `historyToNdjson()`, prints all 12 NDJSON lines, parses them back
 with `historyFromNdjson()`, and replays them with
@@ -3017,7 +3025,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2282 tests covering the happy path, reject→resubmit
+`npm test` runs 2284 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

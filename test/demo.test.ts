@@ -106,6 +106,7 @@ import {
   staleTasks,
   stateAtFromHistory,
   stateDiagram,
+  stuckTasks,
   summarizeTaskSettlements,
   tasksApproachingDeadline,
   tasksByActor,
@@ -829,6 +830,30 @@ Task DEMO-016: DRAFT
   screening vs execution: expiredTasks subset [DEMO-014, DEMO-015] == expireOverdueTasks acted set [DEMO-014, DEMO-015]: true (same tasks, same batch order)
   execution: 2 attempted, 2 expired, 0 failed — the not-yet-overdue task was never attempted
 
+Stuck-task screening branch (stuckTasks partitions the overdue set):
+  screened at: <timestamp> (the SLA branch's fixed screening now, reused; no new screening instant)
+Task DEMO-108: DRAFT
+  PUBLISH         DRAFT        -> OPEN  (researcher)
+  ACCEPT          OPEN         -> ACCEPTED  (contributor)
+  START_CAPTURE   ACCEPTED     -> CAPTURING  (contributor)
+  SUBMIT          CAPTURING    -> SUBMITTED  (contributor)
+  BEGIN_REVIEW    SUBMITTED    -> IN_REVIEW  (reviewer)
+  REJECT          IN_REVIEW    -> REJECTED  (reviewer)
+  SLA deadline (REJECTED): <timestamp>
+Task DEMO-109: DRAFT
+  PUBLISH         DRAFT        -> OPEN  (researcher)
+  SLA deadline (OPEN): <timestamp>
+Task DEMO-110: DRAFT
+  PUBLISH         DRAFT        -> OPEN  (researcher)
+  ACCEPT          OPEN         -> ACCEPTED  (contributor)
+  SLA deadline (ACCEPTED): <timestamp>
+  expiredTasks([DEMO-108, DEMO-109, DEMO-110], <timestamp>): DEMO-108, DEMO-109 (2 overdue)
+  stuckTasks([DEMO-108, DEMO-109, DEMO-110], <timestamp>): DEMO-108 (1 stuck)
+  expirable overdue: DEMO-109 (1) — overdue minus stuck, the tasks the watchdog can expire
+  partition: stuck [DEMO-108] + expirable [DEMO-109] == overdue [DEMO-108, DEMO-109]: true (no overlap, no omission — every overdue task is in exactly one side)
+  DEMO-110: not overdue at the fixed now (deadline <timestamp> still ahead) -> selected by neither, untouched in ACCEPTED
+  routing: stuck [DEMO-108] -> a human decision; expirable [DEMO-109] -> the watchdog's next expiry round
+
 Event-sourcing replay (NDJSON history export + fromHistory replay of DEMO-001):
   historyToNdjson(DEMO-001): 12 lines (one JSON entry per line, trailing newline)
   {"seq":1,"event":"PUBLISH","from":"DRAFT","to":"OPEN","at":"<timestamp>","actor":"system","note":"Researcher publishes the data-collection task","prevHash":"GENESIS","hash":"<hash>"}
@@ -1295,7 +1320,7 @@ Caller string length limits (dispatch actor, webhook eventId, task id, dispatch 
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1132);
+  assert.equal(lines.length, 1156);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5154,7 +5179,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1132);
+  assert.equal(out.trimEnd().split("\n").length, 1156);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -5465,6 +5490,194 @@ test("demo shows the SLA watchdog batch execution branch in-process: screening s
   );
 });
 
+test("demo shows the stuck-task screening branch in-process: expiredTasks and stuckTasks partition the overdue set, the not-yet-overdue task is selected by neither", async () => {
+  const {
+    stuckBatchTasks,
+    stuckBatchOverdue,
+    stuckBatchStuck,
+    stuckBatchExpirable,
+    stuckBatchPartitionHolds,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+  const NOW = new Date("2026-03-06T09:00:00.000Z");
+
+  // Final states and history lengths are the hand-written
+  // expectations: the stuck task walked the full review chain to
+  // REJECTED (6 dispatches), the expirable task published once,
+  // the fresh task published and accepted — and the segment is
+  // pure screening, so no dispatch happened after the drive.
+  assert.deepEqual(
+    stuckBatchTasks.map((t) => [t.id, t.state, t.history.length]),
+    [
+      ["DEMO-108", "REJECTED", 6],
+      ["DEMO-109", "OPEN", 1],
+      ["DEMO-110", "ACCEPTED", 2],
+    ],
+  );
+  // The deadlines are the fixed literals from the demo source:
+  // DEMO-108's deadline predates every dispatch (long overdue),
+  // DEMO-109 mirrors DEMO-015's OPEN deadline, DEMO-110 mirrors
+  // DEMO-016's still-ahead ACCEPTED deadline.
+  assert.equal(
+    stuckBatchTasks[0].getSlaDeadline("REJECTED"),
+    "2026-01-01T00:00:00.000Z",
+  );
+  assert.equal(
+    stuckBatchTasks[1].getSlaDeadline("OPEN"),
+    "2026-03-04T09:00:00.000Z",
+  );
+  assert.equal(
+    stuckBatchTasks[2].getSlaDeadline("ACCEPTED"),
+    "2026-03-10T09:00:00.000Z",
+  );
+  // The two selections partition the overdue set: every overdue
+  // task is in exactly one side — the stuck REJECTED task on the
+  // human-decision side, the expirable OPEN task on the watchdog
+  // side — and the not-yet-overdue task is in neither.
+  assert.deepEqual(
+    stuckBatchOverdue.map((t) => t.id),
+    ["DEMO-108", "DEMO-109"],
+  );
+  assert.deepEqual(
+    stuckBatchStuck.map((t) => t.id),
+    ["DEMO-108"],
+  );
+  assert.deepEqual(
+    stuckBatchExpirable.map((t) => t.id),
+    ["DEMO-109"],
+  );
+  assert.equal(stuckBatchPartitionHolds, true);
+  // An independent batch driven from the same fixed literals and
+  // screened under the same fixed now reproduces the same
+  // selections and partition — the demo segment is not
+  // self-certifying.
+  const drive = (
+    id: string,
+    steps: Array<[string, string]>,
+    deadline: string,
+    deadlineState?: "OPEN" | "ACCEPTED" | "REJECTED",
+  ): TaskLifecycle => {
+    const t = new TaskLifecycle(id);
+    for (const [event, at] of steps) {
+      t.dispatch(event as never, { actor: "system", at });
+    }
+    t.setSlaDeadline(deadline, deadlineState);
+    return t;
+  };
+  const independent = [
+    drive(
+      "DEMO-108",
+      [
+        ["PUBLISH", "2026-03-01T09:00:00.000Z"],
+        ["ACCEPT", "2026-03-02T09:00:00.000Z"],
+        ["START_CAPTURE", "2026-03-03T09:00:00.000Z"],
+        ["SUBMIT", "2026-03-04T09:00:00.000Z"],
+        ["BEGIN_REVIEW", "2026-03-05T09:00:00.000Z"],
+        ["REJECT", "2026-03-05T10:00:00.000Z"],
+      ],
+      "2026-01-01T00:00:00.000Z",
+      "REJECTED",
+    ),
+    drive(
+      "DEMO-109",
+      [["PUBLISH", "2026-03-02T09:00:00.000Z"]],
+      "2026-03-04T09:00:00.000Z",
+      "OPEN",
+    ),
+    drive(
+      "DEMO-110",
+      [
+        ["PUBLISH", "2026-03-01T09:00:00.000Z"],
+        ["ACCEPT", "2026-03-01T09:05:00.000Z"],
+      ],
+      "2026-03-10T09:00:00.000Z",
+    ),
+  ];
+  assert.deepEqual(
+    expiredTasks(independent, NOW).map((t) => t.id),
+    stuckBatchOverdue.map((t) => t.id),
+  );
+  assert.deepEqual(
+    stuckTasks(independent, NOW).map((t) => t.id),
+    stuckBatchStuck.map((t) => t.id),
+  );
+  assert.deepEqual(
+    independent.map((t) => t.state),
+    stuckBatchTasks.map((t) => t.state),
+  );
+  // The branch is printed after the SLA watchdog batch execution
+  // branch and before the closing event-sourcing replay segment,
+  // with its lines verbatim.
+  const stuckAt = text.indexOf("Stuck-task screening branch (stuckTasks partitions the overdue set):");
+  assert.ok(
+    stuckAt > text.indexOf("SLA watchdog batch execution branch (expireOverdueTasks over a rebuilt SLA batch):"),
+    "stuck-task branch must follow the SLA execution branch",
+  );
+  assert.ok(
+    text.indexOf("Event-sourcing replay (NDJSON history export + fromHistory replay of DEMO-001):") > stuckAt,
+    "event-sourcing segment must follow the stuck-task branch",
+  );
+  assert.match(text, /screened at: 2026-03-06T09:00:00\.000Z \(the SLA branch's fixed screening now, reused; no new screening instant\)/);
+  assert.match(
+    text,
+    /expiredTasks\(\[DEMO-108, DEMO-109, DEMO-110\], 2026-03-06T09:00:00\.000Z\): DEMO-108, DEMO-109 \(2 overdue\)/,
+  );
+  assert.match(
+    text,
+    /stuckTasks\(\[DEMO-108, DEMO-109, DEMO-110\], 2026-03-06T09:00:00\.000Z\): DEMO-108 \(1 stuck\)/,
+  );
+  assert.match(
+    text,
+    /expirable overdue: DEMO-109 \(1\) — overdue minus stuck, the tasks the watchdog can expire/,
+  );
+  assert.match(
+    text,
+    /partition: stuck \[DEMO-108\] \+ expirable \[DEMO-109\] == overdue \[DEMO-108, DEMO-109\]: true \(no overlap, no omission — every overdue task is in exactly one side\)/,
+  );
+  assert.match(
+    text,
+    /DEMO-110: not overdue at the fixed now \(deadline 2026-03-10T09:00:00\.000Z still ahead\) -> selected by neither, untouched in ACCEPTED/,
+  );
+  assert.match(
+    text,
+    /routing: stuck \[DEMO-108\] -> a human decision; expirable \[DEMO-109\] -> the watchdog's next expiry round/,
+  );
+});
+
+test("demo stuck-task screening segment is deterministic in its printed lines: two runs agree byte for byte", async () => {
+  const segLines = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf("Stuck-task screening branch (stuckTasks partitions the overdue set):"),
+      ls.indexOf("Event-sourcing replay (NDJSON history export + fromHistory replay of DEMO-001):") - 1,
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segLines(a.lines);
+  // Header + screened-at + (task header + 6 transitions +
+  // deadline line) + (task header + 1 transition + deadline
+  // line) + (task header + 2 transitions + deadline line) +
+  // expiredTasks line + stuckTasks line + expirable line +
+  // partition line + not-overdue line + routing line; every
+  // timestamp is a fixed literal, so the two runs agree byte
+  // for byte with no normalization.
+  assert.equal(segA.length, 23);
+  assert.deepEqual(segA, segLines(b.lines));
+  assert.deepEqual(
+    a.stuckBatchOverdue.map((t) => t.id),
+    b.stuckBatchOverdue.map((t) => t.id),
+  );
+  assert.deepEqual(
+    a.stuckBatchStuck.map((t) => t.id),
+    b.stuckBatchStuck.map((t) => t.id),
+  );
+  assert.deepEqual(
+    a.stuckBatchExpirable.map((t) => t.id),
+    b.stuckBatchExpirable.map((t) => t.id),
+  );
+  assert.equal(a.stuckBatchPartitionHolds, b.stuckBatchPartitionHolds);
+});
+
 test("demo SLA watchdog execution entry citations: result.entry lines match the tasks' history last entries", async () => {
   const {
     expireExecutionTasks,
@@ -5525,10 +5738,12 @@ test("demo SLA watchdog execution entry citations: result.entry lines match the 
   }
   // Failed results carry no entry — vacuous for this batch (both
   // expired), so the invariant is also pinned on an independent
-  // stuck batch the demo batch cannot show: an overdue REJECTED
-  // task has no EXPIRE edge (backlog #1428 gave IN_REVIEW one),
-  // so its outcome must omit `entry` and classify it as
-  // `unexpirable: true` with no error (backlog #1440). Every
+  // stuck batch: an overdue REJECTED task has no EXPIRE edge
+  // (backlog #1428 gave IN_REVIEW one), so its outcome must omit
+  // `entry` and classify it as `unexpirable: true` with no error
+  // (backlog #1440). The demo's own stuck-task screening segment
+  // now shows the same shape in-process (DEMO-108); this fixture
+  // keeps the entry-citation assertion self-contained. Every
   // dispatch carries a fixed `at` before the 2026-03-06 screening
   // now: a bare dispatch would stamp the wall clock, and the EXPIRE
   // audit timestamp (the screening now) would trip the
@@ -5576,7 +5791,7 @@ test("demo SLA watchdog execution segment is deterministic in its printed lines:
   const execLines = (ls: string[]) =>
     ls.slice(
       ls.indexOf("SLA watchdog batch execution branch (expireOverdueTasks over a rebuilt SLA batch):"),
-      ls.indexOf("Event-sourcing replay (NDJSON history export + fromHistory replay of DEMO-001):") - 1,
+      ls.indexOf("Stuck-task screening branch (stuckTasks partitions the overdue set):") - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
