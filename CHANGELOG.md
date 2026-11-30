@@ -1317,6 +1317,20 @@ change type; no entry describes a feature that is not in the history.
 
 ### Tests
 
+- NDJSON scalar-line rejection tests (2026-11-30, backlog #1492):
+  `test/ndjson.test.ts` gains seven tests pinning the
+  "valid JSON, but not an object" import path: `42`, `"x"`,
+  `null`, and `[1,2]` lines are each rejected with
+  `invalid ndjson: line N: entry must be an object`; a scalar
+  after a leading blank line is attributed to its physical line
+  (entry[1] on line 3), not its entry index; a scalar is reported
+  before a later broken chain entry; and a bad-JSON line anywhere
+  still fires first, since the line scan parses every line before
+  `parseHistory` runs. Mutation check: neutering `retagLine` to
+  pass the original error through turns 8 tests red (the 7 new
+  ones plus the pre-existing blank-line chain test), reverted.
+  The test count rises by seven (2286 to 2293 tests).
+
 - `toMinorUnits` / `fromMinorUnits` round-trip property/fuzz tests
   (2026-11-18, backlog #1239): seeded corpora (mulberry32, seed
   20261118) — 582 random amounts round-trip within half a cent,

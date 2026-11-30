@@ -197,6 +197,84 @@ describe("historyFromNdjson", () => {
     );
   });
 
+  it("rejects a JSON number line as a non-object entry", () => {
+    assert.throws(
+      () => historyFromNdjson("42\n"),
+      /invalid ndjson: line 1: entry must be an object/,
+    );
+  });
+
+  it("rejects a JSON string line as a non-object entry", () => {
+    assert.throws(
+      () => historyFromNdjson('"x"\n'),
+      /invalid ndjson: line 1: entry must be an object/,
+    );
+  });
+
+  it("rejects a JSON null line as a non-object entry", () => {
+    assert.throws(
+      () => historyFromNdjson("null\n"),
+      /invalid ndjson: line 1: entry must be an object/,
+    );
+  });
+
+  it("rejects a JSON array line as a non-object entry", () => {
+    assert.throws(
+      () => historyFromNdjson("[1,2]\n"),
+      /invalid ndjson: line 1: entry must be an object/,
+    );
+  });
+
+  it("attributes a scalar line to its physical line when blank lines shift numbering", () => {
+    const line1 = JSON.stringify({
+      seq: 1,
+      event: "PUBLISH",
+      from: "DRAFT",
+      to: "OPEN",
+      at: "2026-10-06T00:00:00.000Z",
+    });
+    // entry[1] (the scalar) sits on physical line 3 because of the
+    // leading blank line — the error must name the NDJSON line, not the
+    // entry index
+    assert.throws(
+      () => historyFromNdjson(`\n${line1}\n42\n`),
+      /invalid ndjson: line 3: entry must be an object/,
+    );
+  });
+
+  it("reports a scalar line before a later broken entry", () => {
+    const line1 = JSON.stringify({
+      seq: 1,
+      event: "PUBLISH",
+      from: "DRAFT",
+      to: "OPEN",
+      at: "2026-10-06T00:00:00.000Z",
+    });
+    const broken = JSON.stringify({
+      seq: 3,
+      event: "ACCEPT",
+      from: "DRAFT",
+      to: "ACCEPTED",
+      at: "2026-10-06T00:01:00.000Z",
+    });
+    // the scalar on line 2 is entry[1]; the chain break on line 3 is
+    // entry[2] — parseHistory reports the first failing entry
+    assert.throws(
+      () => historyFromNdjson(`${line1}\n42\n${broken}\n`),
+      /invalid ndjson: line 2: entry must be an object/,
+    );
+  });
+
+  it("still reports a bad-JSON line before any scalar-entry error", () => {
+    // the line scan parses every line before parseHistory runs, so a
+    // JSON syntax error anywhere fires first even when a scalar line
+    // sits earlier in the file
+    assert.throws(
+      () => historyFromNdjson("42\nnot json at all\n"),
+      /invalid ndjson: line 2: not valid JSON/,
+    );
+  });
+
   it("round-trips an empty history", () => {
     assert.deepEqual(historyFromNdjson(""), []);
     assert.deepEqual(historyFromNdjson("\n\n"), []);
