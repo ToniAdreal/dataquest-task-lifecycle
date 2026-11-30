@@ -729,6 +729,12 @@
  * gate-off control task with its underpayment landed in
  * PAID, its positive outstanding balance, and its
  * default-complete / strict-incomplete verdict split,
+ * the arbitration evidence gate segment's gate-on task
+ * with its refused unevidenced ruling (verbatim error,
+ * state and history untouched), its evidenced ruling
+ * landing with the reference recorded verbatim on the
+ * audit entry, and its gate-off probe task with evidence
+ * on a non-arbitration event refused verbatim,
  * plus the exact `lines` the CLI prints — so tests assert on structured values
  * in-process instead of only regex-matching a child process's stdout.
  * The CLI entry point at the bottom prints those lines unchanged:
@@ -1168,6 +1174,21 @@ export const DEMO_EXACT_PAYOUT_QUOTED = 6000;
 export const DEMO_EXACT_PAYOUT_UNDERPAY = 5900;
 export const DEMO_EXACT_PAYOUT_REF = "xfer-demo-exact-111";
 export const DEMO_EXACT_PAYOUT_DEFAULT_REF = "xfer-demo-exact-112";
+
+/**
+ * Arbitration evidence gate segment (backlog #1498) — the gate-on
+ * task (DEMO-113, `requireArbitrationEvidence: true`) driven to
+ * DISPUTED under fixed timestamps, whose unevidenced ruling is
+ * refused and whose evidenced ruling lands with the reference
+ * recorded verbatim, plus the gate-off probe task (DEMO-114)
+ * showing evidence on a non-arbitration event refused with the
+ * verbatim arbitration-only error. The evidence reference is a
+ * pinned literal — no network, no randomness, no wall clock.
+ * Next free DEMO number after DEMO-112.
+ */
+export const DEMO_ARBITRATION_EVIDENCE_TASK_ID = "DEMO-113";
+export const DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID = "DEMO-114";
+export const DEMO_ARBITRATION_EVIDENCE = "review-notes#42";
 
 /**
  * Time-travel segment (backlog #1146) — a dedicated task walks
@@ -2357,6 +2378,24 @@ export interface DemoResult {
   exactPayoutDefaultComplete: boolean;
   /** `isSettlementComplete` on DEMO-112 with `{ exact: true }` (false — 5900 is not the quoted 6000). */
   exactPayoutDefaultCompleteExact: boolean;
+  /** Task for the arbitration evidence gate segment (DEMO-113, `requireArbitrationEvidence: true`). */
+  arbitrationEvidenceTask: TaskLifecycle;
+  /** Error from DEMO-113's unevidenced ARBITRATE_APPROVE ("" if accepted). */
+  arbitrationEvidenceMissingError: string;
+  /** DEMO-113's state right after the rejection (DISPUTED). */
+  arbitrationEvidenceStateAfterReject: TaskState;
+  /** DEMO-113's history length right after the rejection (7). */
+  arbitrationEvidenceHistoryLengthAfterReject: number;
+  /** Evidence recorded verbatim on DEMO-113's ruling entry ("review-notes#42"). */
+  arbitrationEvidenceRecorded: string | undefined;
+  /** Probe task for the arbitration-only rule (DEMO-114, gate off). */
+  arbitrationEvidenceOtherEventTask: TaskLifecycle;
+  /** Error from DEMO-114's PUBLISH carrying evidence ("" if accepted). */
+  arbitrationEvidenceOtherEventError: string;
+  /** DEMO-114's state right after the rejection (DRAFT). */
+  arbitrationEvidenceOtherEventStateAfterReject: TaskState;
+  /** DEMO-114's history length right after the rejection (0). */
+  arbitrationEvidenceOtherEventHistoryLengthAfterReject: number;
   lines: string[];
 }
 
@@ -11828,7 +11867,117 @@ export async function runDemo(): Promise<DemoResult> {
     `  ${DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID}: isSettlementComplete -> ${exactPayoutDefaultComplete}, but with { exact: true } -> ${exactPayoutDefaultCompleteExact} (the default reading only needs a recorded amount; the strict reading compares it to the quote)`,
   );
 
-  return { task, historyChainVerified, tamperedChainVerified, tamperedPayoutAmount, overdueTask, overdueFound, disputeTask, webhook, webhookVerified, dedupeFirst, dedupeRedelivery, dedupeAfterTtl, dedupeProbeHasUnseen, dedupeProbeFirst, dedupeProbeStatsAfterRecord, dedupeProbeHasSeen, dedupeProbeStatsAfterHas, dedupeProbeHasAgain, dedupeProbeHasExpired, batchResults, batchVerified, fanoutResult, fanoutCalls, singleDeliveryEndpoint, singleDeliveryResult, singleDeliveryCalls, singleDeliveryBodyVerifies, onErrorTask, onErrorReports, onErrorProbeTask, dedupeSnapshotSource, dedupeSnapshotFirst, dedupeSnapshotDuplicate, dedupeSnapshot, dedupeSnapshotRestored, dedupeSnapshotStatsAfterRestore, dedupeSnapshotRestoredSeen, dedupeSnapshotRestoredUnseen, dedupeSnapshotTamperedError, dedupeSignedSnapshotSource, dedupeSignedSnapshotFirst, dedupeSignedSnapshotDuplicate, dedupeSignedSnapshot, dedupeSignedSnapshotTamperedError, dedupeSignedSnapshotRestored, dedupeSignedSnapshotStatsAfterRestore, dedupeSignedSnapshotHasSeen, dedupeSignedSnapshotHasUnseen, dedupeSignedSnapshotStatsAfterHas, dedupeSignedSnapshotRestoredSeen, dedupeSignedSnapshotRestoredUnseen, dedupeStatsDedupe, dedupeStatsOutcomes, dedupeStatsSnapshots, dedupeStatsAfterMutation, dedupeClearDedupe, dedupeClearEventId, dedupeClearOutcomes, dedupeClearStatsBefore, dedupeClearStatsAfterClear, dedupeClearStatsAfterReRecord, retryAfterDeliveryEndpoint, retryAfterDeliveryResult, retryAfterDeliveryCalls, retryAfterDeliverySleeps, retryAfterDeliveryBodyVerifies, rotationNewWebhook, rotationOldWebhook, rotationNewUnderRotation, rotationOldUnderRotation, rotationNewUnderOldOnly, rotationUnderUnrelatedList, rotationBothError, abortDeliveryEndpoint, abortPreResult, abortPreFetchCalls, abortWaitResult, abortWaitFetchCalls, abortWaitSleeps, freshnessWebhook, freshnessMaxAgeMs, freshnessMaxFutureSkewMs, freshnessWithinWindow, freshnessAtBoundary, freshnessBeyondWindow, freshnessBeyondWindowSignatureOnly, freshnessFutureBeyondSkew, requireEventIdWebhook, requireEventIdKeyedWithGate, requireEventIdKeyedWithoutGate, requireEventIdKeylessWithGate, requireEventIdKeylessWithoutGate, strictWebhook, strictFresh, strictStale, strictStaleSignatureOnly, strictKeyless, requirePayoutRefTask, requirePayoutRefError, requirePayoutRefStateAfterReject, requirePayoutRefHistoryLengthAfterReject, requirePayoutRefPayoutRef, requirePayoutRefDefaultTask, requirePayoutAmountDefaultTask, requirePayoutAmountTask, requirePayoutAmountError, requirePayoutAmountStateAfterReject, requirePayoutAmountHistoryLengthAfterReject, requirePayoutAmountPayoutAmount, requirePayoutAmountRestoredTask, requirePayoutAmountRestoredError, requireActorDefaultTask, requireActorTask, requireActorError, requireActorStateAfterReject, requireActorHistoryLengthAfterReject, requireActorRestoredTask, requireActorRestoredError, requireActorRestoredStateAfterReject, requireActorRestoredHistoryLengthAfterReject, idempotencyTask, idempotencyPublishKey, idempotencyDuplicateReturn, idempotencyHistoryLengthAfterDuplicate, idempotencyNotificationEvents, idempotencyCrossEventError, idempotencyStaleReturn, idempotencyHistoryLengthAfterRetries, idempotencyRetryTask, idempotencyFailedError, idempotencyRetryKey, auditSecretTask, auditSecretVerified, auditSecretWrongVerified, auditSecretTamperedVerified, auditSecretUnkeyedVerified, rolePolicyTask, rolePolicy: DEMO_ROLE_POLICY, rolePolicyPublishUnauthorizedError, rolePolicyPublishMissingActorError, rolePolicyStateAfterPublishRejects, rolePolicyHistoryLengthAfterPublishRejects, rolePolicyArbitrateUnauthorizedError, rolePolicyArbitrateMissingActorError, rolePolicyStateAfterArbitrateRejects, rolePolicyHistoryLengthAfterArbitrateRejects, rolePolicyDefaultTask, seededIdempotencyTask, seededIdempotencyKeys: DEMO_SEEDED_IDEMPOTENCY_KEYS, seededIdempotencySnapshotKeysAfterSeed, seededIdempotencyNoopReturn, seededIdempotencyStateAfterNoop, seededIdempotencyHistoryLengthAfterNoop, seededIdempotencyNotificationCountAfterNoop, seededIdempotencyNotificationEvents, seededIdempotencySnapshotKeysAfterFreshKeys, seededIdempotencyEmptySeedError, seededIdempotencyDefaultTask, seededIdempotencyDefaultSnapshotKeys, timeoutDeliveryEndpoint, timeoutDeliveryTimeoutMs, timeoutDeliveryResult, timeoutDeliveryFetchCalls, timeoutDeliveryInvalidError, timeoutDeliveryInvalidFetchCalls, timeoutDeliveryLooseResult, timeoutDeliveryLooseFetchCalls, fanoutTimeoutCallTimeoutMs, fanoutTimeoutOverrideMs, fanoutTimeoutResult, fanoutTimeoutHangFetchCalls, fanoutTimeoutFastFetchCalls, fanoutTimeoutInvalidResult, fanoutTimeoutInvalidFetchCalls, fanoutTimeoutPlainResult, fanoutLimitsMaxEndpoints, fanoutLimitsOverallDeadlineMs, fanoutLimitsOverCapError, fanoutLimitsOverCapFetchCalls, fanoutLimitsDeadlineResult, fanoutLimitsDeadlineFetchCalls, expectedSeqTask, expectedSeqGuardedReturn, expectedSeqConflictTask, expectedSeqConflictError, expectedSeqConflictStateAfter, expectedSeqConflictHistoryLengthAfter, expectedSeqEmptyTask, expectedSeqEmptyReturn, expectedSeqIllegalTask, expectedSeqNegativeError, expectedSeqFractionError, expectedSeqUnguardedTask, expectedSeqUnguardedReturn, settlementGuardTask, settlementGuardConflictError, settlementGuardStateAfterConflict, settlementGuardHistoryLengthAfterConflict, settlementGuardWebhookRefusalError, settlementGuardPaidReturn, settlementGuardKey, settlementGuardWebhook, settlementGuardWebhookVerified, settlementGuardRepeatReturn, settlementGuardHistoryLengthAfterRepeat, patrolTasks, patrolStaleSelected, patrolStaleActionResults, patrolStaleNotifiedIds, patrolStaleConfigError, constructorGuardChecks, constructorGuardTask, historyImmutabilityChecks, retryAfterParsed, unreconciledTask, mismatchedTask, refNoAmountTask, quotedRejectedTask, unreconciledFound, mismatchedFound, settlementCompleteVerdicts, totalPaid, totalQuoted: totalQuotedValue, formatMinorUnitsCases, formatMinorUnitsTotal, minorUnitsConversion: { major: totalPaid, minor: minorUnitsMinor, roundTrip: minorUnitsRoundTrip }, minorUnitsFractionalError, parseMinorUnitsCases, parseMinorUnitsTotal, parseMinorUnitsQuotedTotal, parseMinorUnitsRejected, settlementSummaryBefore, settlementSummaryAfter, settlementSummaryDiff, settlementSummaryCorrectedTask, settlementSummaryRenderedBefore, settlementSummaryRenderedAfter, settlementSummaryCsv, settlementSummaryJson, settlementSummaryCsvRoundTrip, settlementSummaryCsvReRendered, settlementSummaryJsonRoundTrip, settlementSummaryJsonReRendered, settlementSummaryRejectedCsvError, subscriptionTask, subscriptionNotifications, subscriptionMatchesHistory, subscriptionCountAfterUnsubscribe, listenerCountTask, listenerCountTimeline, listenerCountKept, listenerCountDropped, staleDwellTasks, staleFound, staleExpiredFound, approachingTasks, approachingFound, approachingOverdueFound, nextSlaTasks, nextSlaNext, nextSlaTieTasks, nextSlaTieNext, nextTaskNext, actorFilterTasks, actorFilterModerator, actorFilterContributor, actorFilterOpenState, eventFilterTasks, eventFilterDisputed, eventFilterResubmitted, eventFilterExpired, combinedFilterTasks, combinedFilterReviewedRejected, combinedFilterReviewed, payoutRefTasks, payoutRefFound, payoutRefOtherFound, visitBudgetTask, visitBudgetCap: VISIT_BUDGET_CAP, visitBudgetError, visitBudgetStateAfterReject, visitBudgetHistoryLengthAfterReject, visitBudgetDefaultTask, visitBudgetDefaultResubmitRounds, remainingBudgetTask, remainingBudgetInitial, remainingBudgetInRejected, remainingBudgetAfterResubmit, remainingBudgetResubmitError, remainingBudgetStateAfterResubmitReject, remainingBudgetHistoryLengthAfterResubmitReject, remainingBudgetAfterDispute, remainingBudgetDisputeError, remainingBudgetStateAfterDisputeReject, remainingBudgetHistoryLengthAfterDisputeReject, remainingBudgetDefaultTask, remainingBudgetDefaultReadings, budgetUsedTask, budgetUsedInitial, budgetUsedInRejected, budgetUsedAfterResubmit, budgetUsedAfterResubmitRemaining, budgetUsedAfterDispute, budgetUsedDefaultTask, budgetUsedDefaultInitial, budgetUsedDefaultReadings, staleActionTasks, staleActionResults, expireExecutionTasks, expireExecutionFound, expireExecutionResults, expireExecutionEntryRefs, stuckBatchTasks, stuckBatchOverdue, stuckBatchStuck, stuckBatchExpirable, stuckBatchPartitionHolds, ndjsonText, replayedTask, replayDerivedState, stateAtTask, stateAtBeforeFirst, stateAtAtPublish, stateAtBetweenAcceptAndCapture, stateAtAtCapture, stateAtAfterCapture, stateAtFromHistoryAtCapture, stateAtInvalidError, allowedEventsByState, mainTaskAllowedEvents, parsedHistoryEntries, parsedHistoryMatchesMainPrefix, parsedHistoryInvalidRejected, parsedHistoryInvalidError, transitionTableJsonText, transitionTableEdges, stateDiagramText, stateDiagramEdgeCount, readmeDiagramInSync: readmeDiagramInSyncValue, snapshotJsonText, snapshotBytes, restoredTask, snapshotResubmitUsed, payoutMismatchDetail, payoutMismatchSettled, snapshotVersion, snapshotVersionFutureError, snapshotVersionRestoredState, noteLimitTask, noteLengthLimit, noteLimitBoundaryLength, noteLimitOverLength, noteLimitError, noteLimitStateAfter, noteLimitHistoryLengthAfter, overdueStandaloneTask, overdueStandaloneNoDeadlineTask, overdueStandaloneTerminalTask, overdueStandaloneDeadline, overdueStandaloneVerdicts, terminalByState, terminalStates, noOutEdgeStates, slaClearTask, slaClearDeadline, slaClearOtherDeadlines, slaClearOverdueBefore, slaClearOverdueAfterStateClear, slaClearAcceptedAfterStateClear, slaClearOthersAfterStateClear, slaClearAfterAllClear, idempotencyHeaderTask, idempotencyHeaderWebhook, idempotencyHeaderEventId, idempotencyHeaderFirst, idempotencyHeaderRetry, idempotencyHeaderCalls, idempotencyHeaderFirstResult, idempotencyHeaderRetryResult, idempotencyHeaderBodyVerifies, eventIdHeaderTask, eventIdHeaderWebhook, eventIdHeaderEventId, eventIdHeaderFirst, eventIdHeaderRetry, eventIdHeaderIdempotencyFirst, eventIdHeaderIdempotencyRetry, eventIdHeaderCalls, eventIdHeaderFirstResult, eventIdHeaderRetryResult, eventIdHeaderBodyVerifies, jitterTask, jitterWebhook, jitterEventId, jitterResult, jitterSleeps, jitterCalls, exactResult, exactSleeps, exactCalls, hintResult, hintSleeps, hintCalls, jitterBodyVerifies, watchdogReminderTasks, watchdogReminderSelected, watchdogReminderResults, watchdogReminderNotifiedIds, reconcileTasks, reconcileLedger, reconcileMatched, reconcileTaskOnly, reconcileLedgerOnly, reconcileAmountMismatch, reconcileUnreconciled, snapshotDiffTask, snapshotDiff, snapshotDiffIdentical, payoutAgingTasks, payoutAging: payoutAgingResult, outbox, outboxPendingAfterTwo, outboxDeadAfterTwo, outboxPendingAfterThree, outboxDeadAfterThree, outboxDeadWebhook, outboxRecoveredWebhook, outboxRecoveredDelivery, outboxDeadFetchCalls: outboxDeadCalls.length, outboxRecoveredFetchCalls: outboxRecoveredCalls.length, outboxPendingFinal, outboxDeadFinal, outboxRedriveDeadBefore, outboxRedrivePendingAfter, outboxRedriveDeadAfter, outboxRedrivePendingError, outboxRedriveDelivery, outboxRedriveFetchCalls: outboxRedriveCalls.length, outboxPendingAfterRedrive, outboxDeadAfterRedrive, outboxRetryOutbox, outboxRetrySummary, outboxRetryDeliverCalls, outboxRetryPendingAfterLive, outboxRetryDeadAfterLive, outboxRetryDryRunSummary, outboxRetryDryRunPendingAfter, outboxErrorTruncation, limitActorTask, limitActorError, limitActorStateAfterReject, limitActorHistoryLengthAfterReject, limitActorBoundaryState, limitActorBoundaryHistoryLength, limitEventIdError, limitEventIdWebhook, limitEventIdVerified, limitTaskIdError, limitTaskIdBoundaryTask, limitIdempotencyTask, limitIdempotencyError, limitIdempotencyStateAfterReject, limitIdempotencyHistoryLengthAfterReject, limitIdempotencyDuplicateReturn, limitIdempotencyHistoryLengthAfterDuplicate, exactPayoutTask, exactPayoutMismatchError, exactPayoutStateAfterReject, exactPayoutHistoryLengthAfterReject, exactPayoutOwedBefore, exactPayoutOwedAfterReject, exactPayoutOwedAfterExact, exactPayoutComplete, exactPayoutCompleteExact, exactPayoutDefaultTask, exactPayoutDefaultOwed, exactPayoutDefaultComplete, exactPayoutDefaultCompleteExact, lines };
+  // Arbitration evidence gate segment (closing, backlog #1498):
+  // the `requireArbitrationEvidence` dispatch gate (#1480) has
+  // tests and README coverage, but the demo never showed it —
+  // a reader could not see an unevidenced ruling refused at
+  // dispatch time, or the cited basis land verbatim on the
+  // ruling's audit entry. Two dedicated tasks, both under
+  // fixed literal timestamps — no network, no randomness, no
+  // wall clock:
+  //   - DEMO-113 is constructed with
+  //     `requireArbitrationEvidence: true` and driven to
+  //     DISPUTED; its ARBITRATE_APPROVE by moderator with no
+  //     evidence at 2026-04-03T09:35:00.000Z is rejected with
+  //     the pinned error, its state stays DISPUTED and its
+  //     history stays at 7 entries; the same ruling with
+  //     evidence "review-notes#42" at 09:40 then lands
+  //     APPROVED, and the reference is recorded verbatim on
+  //     the ruling's history entry;
+  //   - DEMO-114 is constructed with the option unset (the
+  //     advisory default); its PUBLISH carrying evidence is
+  //     rejected with the pinned arbitration-only error —
+  //     evidence is only allowed on ARBITRATE_APPROVE /
+  //     ARBITRATE_REJECT, gate on or off — leaving DRAFT /
+  //     0 entries.
+  // Hand-written expectations — written out here from the
+  // arbitrationEvidence tests and the taskLifecycle source,
+  // never derived by calling dispatch itself. The segment
+  // asserts all of this here, outside the printed lines: a
+  // gate that drifted would fail the demo itself, not just
+  // a test.
+  const arbitrationEvidenceTask = new TaskLifecycle(
+    DEMO_ARBITRATION_EVIDENCE_TASK_ID,
+    { requireArbitrationEvidence: true },
+  );
+  for (const [event, actor, at] of [
+    ["PUBLISH", "researcher", "2026-04-03T09:00:00.000Z"],
+    ["ACCEPT", "contributor", "2026-04-03T09:05:00.000Z"],
+    ["START_CAPTURE", "contributor", "2026-04-03T09:10:00.000Z"],
+    ["SUBMIT", "contributor", "2026-04-03T09:15:00.000Z"],
+    ["BEGIN_REVIEW", "reviewer", "2026-04-03T09:20:00.000Z"],
+    ["REJECT", "reviewer", "2026-04-03T09:25:00.000Z"],
+    ["DISPUTE", "contributor", "2026-04-03T09:30:00.000Z"],
+  ] as const) {
+    arbitrationEvidenceTask.dispatch(event, { actor, at });
+  }
+  let arbitrationEvidenceMissingError = "";
+  try {
+    arbitrationEvidenceTask.dispatch("ARBITRATE_APPROVE", {
+      actor: "moderator",
+      at: "2026-04-03T09:35:00.000Z",
+    });
+  } catch (err) {
+    arbitrationEvidenceMissingError =
+      err instanceof Error ? err.message : String(err);
+  }
+  const arbitrationEvidenceStateAfterReject = arbitrationEvidenceTask.state;
+  const arbitrationEvidenceHistoryLengthAfterReject =
+    arbitrationEvidenceTask.history.length;
+  arbitrationEvidenceTask.dispatch("ARBITRATE_APPROVE", {
+    actor: "moderator",
+    at: "2026-04-03T09:40:00.000Z",
+    evidence: DEMO_ARBITRATION_EVIDENCE,
+  });
+  const arbitrationEvidenceRecorded =
+    arbitrationEvidenceTask.history[arbitrationEvidenceTask.history.length - 1]
+      ?.evidence;
+  const arbitrationEvidenceOtherEventTask = new TaskLifecycle(
+    DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID,
+  );
+  let arbitrationEvidenceOtherEventError = "";
+  try {
+    arbitrationEvidenceOtherEventTask.dispatch("PUBLISH", {
+      actor: "researcher",
+      at: "2026-04-03T09:00:00.000Z",
+      evidence: DEMO_ARBITRATION_EVIDENCE,
+    });
+  } catch (err) {
+    arbitrationEvidenceOtherEventError =
+      err instanceof Error ? err.message : String(err);
+  }
+  const arbitrationEvidenceOtherEventStateAfterReject =
+    arbitrationEvidenceOtherEventTask.state;
+  const arbitrationEvidenceOtherEventHistoryLengthAfterReject =
+    arbitrationEvidenceOtherEventTask.history.length;
+  if (
+    arbitrationEvidenceMissingError !==
+      `arbitration evidence required: dispatch("ARBITRATE_APPROVE") requires a non-empty evidence reference when requireArbitrationEvidence is enabled` ||
+    arbitrationEvidenceStateAfterReject !== "DISPUTED" ||
+    arbitrationEvidenceHistoryLengthAfterReject !== 7 ||
+    arbitrationEvidenceTask.state !== "APPROVED" ||
+    arbitrationEvidenceTask.history.length !== 8 ||
+    arbitrationEvidenceTask.history[arbitrationEvidenceTask.history.length - 1]
+      ?.event !== "ARBITRATE_APPROVE" ||
+    arbitrationEvidenceRecorded !== DEMO_ARBITRATION_EVIDENCE ||
+    arbitrationEvidenceOtherEventError !==
+      `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got PUBLISH` ||
+    arbitrationEvidenceOtherEventStateAfterReject !== "DRAFT" ||
+    arbitrationEvidenceOtherEventHistoryLengthAfterReject !== 0
+  ) {
+    throw new Error(
+      "demo fixture broken: arbitration evidence gate does not match the hand-pinned contract (the gate-on task must reject an unevidenced ARBITRATE_APPROVE with the pinned error and leave state and history untouched, must land the evidenced ruling in APPROVED with the reference recorded verbatim on the ruling's audit entry, and the gate-off probe task must reject evidence on PUBLISH with the pinned arbitration-only error and leave DRAFT / 0 entries)",
+    );
+  }
+  lines.push(
+    "",
+    "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
+    `  ${DEMO_ARBITRATION_EVIDENCE_TASK_ID} (constructed with requireArbitrationEvidence: true): ARBITRATE_APPROVE with no evidence -> rejected: "${arbitrationEvidenceMissingError}"; state after rejection: ${arbitrationEvidenceStateAfterReject}, history entries: ${arbitrationEvidenceHistoryLengthAfterReject} (nothing was appended — the gate is fail-fast, checked before the audit entry is written)`,
+    `  ${DEMO_ARBITRATION_EVIDENCE_TASK_ID}: ARBITRATE_APPROVE with evidence "${DEMO_ARBITRATION_EVIDENCE}" -> ${arbitrationEvidenceTask.state}; audit entry evidence -> "${arbitrationEvidenceRecorded}" (recorded verbatim on the ruling's history entry)`,
+    `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`,
+  );
+
+  return { task, historyChainVerified, tamperedChainVerified, tamperedPayoutAmount, overdueTask, overdueFound, disputeTask, webhook, webhookVerified, dedupeFirst, dedupeRedelivery, dedupeAfterTtl, dedupeProbeHasUnseen, dedupeProbeFirst, dedupeProbeStatsAfterRecord, dedupeProbeHasSeen, dedupeProbeStatsAfterHas, dedupeProbeHasAgain, dedupeProbeHasExpired, batchResults, batchVerified, fanoutResult, fanoutCalls, singleDeliveryEndpoint, singleDeliveryResult, singleDeliveryCalls, singleDeliveryBodyVerifies, onErrorTask, onErrorReports, onErrorProbeTask, dedupeSnapshotSource, dedupeSnapshotFirst, dedupeSnapshotDuplicate, dedupeSnapshot, dedupeSnapshotRestored, dedupeSnapshotStatsAfterRestore, dedupeSnapshotRestoredSeen, dedupeSnapshotRestoredUnseen, dedupeSnapshotTamperedError, dedupeSignedSnapshotSource, dedupeSignedSnapshotFirst, dedupeSignedSnapshotDuplicate, dedupeSignedSnapshot, dedupeSignedSnapshotTamperedError, dedupeSignedSnapshotRestored, dedupeSignedSnapshotStatsAfterRestore, dedupeSignedSnapshotHasSeen, dedupeSignedSnapshotHasUnseen, dedupeSignedSnapshotStatsAfterHas, dedupeSignedSnapshotRestoredSeen, dedupeSignedSnapshotRestoredUnseen, dedupeStatsDedupe, dedupeStatsOutcomes, dedupeStatsSnapshots, dedupeStatsAfterMutation, dedupeClearDedupe, dedupeClearEventId, dedupeClearOutcomes, dedupeClearStatsBefore, dedupeClearStatsAfterClear, dedupeClearStatsAfterReRecord, retryAfterDeliveryEndpoint, retryAfterDeliveryResult, retryAfterDeliveryCalls, retryAfterDeliverySleeps, retryAfterDeliveryBodyVerifies, rotationNewWebhook, rotationOldWebhook, rotationNewUnderRotation, rotationOldUnderRotation, rotationNewUnderOldOnly, rotationUnderUnrelatedList, rotationBothError, abortDeliveryEndpoint, abortPreResult, abortPreFetchCalls, abortWaitResult, abortWaitFetchCalls, abortWaitSleeps, freshnessWebhook, freshnessMaxAgeMs, freshnessMaxFutureSkewMs, freshnessWithinWindow, freshnessAtBoundary, freshnessBeyondWindow, freshnessBeyondWindowSignatureOnly, freshnessFutureBeyondSkew, requireEventIdWebhook, requireEventIdKeyedWithGate, requireEventIdKeyedWithoutGate, requireEventIdKeylessWithGate, requireEventIdKeylessWithoutGate, strictWebhook, strictFresh, strictStale, strictStaleSignatureOnly, strictKeyless, requirePayoutRefTask, requirePayoutRefError, requirePayoutRefStateAfterReject, requirePayoutRefHistoryLengthAfterReject, requirePayoutRefPayoutRef, requirePayoutRefDefaultTask, requirePayoutAmountDefaultTask, requirePayoutAmountTask, requirePayoutAmountError, requirePayoutAmountStateAfterReject, requirePayoutAmountHistoryLengthAfterReject, requirePayoutAmountPayoutAmount, requirePayoutAmountRestoredTask, requirePayoutAmountRestoredError, requireActorDefaultTask, requireActorTask, requireActorError, requireActorStateAfterReject, requireActorHistoryLengthAfterReject, requireActorRestoredTask, requireActorRestoredError, requireActorRestoredStateAfterReject, requireActorRestoredHistoryLengthAfterReject, idempotencyTask, idempotencyPublishKey, idempotencyDuplicateReturn, idempotencyHistoryLengthAfterDuplicate, idempotencyNotificationEvents, idempotencyCrossEventError, idempotencyStaleReturn, idempotencyHistoryLengthAfterRetries, idempotencyRetryTask, idempotencyFailedError, idempotencyRetryKey, auditSecretTask, auditSecretVerified, auditSecretWrongVerified, auditSecretTamperedVerified, auditSecretUnkeyedVerified, rolePolicyTask, rolePolicy: DEMO_ROLE_POLICY, rolePolicyPublishUnauthorizedError, rolePolicyPublishMissingActorError, rolePolicyStateAfterPublishRejects, rolePolicyHistoryLengthAfterPublishRejects, rolePolicyArbitrateUnauthorizedError, rolePolicyArbitrateMissingActorError, rolePolicyStateAfterArbitrateRejects, rolePolicyHistoryLengthAfterArbitrateRejects, rolePolicyDefaultTask, seededIdempotencyTask, seededIdempotencyKeys: DEMO_SEEDED_IDEMPOTENCY_KEYS, seededIdempotencySnapshotKeysAfterSeed, seededIdempotencyNoopReturn, seededIdempotencyStateAfterNoop, seededIdempotencyHistoryLengthAfterNoop, seededIdempotencyNotificationCountAfterNoop, seededIdempotencyNotificationEvents, seededIdempotencySnapshotKeysAfterFreshKeys, seededIdempotencyEmptySeedError, seededIdempotencyDefaultTask, seededIdempotencyDefaultSnapshotKeys, timeoutDeliveryEndpoint, timeoutDeliveryTimeoutMs, timeoutDeliveryResult, timeoutDeliveryFetchCalls, timeoutDeliveryInvalidError, timeoutDeliveryInvalidFetchCalls, timeoutDeliveryLooseResult, timeoutDeliveryLooseFetchCalls, fanoutTimeoutCallTimeoutMs, fanoutTimeoutOverrideMs, fanoutTimeoutResult, fanoutTimeoutHangFetchCalls, fanoutTimeoutFastFetchCalls, fanoutTimeoutInvalidResult, fanoutTimeoutInvalidFetchCalls, fanoutTimeoutPlainResult, fanoutLimitsMaxEndpoints, fanoutLimitsOverallDeadlineMs, fanoutLimitsOverCapError, fanoutLimitsOverCapFetchCalls, fanoutLimitsDeadlineResult, fanoutLimitsDeadlineFetchCalls, expectedSeqTask, expectedSeqGuardedReturn, expectedSeqConflictTask, expectedSeqConflictError, expectedSeqConflictStateAfter, expectedSeqConflictHistoryLengthAfter, expectedSeqEmptyTask, expectedSeqEmptyReturn, expectedSeqIllegalTask, expectedSeqNegativeError, expectedSeqFractionError, expectedSeqUnguardedTask, expectedSeqUnguardedReturn, settlementGuardTask, settlementGuardConflictError, settlementGuardStateAfterConflict, settlementGuardHistoryLengthAfterConflict, settlementGuardWebhookRefusalError, settlementGuardPaidReturn, settlementGuardKey, settlementGuardWebhook, settlementGuardWebhookVerified, settlementGuardRepeatReturn, settlementGuardHistoryLengthAfterRepeat, patrolTasks, patrolStaleSelected, patrolStaleActionResults, patrolStaleNotifiedIds, patrolStaleConfigError, constructorGuardChecks, constructorGuardTask, historyImmutabilityChecks, retryAfterParsed, unreconciledTask, mismatchedTask, refNoAmountTask, quotedRejectedTask, unreconciledFound, mismatchedFound, settlementCompleteVerdicts, totalPaid, totalQuoted: totalQuotedValue, formatMinorUnitsCases, formatMinorUnitsTotal, minorUnitsConversion: { major: totalPaid, minor: minorUnitsMinor, roundTrip: minorUnitsRoundTrip }, minorUnitsFractionalError, parseMinorUnitsCases, parseMinorUnitsTotal, parseMinorUnitsQuotedTotal, parseMinorUnitsRejected, settlementSummaryBefore, settlementSummaryAfter, settlementSummaryDiff, settlementSummaryCorrectedTask, settlementSummaryRenderedBefore, settlementSummaryRenderedAfter, settlementSummaryCsv, settlementSummaryJson, settlementSummaryCsvRoundTrip, settlementSummaryCsvReRendered, settlementSummaryJsonRoundTrip, settlementSummaryJsonReRendered, settlementSummaryRejectedCsvError, subscriptionTask, subscriptionNotifications, subscriptionMatchesHistory, subscriptionCountAfterUnsubscribe, listenerCountTask, listenerCountTimeline, listenerCountKept, listenerCountDropped, staleDwellTasks, staleFound, staleExpiredFound, approachingTasks, approachingFound, approachingOverdueFound, nextSlaTasks, nextSlaNext, nextSlaTieTasks, nextSlaTieNext, nextTaskNext, actorFilterTasks, actorFilterModerator, actorFilterContributor, actorFilterOpenState, eventFilterTasks, eventFilterDisputed, eventFilterResubmitted, eventFilterExpired, combinedFilterTasks, combinedFilterReviewedRejected, combinedFilterReviewed, payoutRefTasks, payoutRefFound, payoutRefOtherFound, visitBudgetTask, visitBudgetCap: VISIT_BUDGET_CAP, visitBudgetError, visitBudgetStateAfterReject, visitBudgetHistoryLengthAfterReject, visitBudgetDefaultTask, visitBudgetDefaultResubmitRounds, remainingBudgetTask, remainingBudgetInitial, remainingBudgetInRejected, remainingBudgetAfterResubmit, remainingBudgetResubmitError, remainingBudgetStateAfterResubmitReject, remainingBudgetHistoryLengthAfterResubmitReject, remainingBudgetAfterDispute, remainingBudgetDisputeError, remainingBudgetStateAfterDisputeReject, remainingBudgetHistoryLengthAfterDisputeReject, remainingBudgetDefaultTask, remainingBudgetDefaultReadings, budgetUsedTask, budgetUsedInitial, budgetUsedInRejected, budgetUsedAfterResubmit, budgetUsedAfterResubmitRemaining, budgetUsedAfterDispute, budgetUsedDefaultTask, budgetUsedDefaultInitial, budgetUsedDefaultReadings, staleActionTasks, staleActionResults, expireExecutionTasks, expireExecutionFound, expireExecutionResults, expireExecutionEntryRefs, stuckBatchTasks, stuckBatchOverdue, stuckBatchStuck, stuckBatchExpirable, stuckBatchPartitionHolds, ndjsonText, replayedTask, replayDerivedState, stateAtTask, stateAtBeforeFirst, stateAtAtPublish, stateAtBetweenAcceptAndCapture, stateAtAtCapture, stateAtAfterCapture, stateAtFromHistoryAtCapture, stateAtInvalidError, allowedEventsByState, mainTaskAllowedEvents, parsedHistoryEntries, parsedHistoryMatchesMainPrefix, parsedHistoryInvalidRejected, parsedHistoryInvalidError, transitionTableJsonText, transitionTableEdges, stateDiagramText, stateDiagramEdgeCount, readmeDiagramInSync: readmeDiagramInSyncValue, snapshotJsonText, snapshotBytes, restoredTask, snapshotResubmitUsed, payoutMismatchDetail, payoutMismatchSettled, snapshotVersion, snapshotVersionFutureError, snapshotVersionRestoredState, noteLimitTask, noteLengthLimit, noteLimitBoundaryLength, noteLimitOverLength, noteLimitError, noteLimitStateAfter, noteLimitHistoryLengthAfter, overdueStandaloneTask, overdueStandaloneNoDeadlineTask, overdueStandaloneTerminalTask, overdueStandaloneDeadline, overdueStandaloneVerdicts, terminalByState, terminalStates, noOutEdgeStates, slaClearTask, slaClearDeadline, slaClearOtherDeadlines, slaClearOverdueBefore, slaClearOverdueAfterStateClear, slaClearAcceptedAfterStateClear, slaClearOthersAfterStateClear, slaClearAfterAllClear, idempotencyHeaderTask, idempotencyHeaderWebhook, idempotencyHeaderEventId, idempotencyHeaderFirst, idempotencyHeaderRetry, idempotencyHeaderCalls, idempotencyHeaderFirstResult, idempotencyHeaderRetryResult, idempotencyHeaderBodyVerifies, eventIdHeaderTask, eventIdHeaderWebhook, eventIdHeaderEventId, eventIdHeaderFirst, eventIdHeaderRetry, eventIdHeaderIdempotencyFirst, eventIdHeaderIdempotencyRetry, eventIdHeaderCalls, eventIdHeaderFirstResult, eventIdHeaderRetryResult, eventIdHeaderBodyVerifies, jitterTask, jitterWebhook, jitterEventId, jitterResult, jitterSleeps, jitterCalls, exactResult, exactSleeps, exactCalls, hintResult, hintSleeps, hintCalls, jitterBodyVerifies, watchdogReminderTasks, watchdogReminderSelected, watchdogReminderResults, watchdogReminderNotifiedIds, reconcileTasks, reconcileLedger, reconcileMatched, reconcileTaskOnly, reconcileLedgerOnly, reconcileAmountMismatch, reconcileUnreconciled, snapshotDiffTask, snapshotDiff, snapshotDiffIdentical, payoutAgingTasks, payoutAging: payoutAgingResult, outbox, outboxPendingAfterTwo, outboxDeadAfterTwo, outboxPendingAfterThree, outboxDeadAfterThree, outboxDeadWebhook, outboxRecoveredWebhook, outboxRecoveredDelivery, outboxDeadFetchCalls: outboxDeadCalls.length, outboxRecoveredFetchCalls: outboxRecoveredCalls.length, outboxPendingFinal, outboxDeadFinal, outboxRedriveDeadBefore, outboxRedrivePendingAfter, outboxRedriveDeadAfter, outboxRedrivePendingError, outboxRedriveDelivery, outboxRedriveFetchCalls: outboxRedriveCalls.length, outboxPendingAfterRedrive, outboxDeadAfterRedrive, outboxRetryOutbox, outboxRetrySummary, outboxRetryDeliverCalls, outboxRetryPendingAfterLive, outboxRetryDeadAfterLive, outboxRetryDryRunSummary, outboxRetryDryRunPendingAfter, outboxErrorTruncation, limitActorTask, limitActorError, limitActorStateAfterReject, limitActorHistoryLengthAfterReject, limitActorBoundaryState, limitActorBoundaryHistoryLength, limitEventIdError, limitEventIdWebhook, limitEventIdVerified, limitTaskIdError, limitTaskIdBoundaryTask, limitIdempotencyTask, limitIdempotencyError, limitIdempotencyStateAfterReject, limitIdempotencyHistoryLengthAfterReject, limitIdempotencyDuplicateReturn, limitIdempotencyHistoryLengthAfterDuplicate, exactPayoutTask, exactPayoutMismatchError, exactPayoutStateAfterReject, exactPayoutHistoryLengthAfterReject, exactPayoutOwedBefore, exactPayoutOwedAfterReject, exactPayoutOwedAfterExact, exactPayoutComplete, exactPayoutCompleteExact, exactPayoutDefaultTask, exactPayoutDefaultOwed, exactPayoutDefaultComplete, exactPayoutDefaultCompleteExact, arbitrationEvidenceTask, arbitrationEvidenceMissingError, arbitrationEvidenceStateAfterReject, arbitrationEvidenceHistoryLengthAfterReject, arbitrationEvidenceRecorded, arbitrationEvidenceOtherEventTask, arbitrationEvidenceOtherEventError, arbitrationEvidenceOtherEventStateAfterReject, arbitrationEvidenceOtherEventHistoryLengthAfterReject, lines };
 }
 
 async function main(): Promise<void> {

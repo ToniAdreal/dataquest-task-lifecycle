@@ -11,6 +11,31 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Arbitration evidence gate demo segment (2026-11-30, backlog #1498):
+  the CLI demo now shows the `requireArbitrationEvidence`
+  dispatch gate: a gate-on task driven to DISPUTED refuses an
+  unevidenced `ARBITRATE_APPROVE` with the verbatim
+  `arbitration evidence required: …` error and no history
+  residue, then rules with evidence `review-notes#42` and
+  records it verbatim on the ruling's audit entry; a gate-off
+  probe task shows evidence on `PUBLISH` refused with the
+  verbatim arbitration-only error (`invalid dispatch options:
+  evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT
+  events, got PUBLISH`), leaving DRAFT / 0 entries.
+  `DemoResult` gains `arbitrationEvidenceTask` /
+  `arbitrationEvidenceMissingError` /
+  `arbitrationEvidenceStateAfterReject` /
+  `arbitrationEvidenceHistoryLengthAfterReject` /
+  `arbitrationEvidenceRecorded` /
+  `arbitrationEvidenceOtherEventTask` /
+  `arbitrationEvidenceOtherEventError` /
+  `arbitrationEvidenceOtherEventStateAfterReject` /
+  `arbitrationEvidenceOtherEventHistoryLengthAfterReject`;
+  `test/demo.test.ts` gains two tests pinning the gate, the
+  verbatim evidence, the arbitration-only rule, the segment
+  order, and byte-identical output across runs. The test count
+  rises by two (2293 to 2295 tests).
+
 - Exact-payout gate demo segment (2026-11-30, backlog #1486):
   the CLI demo now shows the `requireExactPayout` dispatch gate
   and the `remainingOwed()` balance reader: a gate-on task quoted

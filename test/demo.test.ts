@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
   runDemo,
+  DEMO_ARBITRATION_EVIDENCE,
+  DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID,
+  DEMO_ARBITRATION_EVIDENCE_TASK_ID,
   DEMO_AUDIT_SECRET,
   DEMO_AUDIT_WRONG_SECRET,
   DEMO_CONSTRUCTOR_ID_ERROR,
@@ -1332,11 +1335,16 @@ Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, a
   DEMO-111: PAYOUT_COMPLETE payoutAmount 6000 -> PAID; remainingOwed -> quoted 600000, paid 600000, remaining 0 (minor units — settled exactly as quoted)
   DEMO-111: isSettlementComplete -> true, and with { exact: true } -> true (the strict reading agrees once the amounts match)
   DEMO-112 (requireExactPayout unset — the advisory default): the same underpayment (quoted 6000, paid 5900) lands in PAID; remainingOwed -> quoted 600000, paid 590000, remaining 10000 minor units (100.00 still owed)
-  DEMO-112: isSettlementComplete -> true, but with { exact: true } -> false (the default reading only needs a recorded amount; the strict reading compares it to the quote)`;
+  DEMO-112: isSettlementComplete -> true, but with { exact: true } -> false (the default reading only needs a recorded amount; the strict reading compares it to the quote)
+
+Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):
+  DEMO-113 (constructed with requireArbitrationEvidence: true): ARBITRATE_APPROVE with no evidence -> rejected: "arbitration evidence required: dispatch("ARBITRATE_APPROVE") requires a non-empty evidence reference when requireArbitrationEvidence is enabled"; state after rejection: DISPUTED, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
+  DEMO-113: ARBITRATE_APPROVE with evidence "review-notes#42" -> APPROVED; audit entry evidence -> "review-notes#42" (recorded verbatim on the ruling's history entry)
+  DEMO-114 (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got PUBLISH"; state after rejection: DRAFT, history entries: 0 (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`;
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1164);
+  assert.equal(lines.length, 1169);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5195,7 +5203,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1164);
+  assert.equal(out.trimEnd().split("\n").length, 1169);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -12838,10 +12846,11 @@ test("demo shows the exact-payout gate segment in-process: an underpayment is re
     false,
   );
 
-  // The segment closes the demo, after the caller string
-  // length-limit segment; its printed lines are pinned
-  // literals (every value is a fixed task id, amount, or
-  // verbatim error, so no normalization is needed).
+  // The segment follows the caller string length-limit segment
+  // (the arbitration evidence gate segment now closes the demo
+  // after it); its printed lines are pinned literals (every
+  // value is a fixed task id, amount, or verbatim error, so no
+  // normalization is needed).
   const header =
     "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):";
   const headerAt = text.indexOf(header);
@@ -12863,7 +12872,7 @@ test("demo shows the exact-payout gate segment in-process: an underpayment is re
     assert.ok(text.includes(line), `missing exact-payout line: ${line}`);
   }
   assert.equal(
-    lines[lines.length - 1],
+    lines[lines.indexOf(header) + 6],
     `  ${DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID}: isSettlementComplete -> ${exactPayoutDefaultComplete}, but with { exact: true } -> ${exactPayoutDefaultCompleteExact} (the default reading only needs a recorded amount; the strict reading compares it to the quote)`,
   );
 });
@@ -12874,6 +12883,11 @@ test("demo exact-payout gate segment is deterministic: two runs print byte-ident
       ls.indexOf(
         "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
       ),
+      // The slice ends before the blank line that opens the
+      // arbitration evidence gate segment that now closes the demo.
+      ls.indexOf(
+        "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
+      ) - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -12893,5 +12907,125 @@ test("demo exact-payout gate segment is deterministic: two runs print byte-ident
   assert.equal(
     a.exactPayoutDefaultCompleteExact,
     b.exactPayoutDefaultCompleteExact,
+  );
+});
+
+test("demo shows the arbitration evidence gate segment in-process: an unevidenced ruling is refused at dispatch, the evidenced ruling lands with the reference verbatim, and evidence on a non-arbitration event is refused", async () => {
+  const {
+    arbitrationEvidenceTask,
+    arbitrationEvidenceMissingError,
+    arbitrationEvidenceStateAfterReject,
+    arbitrationEvidenceHistoryLengthAfterReject,
+    arbitrationEvidenceRecorded,
+    arbitrationEvidenceOtherEventTask,
+    arbitrationEvidenceOtherEventError,
+    arbitrationEvidenceOtherEventStateAfterReject,
+    arbitrationEvidenceOtherEventHistoryLengthAfterReject,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // The gate-on task: driven to DISPUTED, unevidenced ruling
+  // refused with the verbatim error (built here from the pinned
+  // constants and the gate's documented wording, never read off
+  // the demo's own field), state and history untouched, then the
+  // evidenced ruling lands in APPROVED with the reference
+  // recorded verbatim on the ruling's audit entry.
+  assert.equal(
+    arbitrationEvidenceTask.id,
+    DEMO_ARBITRATION_EVIDENCE_TASK_ID,
+  );
+  assert.equal(
+    arbitrationEvidenceMissingError,
+    `arbitration evidence required: dispatch("ARBITRATE_APPROVE") requires a non-empty evidence reference when requireArbitrationEvidence is enabled`,
+  );
+  assert.equal(arbitrationEvidenceStateAfterReject, "DISPUTED");
+  assert.equal(arbitrationEvidenceHistoryLengthAfterReject, 7);
+  assert.equal(arbitrationEvidenceTask.state, "APPROVED");
+  assert.equal(arbitrationEvidenceTask.history.length, 8);
+  // Independent re-read through the library (not the demo's own
+  // fields): the ruling entry carries the evidence verbatim, and
+  // the refused unevidenced attempt left no entry behind.
+  const rulingEntries = arbitrationEvidenceTask.history.filter(
+    (entry) => entry.event === "ARBITRATE_APPROVE",
+  );
+  assert.equal(rulingEntries.length, 1);
+  assert.equal(rulingEntries[0]?.evidence, DEMO_ARBITRATION_EVIDENCE);
+  assert.equal(arbitrationEvidenceRecorded, DEMO_ARBITRATION_EVIDENCE);
+  assert.equal(
+    arbitrationEvidenceTask.history[arbitrationEvidenceTask.history.length - 1]
+      ?.event,
+    "ARBITRATE_APPROVE",
+  );
+
+  // The gate-off probe task: evidence on PUBLISH is refused with
+  // the verbatim arbitration-only error, gate on or off, leaving
+  // DRAFT / 0 entries.
+  assert.equal(
+    arbitrationEvidenceOtherEventTask.id,
+    DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID,
+  );
+  assert.equal(
+    arbitrationEvidenceOtherEventError,
+    `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got PUBLISH`,
+  );
+  assert.equal(arbitrationEvidenceOtherEventStateAfterReject, "DRAFT");
+  assert.equal(arbitrationEvidenceOtherEventHistoryLengthAfterReject, 0);
+  assert.equal(arbitrationEvidenceOtherEventTask.state, "DRAFT");
+  assert.equal(arbitrationEvidenceOtherEventTask.history.length, 0);
+
+  // The segment closes the demo, after the exact-payout gate
+  // segment; its printed lines are pinned literals (every value
+  // is a fixed task id, evidence reference, or verbatim error,
+  // so no normalization is needed).
+  const header =
+    "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
+      ),
+    "arbitration evidence gate segment must follow the exact-payout gate segment",
+  );
+  for (const line of [
+    `  ${DEMO_ARBITRATION_EVIDENCE_TASK_ID} (constructed with requireArbitrationEvidence: true): ARBITRATE_APPROVE with no evidence -> rejected: "${arbitrationEvidenceMissingError}"; state after rejection: ${arbitrationEvidenceStateAfterReject}, history entries: ${arbitrationEvidenceHistoryLengthAfterReject} (nothing was appended — the gate is fail-fast, checked before the audit entry is written)`,
+    `  ${DEMO_ARBITRATION_EVIDENCE_TASK_ID}: ARBITRATE_APPROVE with evidence "${DEMO_ARBITRATION_EVIDENCE}" -> ${arbitrationEvidenceTask.state}; audit entry evidence -> "${arbitrationEvidenceRecorded}" (recorded verbatim on the ruling's history entry)`,
+    `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`,
+  ]) {
+    assert.ok(text.includes(line), `missing arbitration evidence line: ${line}`);
+  }
+  assert.equal(
+    lines[lines.length - 1],
+    `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`,
+  );
+});
+
+test("demo arbitration evidence gate segment is deterministic: two runs print byte-identical arbitration evidence lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
+      ),
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + unevidenced rejection + evidenced ruling +
+  // arbitration-only probe; every value is a pinned literal,
+  // so no normalization is needed.
+  assert.equal(segA.length, 4);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.equal(
+    a.arbitrationEvidenceMissingError,
+    b.arbitrationEvidenceMissingError,
+  );
+  assert.equal(
+    a.arbitrationEvidenceRecorded,
+    b.arbitrationEvidenceRecorded,
+  );
+  assert.equal(
+    a.arbitrationEvidenceOtherEventError,
+    b.arbitrationEvidenceOtherEventError,
   );
 });
