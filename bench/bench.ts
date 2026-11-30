@@ -71,7 +71,13 @@
  *      completion entry carries a payoutRef but no payoutAmount,
  *      and a non-PAID task carrying a quote — one timed pass is
  *      three calls, self-checked per iteration for the true /
- *      false / false verdicts.
+ *      false / false verdicts. The per-task balance reader itself,
+ *      `remainingOwed`, is measured on its own row: one task per
+ *      shape the reader distinguishes — an exactly-settled task, a
+ *      partially-settled task, a quoted-but-unpaid task, and a
+ *      settled task that was never quoted — one timed pass is four
+ *      calls, self-checked per iteration for the two hand-computed
+ *      balances and the two `undefined` readings.
  *      This is the batch pass finance reconciliation runs
  *      over a whole task set, as opposed to the per-task webhook paths
  *      above. A combined
@@ -1714,6 +1720,7 @@ import {
   PayoutEventDedupe,
   PayoutWebhookOutbox,
   reconcilePayouts,
+  remainingOwed,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
@@ -2435,6 +2442,65 @@ if (
   throw new Error(
     "benchmark fixture failed: isSettlementComplete verdicts differ from the hand-computed expectations",
   );
+}
+
+// remainingOwed fixture: the per-task balance reader the settlement
+// dashboard calls once per task before paying out, measured on its own
+// row — one task per shape the reader distinguishes:
+//   - BENCH-RO-01: PAID, quoted 100, settled exactly 100
+//     -> { quoted: 10000, paid: 10000, remaining: 0 };
+//   - BENCH-RO-02: PAID, quoted 100, settled 80
+//     -> { quoted: 10000, paid: 8000, remaining: 2000 };
+//   - BENCH-RO-03: ACCEPTED carrying a 100 quote, never paid
+//     -> undefined (no PAYOUT_COMPLETE amount to compare);
+//   - BENCH-RO-04: PAID, settled 90, never quoted on ACCEPT
+//     -> undefined (no ACCEPT quote to compare).
+// Amounts are dollars on the wire; the reader reports integer minor
+// units (toMinorUnits), so the hand-computed expectations below are in
+// cents. Hand-computed, never derived by calling the helper.
+const remainingOwedExactTask = buildPaidTask("BENCH-RO-01", {
+  quotedAmount: 100,
+  payoutAmount: 100,
+});
+const remainingOwedPartialTask = buildPaidTask("BENCH-RO-02", {
+  quotedAmount: 100,
+  payoutAmount: 80,
+});
+const remainingOwedUnpaidTask = buildQuotedNonPaidTask(
+  "BENCH-RO-03",
+  100,
+  false,
+);
+const remainingOwedNoQuoteTask = buildPaidTask("BENCH-RO-04", {
+  payoutAmount: 90,
+});
+{
+  const exact = remainingOwed(remainingOwedExactTask);
+  const partial = remainingOwed(remainingOwedPartialTask);
+  if (
+    remainingOwedExactTask.state !== "PAID" ||
+    remainingOwedExactTask.history.length !== 8 ||
+    remainingOwedPartialTask.state !== "PAID" ||
+    remainingOwedPartialTask.history.length !== 8 ||
+    remainingOwedUnpaidTask.state !== "ACCEPTED" ||
+    remainingOwedUnpaidTask.history.length !== 2 ||
+    remainingOwedNoQuoteTask.state !== "PAID" ||
+    remainingOwedNoQuoteTask.history.length !== 8 ||
+    exact === undefined ||
+    exact.quoted !== 10000 ||
+    exact.paid !== 10000 ||
+    exact.remaining !== 0 ||
+    partial === undefined ||
+    partial.quoted !== 10000 ||
+    partial.paid !== 8000 ||
+    partial.remaining !== 2000 ||
+    remainingOwed(remainingOwedUnpaidTask) !== undefined ||
+    remainingOwed(remainingOwedNoQuoteTask) !== undefined
+  ) {
+    throw new Error(
+      "benchmark fixture failed: remainingOwed balances differ from the hand-computed expectations",
+    );
+  }
 }
 
 // totalQuoted fixture: the owed-half summary over a fixed MIXED batch,
@@ -13796,6 +13862,27 @@ function benchIsSettlementComplete(): number {
   }, ITERATIONS);
 }
 
+function benchRemainingOwed(): number {
+  return measure(() => {
+    const exact = remainingOwed(remainingOwedExactTask);
+    const partial = remainingOwed(remainingOwedPartialTask);
+    if (
+      exact === undefined ||
+      exact.quoted !== 10000 ||
+      exact.paid !== 10000 ||
+      exact.remaining !== 0 ||
+      partial === undefined ||
+      partial.quoted !== 10000 ||
+      partial.paid !== 8000 ||
+      partial.remaining !== 2000 ||
+      remainingOwed(remainingOwedUnpaidTask) !== undefined ||
+      remainingOwed(remainingOwedNoQuoteTask) !== undefined
+    ) {
+      throw new Error("benchmark self-check failed: remainingOwed");
+    }
+  }, ITERATIONS);
+}
+
 function benchTotalQuoted(): number {
   return measure(() => {
     if (totalQuoted(totalQuotedBatch) !== expectedTotalQuoted) {
@@ -15642,6 +15729,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "NDJSON -> fromHistory -> unreconciledPayouts (12 PAID tasks)", ops: benchNdjsonUnreconciledPayouts() },
   { path: "totalPaidOut (12 PAID tasks)", ops: benchTotalPaidOut() },
   { path: "isSettlementComplete (3 verdicts: complete PAID, missing-amount PAID, non-PAID)", ops: benchIsSettlementComplete() },
+  { path: "remainingOwed (4-task set: exact, partial, quoted-unpaid, no-quote)", ops: benchRemainingOwed() },
   { path: "totalQuoted (10 mixed tasks)", ops: benchTotalQuoted() },
   { path: "summarizeTaskSettlements (10 mixed tasks)", ops: benchSummarizeTaskSettlements() },
   { path: "diffTaskSettlementsSummaries (10-task summaries, 4 fields moved)", ops: benchDiffTaskSettlementsSummaries() },

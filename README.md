@@ -3218,7 +3218,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred twenty-one hot
+`npm run bench` measures locally-observed throughput for the one hundred twenty-two hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3283,7 +3283,12 @@ per-task predicate `isSettlementComplete` on its own row — one complete
 PAID task and two controls, a PAID task whose completion entry carries a
 payoutRef but no payoutAmount and a non-PAID task carrying a quote, one
 timed pass is three calls self-checked per iteration for the true /
-false / false verdicts), summary
+false / false verdicts, plus the per-task balance reader `remainingOwed`
+on its own row — one task per shape it distinguishes (an exactly-settled
+task, a partially-settled task, a quoted-but-unpaid task, and a settled
+task that was never quoted), one timed pass is four calls self-checked
+per iteration for the two hand-computed balances and the two `undefined`
+readings), summary
 comparison (`diffTaskSettlementsSummaries` over two fixed summaries — one
 identical pair, one four-field move) and summary text rendering
 (`renderTaskSettlements` over the same fixed summary — nine lines, pinned
@@ -4457,6 +4462,7 @@ See the throughput row below. One real run on 2026-11-16:
 | NDJSON -> fromHistory -> unreconciledPayouts (12 PAID tasks) | ~213.3 ops/sec (4687.68 µs/op) |
 | totalPaidOut (12 PAID tasks) | ~41,067 ops/sec (24.35 µs/op) |
 | isSettlementComplete (3 verdicts: complete PAID, missing-amount PAID, non-PAID) | ~257,129 ops/sec (3.89 µs/op) |
+| remainingOwed (4-task set: exact, partial, quoted-unpaid, no-quote) | ~66,420 ops/sec (15.06 µs/op) |
 | totalQuoted (10 mixed tasks) | ~17,457 ops/sec (57.28 µs/op) |
 | summarizeTaskSettlements (10 mixed tasks) | ~21,195 ops/sec (47.18 µs/op) |
 | diffTaskSettlementsSummaries (10-task summaries, 4 fields moved) | ~821,488 ops/sec (1.22 µs/op) |
@@ -4551,7 +4557,8 @@ swing widely between runs on this host, so treat each figure as an
 order of magnitude, not a precise rate). The PayoutWebhookOutbox stats row above was measured on a
 2026-11-18 run; the retryPayoutWebhookOutbox and budget remaining
 rows were measured on 2026-11-17 runs; the isSettlementComplete row
-was measured on a 2026-11-20 run; the stuckTasks row was measured on
+was measured on a 2026-11-20 run; the remainingOwed row was measured on a
+2026-11-30 run; the stuckTasks row was measured on
 a 2026-11-28 run; the verifyPayoutWebhookStrict row was measured on
 a 2026-11-29 run; the rest of the table is the
 2026-11-16 run. Machine-local

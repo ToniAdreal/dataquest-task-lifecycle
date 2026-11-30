@@ -358,6 +358,19 @@ change type; no entry describes a feature that is not in the history.
   README reconciliation section documents it, and the test count
   rises by ten (1653 to 1663 tests).
 
+- `remainingOwed()` benchmark row (2026-11-30, backlog #1489): the
+  per-task balance reader now has a measured row in `npm run bench`
+  (66,420 ops/sec, 15.06 µs/op, Node v24.22.1 / AMD EPYC 9D25):
+  one timed pass is four `remainingOwed` calls over a fixed 4-task
+  set — an exactly-settled task (`{ quoted: 10000, paid: 10000,
+  remaining: 0 }`), a partially-settled task (`{ quoted: 10000,
+  paid: 8000, remaining: 2000 }`), a quoted-but-unpaid task and a
+  settled-but-never-quoted task (both `undefined`) — self-checked
+  per iteration against the hand-computed balances. The README
+  Benchmarks table and introduction gain the row; no library code
+  changes, no new tests (bench rows are not unit-tested by
+  convention).
+
 ### Fixed
 
 - `parsePayoutRetryAfter` now clamps its returned delay to the Node
