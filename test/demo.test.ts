@@ -17,6 +17,12 @@ import {
   DEMO_EVENT_ID_HEADER_EVENT_ID,
   DEMO_EVENT_ID_HEADER_NOW,
   DEMO_EVENT_ID_HEADER_TASK_ID,
+  DEMO_EXACT_PAYOUT_DEFAULT_REF,
+  DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID,
+  DEMO_EXACT_PAYOUT_QUOTED,
+  DEMO_EXACT_PAYOUT_REF,
+  DEMO_EXACT_PAYOUT_TASK_ID,
+  DEMO_EXACT_PAYOUT_UNDERPAY,
   DEMO_JITTER_EVENT_ID,
   DEMO_JITTER_NOW,
   DEMO_JITTER_TASK_ID,
@@ -91,6 +97,7 @@ import {
   historyFromNdjson,
   historyToNdjson,
   isOverdue,
+  isSettlementComplete,
   isTerminal,
   nextSlaDeadline,
   nextTaskDeadline,
@@ -100,6 +107,7 @@ import {
   parseTaskSettlementsCsv,
   parseTaskSettlementsJson,
   payoutMismatch,
+  remainingOwed,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
@@ -1316,11 +1324,19 @@ Caller string length limits (dispatch actor, webhook eventId, task id, dispatch 
   constructor: task id of 257 characters rejected — invalid task: id must be at most 256 characters, got 257
   constructor: task id of exactly 256 characters accepted verbatim — state DRAFT, history 0
   DEMO-098: idempotencyKey of 257 characters rejected — invalid dispatch options: idempotencyKey must be at most 256 characters, got 257 (state DRAFT, history 0, key unconsumed)
-  DEMO-098: idempotencyKey of exactly 256 characters accepted — PUBLISH lands, and the same-key retry is a no-op (state OPEN, history 1)`;
+  DEMO-098: idempotencyKey of exactly 256 characters accepted — PUBLISH lands, and the same-key retry is a no-op (state OPEN, history 1)
+
+Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):
+  DEMO-111 (constructed with requireExactPayout: true, quoted 6000): PAYOUT_COMPLETE payoutAmount 5900 -> rejected: "payout amount mismatch: PAYOUT_COMPLETE payoutAmount 5900 does not match quotedAmount 6000 from the last ACCEPT entry when requireExactPayout is enabled"; state after rejection: PAYOUT_PENDING, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
+  DEMO-111: remainingOwed before any payment -> undefined (no PAYOUT_COMPLETE entry yet, so there is no balance to report), and still undefined after the refused attempt (the rejection left no trace)
+  DEMO-111: PAYOUT_COMPLETE payoutAmount 6000 -> PAID; remainingOwed -> quoted 600000, paid 600000, remaining 0 (minor units — settled exactly as quoted)
+  DEMO-111: isSettlementComplete -> true, and with { exact: true } -> true (the strict reading agrees once the amounts match)
+  DEMO-112 (requireExactPayout unset — the advisory default): the same underpayment (quoted 6000, paid 5900) lands in PAID; remainingOwed -> quoted 600000, paid 590000, remaining 10000 minor units (100.00 still owed)
+  DEMO-112: isSettlementComplete -> true, but with { exact: true } -> false (the default reading only needs a recorded amount; the strict reading compares it to the quote)`;
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1156);
+  assert.equal(lines.length, 1164);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5179,7 +5195,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1156);
+  assert.equal(out.trimEnd().split("\n").length, 1164);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -12104,7 +12120,7 @@ test("demo shows the payout webhook outbox retry segment in-process: runner re-d
   assert.deepEqual(outboxRetryOutbox.deadLetter(), []);
 
   // The printed section follows the redrive segment and precedes
-  // the caller-string-length-limits segment that closes the demo.
+  // the caller-string-length-limits segment.
   const header =
     "Payout webhook outbox retry (retryPayoutWebhookOutbox: the opt-in retry loop over the pending ledger):";
   assert.ok(
@@ -12344,8 +12360,9 @@ test("demo shows the caller string length-limit segment in-process: four 257-cha
   assert.equal(limitIdempotencyTask.state, "OPEN");
   assert.equal(limitIdempotencyTask.history.length, 1);
 
-  // The segment closes the demo, after the outbox segment;
-  // its printed lines are pinned literals (every value is a
+  // The segment follows the outbox segment (the exact-payout
+  // gate segment now closes the demo after it); its printed
+  // lines are pinned literals (every value is a
   // fixed task id, cap, or verbatim error, so no
   // normalization is needed).
   const header =
@@ -12371,7 +12388,7 @@ test("demo shows the caller string length-limit segment in-process: four 257-cha
     assert.ok(text.includes(line), `missing length-limit line: ${line}`);
   }
   assert.equal(
-    lines[lines.length - 1],
+    lines[lines.indexOf(header) + 8],
     `  ${DEMO_LIMIT_IDEMPOTENCY_TASK_ID}: idempotencyKey of exactly 256 characters accepted — PUBLISH lands, and the same-key retry is a no-op (state OPEN, history 1)`,
   );
 });
@@ -12382,6 +12399,11 @@ test("demo caller string length-limit segment is deterministic: two runs print b
       ls.indexOf(
         "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):",
       ),
+      // The slice ends before the blank line that opens the
+      // exact-payout gate segment that now closes the demo.
+      ls.indexOf(
+        "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
+      ) - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -12729,4 +12751,147 @@ test("demo snapshot-diff segment is deterministic: two runs print byte-identical
   assert.deepEqual(segA, segment(b.lines));
   assert.deepEqual(a.snapshotDiff, b.snapshotDiff);
   assert.deepEqual(a.snapshotDiffIdentical, b.snapshotDiffIdentical);
+});
+
+test("demo shows the exact-payout gate segment in-process: an underpayment is refused at dispatch, the exact settlement reads a zero balance, and the gate-off control settles short", async () => {
+  const {
+    exactPayoutTask,
+    exactPayoutMismatchError,
+    exactPayoutStateAfterReject,
+    exactPayoutHistoryLengthAfterReject,
+    exactPayoutOwedBefore,
+    exactPayoutOwedAfterReject,
+    exactPayoutOwedAfterExact,
+    exactPayoutComplete,
+    exactPayoutCompleteExact,
+    exactPayoutDefaultTask,
+    exactPayoutDefaultOwed,
+    exactPayoutDefaultComplete,
+    exactPayoutDefaultCompleteExact,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // The gate-on task: quoted 6000, underpaid 5900 refused with
+  // the verbatim mismatch error (built here from the pinned
+  // constants and the gate's documented wording, never read off
+  // the demo's own field), state and history untouched, no
+  // balance before any payment, exact settlement to PAID with a
+  // zero balance and both settlement-complete readings true.
+  assert.equal(exactPayoutTask.id, DEMO_EXACT_PAYOUT_TASK_ID);
+  assert.equal(
+    exactPayoutMismatchError,
+    `payout amount mismatch: PAYOUT_COMPLETE payoutAmount ${DEMO_EXACT_PAYOUT_UNDERPAY} does not match quotedAmount ${DEMO_EXACT_PAYOUT_QUOTED} from the last ACCEPT entry when requireExactPayout is enabled`,
+  );
+  assert.equal(exactPayoutStateAfterReject, "PAYOUT_PENDING");
+  assert.equal(exactPayoutHistoryLengthAfterReject, 7);
+  assert.equal(exactPayoutOwedBefore, undefined);
+  assert.equal(exactPayoutOwedAfterReject, undefined);
+  assert.equal(exactPayoutTask.state, "PAID");
+  assert.equal(exactPayoutTask.history.length, 8);
+  // Independent re-read through the library (not the demo's own
+  // fields): the balance after the exact settlement is zero in
+  // minor units, and the only PAYOUT_COMPLETE entry carries the
+  // exact amount — the refused underpayment left no entry behind.
+  assert.deepEqual(remainingOwed(exactPayoutTask), {
+    quoted: 600000,
+    paid: 600000,
+    remaining: 0,
+  });
+  assert.deepEqual(exactPayoutOwedAfterExact, {
+    quoted: 600000,
+    paid: 600000,
+    remaining: 0,
+  });
+  assert.equal(exactPayoutComplete, true);
+  assert.equal(exactPayoutCompleteExact, true);
+  assert.equal(isSettlementComplete(exactPayoutTask), true);
+  assert.equal(isSettlementComplete(exactPayoutTask, { exact: true }), true);
+  const exactCompletions = exactPayoutTask.history.filter(
+    (entry) => entry.event === "PAYOUT_COMPLETE",
+  );
+  assert.equal(exactCompletions.length, 1);
+  assert.equal(exactCompletions[0]?.payoutAmount, DEMO_EXACT_PAYOUT_QUOTED);
+  assert.equal(exactCompletions[0]?.payoutRef, DEMO_EXACT_PAYOUT_REF);
+
+  // The gate-off control task: the same underpayment lands in
+  // PAID with 10000 minor units still owed; the default
+  // settlement-complete reading is true, the strict one false.
+  assert.equal(exactPayoutDefaultTask.id, DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID);
+  assert.equal(exactPayoutDefaultTask.state, "PAID");
+  assert.equal(exactPayoutDefaultTask.history.length, 8);
+  assert.deepEqual(remainingOwed(exactPayoutDefaultTask), {
+    quoted: 600000,
+    paid: 590000,
+    remaining: 10000,
+  });
+  assert.deepEqual(exactPayoutDefaultOwed, {
+    quoted: 600000,
+    paid: 590000,
+    remaining: 10000,
+  });
+  assert.equal(exactPayoutDefaultComplete, true);
+  assert.equal(exactPayoutDefaultCompleteExact, false);
+  assert.equal(isSettlementComplete(exactPayoutDefaultTask), true);
+  assert.equal(
+    isSettlementComplete(exactPayoutDefaultTask, { exact: true }),
+    false,
+  );
+
+  // The segment closes the demo, after the caller string
+  // length-limit segment; its printed lines are pinned
+  // literals (every value is a fixed task id, amount, or
+  // verbatim error, so no normalization is needed).
+  const header =
+    "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):",
+      ),
+    "exact-payout gate segment must follow the caller string length-limit segment",
+  );
+  for (const line of [
+    `  ${DEMO_EXACT_PAYOUT_TASK_ID} (constructed with requireExactPayout: true, quoted ${DEMO_EXACT_PAYOUT_QUOTED}): PAYOUT_COMPLETE payoutAmount ${DEMO_EXACT_PAYOUT_UNDERPAY} -> rejected: "${exactPayoutMismatchError}"; state after rejection: ${exactPayoutStateAfterReject}, history entries: ${exactPayoutHistoryLengthAfterReject} (nothing was appended — the gate is fail-fast, checked before the audit entry is written)`,
+    `  ${DEMO_EXACT_PAYOUT_TASK_ID}: remainingOwed before any payment -> undefined (no PAYOUT_COMPLETE entry yet, so there is no balance to report), and still undefined after the refused attempt (the rejection left no trace)`,
+    `  ${DEMO_EXACT_PAYOUT_TASK_ID}: PAYOUT_COMPLETE payoutAmount ${DEMO_EXACT_PAYOUT_QUOTED} -> ${exactPayoutTask.state}; remainingOwed -> quoted ${exactPayoutOwedAfterExact?.quoted}, paid ${exactPayoutOwedAfterExact?.paid}, remaining ${exactPayoutOwedAfterExact?.remaining} (minor units — settled exactly as quoted)`,
+    `  ${DEMO_EXACT_PAYOUT_TASK_ID}: isSettlementComplete -> ${exactPayoutComplete}, and with { exact: true } -> ${exactPayoutCompleteExact} (the strict reading agrees once the amounts match)`,
+    `  ${DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID} (requireExactPayout unset — the advisory default): the same underpayment (quoted ${DEMO_EXACT_PAYOUT_QUOTED}, paid ${DEMO_EXACT_PAYOUT_UNDERPAY}) lands in ${exactPayoutDefaultTask.state}; remainingOwed -> quoted ${exactPayoutDefaultOwed?.quoted}, paid ${exactPayoutDefaultOwed?.paid}, remaining ${exactPayoutDefaultOwed?.remaining} minor units (100.00 still owed)`,
+    `  ${DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID}: isSettlementComplete -> ${exactPayoutDefaultComplete}, but with { exact: true } -> ${exactPayoutDefaultCompleteExact} (the default reading only needs a recorded amount; the strict reading compares it to the quote)`,
+  ]) {
+    assert.ok(text.includes(line), `missing exact-payout line: ${line}`);
+  }
+  assert.equal(
+    lines[lines.length - 1],
+    `  ${DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID}: isSettlementComplete -> ${exactPayoutDefaultComplete}, but with { exact: true } -> ${exactPayoutDefaultCompleteExact} (the default reading only needs a recorded amount; the strict reading compares it to the quote)`,
+  );
+});
+
+test("demo exact-payout gate segment is deterministic: two runs print byte-identical exact-payout lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
+      ),
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + underpayment rejection + no-balance line + exact
+  // settlement + settlement-complete readings + gate-off
+  // landing + verdict split; every value is a pinned literal,
+  // so no normalization is needed.
+  assert.equal(segA.length, 7);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.equal(a.exactPayoutMismatchError, b.exactPayoutMismatchError);
+  assert.deepEqual(a.exactPayoutOwedAfterExact, b.exactPayoutOwedAfterExact);
+  assert.deepEqual(a.exactPayoutDefaultOwed, b.exactPayoutDefaultOwed);
+  assert.equal(a.exactPayoutComplete, b.exactPayoutComplete);
+  assert.equal(a.exactPayoutCompleteExact, b.exactPayoutCompleteExact);
+  assert.equal(a.exactPayoutDefaultComplete, b.exactPayoutDefaultComplete);
+  assert.equal(
+    a.exactPayoutDefaultCompleteExact,
+    b.exactPayoutDefaultCompleteExact,
+  );
 });

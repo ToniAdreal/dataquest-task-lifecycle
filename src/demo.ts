@@ -722,7 +722,13 @@
  * rejections with their verbatim errors and zero-residue
  * states, each paired with its exactly-at-the-cap
  * acceptance (the boundary key's same-key retry still
- * dedupes),
+ * dedupes), the exact-payout gate segment's gate-on task
+ * with its refused underpayment (verbatim mismatch error,
+ * state and history untouched), its exact settlement with
+ * the `remainingOwed()` balance falling to zero, and its
+ * gate-off control task with its underpayment landed in
+ * PAID, its positive outstanding balance, and its
+ * default-complete / strict-incomplete verdict split,
  * plus the exact `lines` the CLI prints — so tests assert on structured values
  * in-process instead of only regex-matching a child process's stdout.
  * The CLI entry point at the bottom prints those lines unchanged:
@@ -776,6 +782,7 @@ import {
   payoutAging,
   payoutMismatch,
   reconcilePayouts,
+  remainingOwed,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
@@ -820,6 +827,7 @@ import {
   type PayoutWebhookOutboxEntry,
   type PayoutWebhookOutboxRetrySummary,
   type ReconcileAmountMismatch,
+  type RemainingOwed,
   type RolePolicy,
   type StaleActionResult,
   type TaskEvent,
@@ -1142,6 +1150,24 @@ export const DEMO_OUTBOX_ERROR_MARKER = "…[truncated]";
 export const DEMO_LIMIT_ACTOR_TASK_ID = "DEMO-097";
 export const DEMO_LIMIT_IDEMPOTENCY_TASK_ID = "DEMO-098";
 export const DEMO_LIMIT_EVENT_ID_NOW = "2026-03-27T10:00:00.000Z";
+
+/**
+ * Exact-payout gate segment (backlog #1486) — the gate-on task
+ * (DEMO-111, `requireExactPayout: true`) and the gate-off control
+ * task (DEMO-112, default options), both quoted 6000 and driven
+ * to PAYOUT_PENDING under the same fixed timestamps; the gate-on
+ * task first tries to settle 5900 (rejected) and then settles
+ * exactly 6000, while the control task settles 5900 and lands
+ * PAID. The payout references are pinned literals, every amount
+ * a fixed literal — no network, no randomness, no wall clock.
+ * Next free DEMO number after DEMO-110.
+ */
+export const DEMO_EXACT_PAYOUT_TASK_ID = "DEMO-111";
+export const DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID = "DEMO-112";
+export const DEMO_EXACT_PAYOUT_QUOTED = 6000;
+export const DEMO_EXACT_PAYOUT_UNDERPAY = 5900;
+export const DEMO_EXACT_PAYOUT_REF = "xfer-demo-exact-111";
+export const DEMO_EXACT_PAYOUT_DEFAULT_REF = "xfer-demo-exact-112";
 
 /**
  * Time-travel segment (backlog #1146) — a dedicated task walks
@@ -2305,6 +2331,32 @@ export interface DemoResult {
   limitIdempotencyDuplicateReturn: TaskState;
   /** DEMO-098's history length after the duplicate (1). */
   limitIdempotencyHistoryLengthAfterDuplicate: number;
+  /** Task for the exact-payout gate segment (DEMO-111, `requireExactPayout: true`). */
+  exactPayoutTask: TaskLifecycle;
+  /** Error from DEMO-111's underpaid PAYOUT_COMPLETE ("" if accepted). */
+  exactPayoutMismatchError: string;
+  /** DEMO-111's state right after the rejection (PAYOUT_PENDING). */
+  exactPayoutStateAfterReject: TaskState;
+  /** DEMO-111's history length right after the rejection (7). */
+  exactPayoutHistoryLengthAfterReject: number;
+  /** `remainingOwed` on DEMO-111 before any payment (undefined — no PAYOUT_COMPLETE recorded yet). */
+  exactPayoutOwedBefore: RemainingOwed | undefined;
+  /** `remainingOwed` on DEMO-111 after the rejected underpayment (still undefined). */
+  exactPayoutOwedAfterReject: RemainingOwed | undefined;
+  /** `remainingOwed` on DEMO-111 after the exact settlement ({ quoted: 600000, paid: 600000, remaining: 0 }). */
+  exactPayoutOwedAfterExact: RemainingOwed | undefined;
+  /** `isSettlementComplete` on DEMO-111 after the exact settlement (true). */
+  exactPayoutComplete: boolean;
+  /** `isSettlementComplete` on DEMO-111 with `{ exact: true }` (true). */
+  exactPayoutCompleteExact: boolean;
+  /** Control task of the exact-payout gate segment (DEMO-112, gate off). */
+  exactPayoutDefaultTask: TaskLifecycle;
+  /** `remainingOwed` on DEMO-112 after its underpayment lands ({ quoted: 600000, paid: 590000, remaining: 10000 }). */
+  exactPayoutDefaultOwed: RemainingOwed | undefined;
+  /** `isSettlementComplete` on DEMO-112 (true — the default reading only needs a recorded amount). */
+  exactPayoutDefaultComplete: boolean;
+  /** `isSettlementComplete` on DEMO-112 with `{ exact: true }` (false — 5900 is not the quoted 6000). */
+  exactPayoutDefaultCompleteExact: boolean;
   lines: string[];
 }
 
@@ -11620,7 +11672,163 @@ export async function runDemo(): Promise<DemoResult> {
     `  ${DEMO_LIMIT_IDEMPOTENCY_TASK_ID}: idempotencyKey of exactly 256 characters accepted — PUBLISH lands, and the same-key retry is a no-op (state OPEN, history 1)`,
   );
 
-  return { task, historyChainVerified, tamperedChainVerified, tamperedPayoutAmount, overdueTask, overdueFound, disputeTask, webhook, webhookVerified, dedupeFirst, dedupeRedelivery, dedupeAfterTtl, dedupeProbeHasUnseen, dedupeProbeFirst, dedupeProbeStatsAfterRecord, dedupeProbeHasSeen, dedupeProbeStatsAfterHas, dedupeProbeHasAgain, dedupeProbeHasExpired, batchResults, batchVerified, fanoutResult, fanoutCalls, singleDeliveryEndpoint, singleDeliveryResult, singleDeliveryCalls, singleDeliveryBodyVerifies, onErrorTask, onErrorReports, onErrorProbeTask, dedupeSnapshotSource, dedupeSnapshotFirst, dedupeSnapshotDuplicate, dedupeSnapshot, dedupeSnapshotRestored, dedupeSnapshotStatsAfterRestore, dedupeSnapshotRestoredSeen, dedupeSnapshotRestoredUnseen, dedupeSnapshotTamperedError, dedupeSignedSnapshotSource, dedupeSignedSnapshotFirst, dedupeSignedSnapshotDuplicate, dedupeSignedSnapshot, dedupeSignedSnapshotTamperedError, dedupeSignedSnapshotRestored, dedupeSignedSnapshotStatsAfterRestore, dedupeSignedSnapshotHasSeen, dedupeSignedSnapshotHasUnseen, dedupeSignedSnapshotStatsAfterHas, dedupeSignedSnapshotRestoredSeen, dedupeSignedSnapshotRestoredUnseen, dedupeStatsDedupe, dedupeStatsOutcomes, dedupeStatsSnapshots, dedupeStatsAfterMutation, dedupeClearDedupe, dedupeClearEventId, dedupeClearOutcomes, dedupeClearStatsBefore, dedupeClearStatsAfterClear, dedupeClearStatsAfterReRecord, retryAfterDeliveryEndpoint, retryAfterDeliveryResult, retryAfterDeliveryCalls, retryAfterDeliverySleeps, retryAfterDeliveryBodyVerifies, rotationNewWebhook, rotationOldWebhook, rotationNewUnderRotation, rotationOldUnderRotation, rotationNewUnderOldOnly, rotationUnderUnrelatedList, rotationBothError, abortDeliveryEndpoint, abortPreResult, abortPreFetchCalls, abortWaitResult, abortWaitFetchCalls, abortWaitSleeps, freshnessWebhook, freshnessMaxAgeMs, freshnessMaxFutureSkewMs, freshnessWithinWindow, freshnessAtBoundary, freshnessBeyondWindow, freshnessBeyondWindowSignatureOnly, freshnessFutureBeyondSkew, requireEventIdWebhook, requireEventIdKeyedWithGate, requireEventIdKeyedWithoutGate, requireEventIdKeylessWithGate, requireEventIdKeylessWithoutGate, strictWebhook, strictFresh, strictStale, strictStaleSignatureOnly, strictKeyless, requirePayoutRefTask, requirePayoutRefError, requirePayoutRefStateAfterReject, requirePayoutRefHistoryLengthAfterReject, requirePayoutRefPayoutRef, requirePayoutRefDefaultTask, requirePayoutAmountDefaultTask, requirePayoutAmountTask, requirePayoutAmountError, requirePayoutAmountStateAfterReject, requirePayoutAmountHistoryLengthAfterReject, requirePayoutAmountPayoutAmount, requirePayoutAmountRestoredTask, requirePayoutAmountRestoredError, requireActorDefaultTask, requireActorTask, requireActorError, requireActorStateAfterReject, requireActorHistoryLengthAfterReject, requireActorRestoredTask, requireActorRestoredError, requireActorRestoredStateAfterReject, requireActorRestoredHistoryLengthAfterReject, idempotencyTask, idempotencyPublishKey, idempotencyDuplicateReturn, idempotencyHistoryLengthAfterDuplicate, idempotencyNotificationEvents, idempotencyCrossEventError, idempotencyStaleReturn, idempotencyHistoryLengthAfterRetries, idempotencyRetryTask, idempotencyFailedError, idempotencyRetryKey, auditSecretTask, auditSecretVerified, auditSecretWrongVerified, auditSecretTamperedVerified, auditSecretUnkeyedVerified, rolePolicyTask, rolePolicy: DEMO_ROLE_POLICY, rolePolicyPublishUnauthorizedError, rolePolicyPublishMissingActorError, rolePolicyStateAfterPublishRejects, rolePolicyHistoryLengthAfterPublishRejects, rolePolicyArbitrateUnauthorizedError, rolePolicyArbitrateMissingActorError, rolePolicyStateAfterArbitrateRejects, rolePolicyHistoryLengthAfterArbitrateRejects, rolePolicyDefaultTask, seededIdempotencyTask, seededIdempotencyKeys: DEMO_SEEDED_IDEMPOTENCY_KEYS, seededIdempotencySnapshotKeysAfterSeed, seededIdempotencyNoopReturn, seededIdempotencyStateAfterNoop, seededIdempotencyHistoryLengthAfterNoop, seededIdempotencyNotificationCountAfterNoop, seededIdempotencyNotificationEvents, seededIdempotencySnapshotKeysAfterFreshKeys, seededIdempotencyEmptySeedError, seededIdempotencyDefaultTask, seededIdempotencyDefaultSnapshotKeys, timeoutDeliveryEndpoint, timeoutDeliveryTimeoutMs, timeoutDeliveryResult, timeoutDeliveryFetchCalls, timeoutDeliveryInvalidError, timeoutDeliveryInvalidFetchCalls, timeoutDeliveryLooseResult, timeoutDeliveryLooseFetchCalls, fanoutTimeoutCallTimeoutMs, fanoutTimeoutOverrideMs, fanoutTimeoutResult, fanoutTimeoutHangFetchCalls, fanoutTimeoutFastFetchCalls, fanoutTimeoutInvalidResult, fanoutTimeoutInvalidFetchCalls, fanoutTimeoutPlainResult, fanoutLimitsMaxEndpoints, fanoutLimitsOverallDeadlineMs, fanoutLimitsOverCapError, fanoutLimitsOverCapFetchCalls, fanoutLimitsDeadlineResult, fanoutLimitsDeadlineFetchCalls, expectedSeqTask, expectedSeqGuardedReturn, expectedSeqConflictTask, expectedSeqConflictError, expectedSeqConflictStateAfter, expectedSeqConflictHistoryLengthAfter, expectedSeqEmptyTask, expectedSeqEmptyReturn, expectedSeqIllegalTask, expectedSeqNegativeError, expectedSeqFractionError, expectedSeqUnguardedTask, expectedSeqUnguardedReturn, settlementGuardTask, settlementGuardConflictError, settlementGuardStateAfterConflict, settlementGuardHistoryLengthAfterConflict, settlementGuardWebhookRefusalError, settlementGuardPaidReturn, settlementGuardKey, settlementGuardWebhook, settlementGuardWebhookVerified, settlementGuardRepeatReturn, settlementGuardHistoryLengthAfterRepeat, patrolTasks, patrolStaleSelected, patrolStaleActionResults, patrolStaleNotifiedIds, patrolStaleConfigError, constructorGuardChecks, constructorGuardTask, historyImmutabilityChecks, retryAfterParsed, unreconciledTask, mismatchedTask, refNoAmountTask, quotedRejectedTask, unreconciledFound, mismatchedFound, settlementCompleteVerdicts, totalPaid, totalQuoted: totalQuotedValue, formatMinorUnitsCases, formatMinorUnitsTotal, minorUnitsConversion: { major: totalPaid, minor: minorUnitsMinor, roundTrip: minorUnitsRoundTrip }, minorUnitsFractionalError, parseMinorUnitsCases, parseMinorUnitsTotal, parseMinorUnitsQuotedTotal, parseMinorUnitsRejected, settlementSummaryBefore, settlementSummaryAfter, settlementSummaryDiff, settlementSummaryCorrectedTask, settlementSummaryRenderedBefore, settlementSummaryRenderedAfter, settlementSummaryCsv, settlementSummaryJson, settlementSummaryCsvRoundTrip, settlementSummaryCsvReRendered, settlementSummaryJsonRoundTrip, settlementSummaryJsonReRendered, settlementSummaryRejectedCsvError, subscriptionTask, subscriptionNotifications, subscriptionMatchesHistory, subscriptionCountAfterUnsubscribe, listenerCountTask, listenerCountTimeline, listenerCountKept, listenerCountDropped, staleDwellTasks, staleFound, staleExpiredFound, approachingTasks, approachingFound, approachingOverdueFound, nextSlaTasks, nextSlaNext, nextSlaTieTasks, nextSlaTieNext, nextTaskNext, actorFilterTasks, actorFilterModerator, actorFilterContributor, actorFilterOpenState, eventFilterTasks, eventFilterDisputed, eventFilterResubmitted, eventFilterExpired, combinedFilterTasks, combinedFilterReviewedRejected, combinedFilterReviewed, payoutRefTasks, payoutRefFound, payoutRefOtherFound, visitBudgetTask, visitBudgetCap: VISIT_BUDGET_CAP, visitBudgetError, visitBudgetStateAfterReject, visitBudgetHistoryLengthAfterReject, visitBudgetDefaultTask, visitBudgetDefaultResubmitRounds, remainingBudgetTask, remainingBudgetInitial, remainingBudgetInRejected, remainingBudgetAfterResubmit, remainingBudgetResubmitError, remainingBudgetStateAfterResubmitReject, remainingBudgetHistoryLengthAfterResubmitReject, remainingBudgetAfterDispute, remainingBudgetDisputeError, remainingBudgetStateAfterDisputeReject, remainingBudgetHistoryLengthAfterDisputeReject, remainingBudgetDefaultTask, remainingBudgetDefaultReadings, budgetUsedTask, budgetUsedInitial, budgetUsedInRejected, budgetUsedAfterResubmit, budgetUsedAfterResubmitRemaining, budgetUsedAfterDispute, budgetUsedDefaultTask, budgetUsedDefaultInitial, budgetUsedDefaultReadings, staleActionTasks, staleActionResults, expireExecutionTasks, expireExecutionFound, expireExecutionResults, expireExecutionEntryRefs, stuckBatchTasks, stuckBatchOverdue, stuckBatchStuck, stuckBatchExpirable, stuckBatchPartitionHolds, ndjsonText, replayedTask, replayDerivedState, stateAtTask, stateAtBeforeFirst, stateAtAtPublish, stateAtBetweenAcceptAndCapture, stateAtAtCapture, stateAtAfterCapture, stateAtFromHistoryAtCapture, stateAtInvalidError, allowedEventsByState, mainTaskAllowedEvents, parsedHistoryEntries, parsedHistoryMatchesMainPrefix, parsedHistoryInvalidRejected, parsedHistoryInvalidError, transitionTableJsonText, transitionTableEdges, stateDiagramText, stateDiagramEdgeCount, readmeDiagramInSync: readmeDiagramInSyncValue, snapshotJsonText, snapshotBytes, restoredTask, snapshotResubmitUsed, payoutMismatchDetail, payoutMismatchSettled, snapshotVersion, snapshotVersionFutureError, snapshotVersionRestoredState, noteLimitTask, noteLengthLimit, noteLimitBoundaryLength, noteLimitOverLength, noteLimitError, noteLimitStateAfter, noteLimitHistoryLengthAfter, overdueStandaloneTask, overdueStandaloneNoDeadlineTask, overdueStandaloneTerminalTask, overdueStandaloneDeadline, overdueStandaloneVerdicts, terminalByState, terminalStates, noOutEdgeStates, slaClearTask, slaClearDeadline, slaClearOtherDeadlines, slaClearOverdueBefore, slaClearOverdueAfterStateClear, slaClearAcceptedAfterStateClear, slaClearOthersAfterStateClear, slaClearAfterAllClear, idempotencyHeaderTask, idempotencyHeaderWebhook, idempotencyHeaderEventId, idempotencyHeaderFirst, idempotencyHeaderRetry, idempotencyHeaderCalls, idempotencyHeaderFirstResult, idempotencyHeaderRetryResult, idempotencyHeaderBodyVerifies, eventIdHeaderTask, eventIdHeaderWebhook, eventIdHeaderEventId, eventIdHeaderFirst, eventIdHeaderRetry, eventIdHeaderIdempotencyFirst, eventIdHeaderIdempotencyRetry, eventIdHeaderCalls, eventIdHeaderFirstResult, eventIdHeaderRetryResult, eventIdHeaderBodyVerifies, jitterTask, jitterWebhook, jitterEventId, jitterResult, jitterSleeps, jitterCalls, exactResult, exactSleeps, exactCalls, hintResult, hintSleeps, hintCalls, jitterBodyVerifies, watchdogReminderTasks, watchdogReminderSelected, watchdogReminderResults, watchdogReminderNotifiedIds, reconcileTasks, reconcileLedger, reconcileMatched, reconcileTaskOnly, reconcileLedgerOnly, reconcileAmountMismatch, reconcileUnreconciled, snapshotDiffTask, snapshotDiff, snapshotDiffIdentical, payoutAgingTasks, payoutAging: payoutAgingResult, outbox, outboxPendingAfterTwo, outboxDeadAfterTwo, outboxPendingAfterThree, outboxDeadAfterThree, outboxDeadWebhook, outboxRecoveredWebhook, outboxRecoveredDelivery, outboxDeadFetchCalls: outboxDeadCalls.length, outboxRecoveredFetchCalls: outboxRecoveredCalls.length, outboxPendingFinal, outboxDeadFinal, outboxRedriveDeadBefore, outboxRedrivePendingAfter, outboxRedriveDeadAfter, outboxRedrivePendingError, outboxRedriveDelivery, outboxRedriveFetchCalls: outboxRedriveCalls.length, outboxPendingAfterRedrive, outboxDeadAfterRedrive, outboxRetryOutbox, outboxRetrySummary, outboxRetryDeliverCalls, outboxRetryPendingAfterLive, outboxRetryDeadAfterLive, outboxRetryDryRunSummary, outboxRetryDryRunPendingAfter, outboxErrorTruncation, limitActorTask, limitActorError, limitActorStateAfterReject, limitActorHistoryLengthAfterReject, limitActorBoundaryState, limitActorBoundaryHistoryLength, limitEventIdError, limitEventIdWebhook, limitEventIdVerified, limitTaskIdError, limitTaskIdBoundaryTask, limitIdempotencyTask, limitIdempotencyError, limitIdempotencyStateAfterReject, limitIdempotencyHistoryLengthAfterReject, limitIdempotencyDuplicateReturn, limitIdempotencyHistoryLengthAfterDuplicate, lines };
+  // Exact-payout gate segment (closing, backlog #1486): the
+  // `requireExactPayout` dispatch gate (#1425) and the
+  // `remainingOwed()` balance reader have tests and README
+  // coverage, but the demo never showed either — a reader
+  // could not see an underpayment refused at dispatch time,
+  // or a balance fall from the full quote to zero. Two
+  // dedicated tasks, both quoted 6000 and driven to
+  // PAYOUT_PENDING under fixed literal timestamps — no
+  // network, no randomness, no wall clock:
+  //   - DEMO-111 is constructed with
+  //     `requireExactPayout: true`; its PAYOUT_COMPLETE of
+  //     5900 at 2026-04-02T09:35:00.000Z is rejected with
+  //     the pinned mismatch error, its state stays
+  //     PAYOUT_PENDING and its history stays at 7 entries;
+  //     `remainingOwed()` reads undefined before any
+  //     payment and still undefined after the refused
+  //     attempt — no PAYOUT_COMPLETE entry, no balance to
+  //     report — and the exact 6000 settlement at 09:40
+  //     then lands PAID, after which `remainingOwed()`
+  //     reads { quoted: 600000, paid: 600000, remaining: 0 }
+  //     in minor units and `isSettlementComplete()` reads
+  //     true under both the default and the `{ exact: true }`
+  //     readings;
+  //   - DEMO-112 is constructed with the option unset (the
+  //     advisory default); the same 5900 underpayment lands
+  //     in PAID, `remainingOwed()` reads { quoted: 600000,
+  //     paid: 590000, remaining: 10000 } — 100.00 still
+  //     owed — and `isSettlementComplete()` reads true by
+  //     default but false under `{ exact: true }`: the
+  //     default reading only needs a recorded amount, the
+  //     strict reading compares it to the quote.
+  // Hand-written expectations — written out here from the
+  // exactPayout tests and the taskLifecycle source, never
+  // derived by calling dispatch itself. The segment asserts
+  // all of this here, outside the printed lines: a gate or
+  // reader that drifted would fail the demo itself, not
+  // just a test.
+  const exactPayoutTask = new TaskLifecycle(DEMO_EXACT_PAYOUT_TASK_ID, {
+    requireExactPayout: true,
+  });
+  for (const [event, actor, at, extra] of [
+    ["PUBLISH", "researcher", "2026-04-02T09:00:00.000Z", undefined],
+    [
+      "ACCEPT",
+      "contributor",
+      "2026-04-02T09:05:00.000Z",
+      { quotedAmount: DEMO_EXACT_PAYOUT_QUOTED },
+    ],
+    ["START_CAPTURE", "contributor", "2026-04-02T09:10:00.000Z", undefined],
+    ["SUBMIT", "contributor", "2026-04-02T09:15:00.000Z", undefined],
+    ["BEGIN_REVIEW", "reviewer", "2026-04-02T09:20:00.000Z", undefined],
+    ["APPROVE", "reviewer", "2026-04-02T09:25:00.000Z", undefined],
+    ["REQUEST_PAYOUT", "contributor", "2026-04-02T09:30:00.000Z", undefined],
+  ] as const) {
+    exactPayoutTask.dispatch(event, { actor, at, ...extra });
+  }
+  const exactPayoutOwedBefore = remainingOwed(exactPayoutTask);
+  let exactPayoutMismatchError = "";
+  try {
+    exactPayoutTask.dispatch("PAYOUT_COMPLETE", {
+      actor: "system",
+      at: "2026-04-02T09:35:00.000Z",
+      payoutRef: DEMO_EXACT_PAYOUT_REF,
+      payoutAmount: DEMO_EXACT_PAYOUT_UNDERPAY,
+    });
+  } catch (err) {
+    exactPayoutMismatchError =
+      err instanceof Error ? err.message : String(err);
+  }
+  const exactPayoutStateAfterReject = exactPayoutTask.state;
+  const exactPayoutHistoryLengthAfterReject =
+    exactPayoutTask.history.length;
+  const exactPayoutOwedAfterReject = remainingOwed(exactPayoutTask);
+  exactPayoutTask.dispatch("PAYOUT_COMPLETE", {
+    actor: "system",
+    at: "2026-04-02T09:40:00.000Z",
+    payoutRef: DEMO_EXACT_PAYOUT_REF,
+    payoutAmount: DEMO_EXACT_PAYOUT_QUOTED,
+  });
+  const exactPayoutOwedAfterExact = remainingOwed(exactPayoutTask);
+  const exactPayoutComplete = isSettlementComplete(exactPayoutTask);
+  const exactPayoutCompleteExact = isSettlementComplete(exactPayoutTask, {
+    exact: true,
+  });
+  const exactPayoutDefaultTask = new TaskLifecycle(
+    DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID,
+  );
+  for (const [event, actor, at, extra] of [
+    ["PUBLISH", "researcher", "2026-04-02T09:00:00.000Z", undefined],
+    [
+      "ACCEPT",
+      "contributor",
+      "2026-04-02T09:05:00.000Z",
+      { quotedAmount: DEMO_EXACT_PAYOUT_QUOTED },
+    ],
+    ["START_CAPTURE", "contributor", "2026-04-02T09:10:00.000Z", undefined],
+    ["SUBMIT", "contributor", "2026-04-02T09:15:00.000Z", undefined],
+    ["BEGIN_REVIEW", "reviewer", "2026-04-02T09:20:00.000Z", undefined],
+    ["APPROVE", "reviewer", "2026-04-02T09:25:00.000Z", undefined],
+    ["REQUEST_PAYOUT", "contributor", "2026-04-02T09:30:00.000Z", undefined],
+  ] as const) {
+    exactPayoutDefaultTask.dispatch(event, { actor, at, ...extra });
+  }
+  exactPayoutDefaultTask.dispatch("PAYOUT_COMPLETE", {
+    actor: "system",
+    at: "2026-04-02T09:35:00.000Z",
+    payoutRef: DEMO_EXACT_PAYOUT_DEFAULT_REF,
+    payoutAmount: DEMO_EXACT_PAYOUT_UNDERPAY,
+  });
+  const exactPayoutDefaultOwed = remainingOwed(exactPayoutDefaultTask);
+  const exactPayoutDefaultComplete = isSettlementComplete(
+    exactPayoutDefaultTask,
+  );
+  const exactPayoutDefaultCompleteExact = isSettlementComplete(
+    exactPayoutDefaultTask,
+    { exact: true },
+  );
+  if (
+    exactPayoutMismatchError !==
+      `payout amount mismatch: PAYOUT_COMPLETE payoutAmount ${DEMO_EXACT_PAYOUT_UNDERPAY} does not match quotedAmount ${DEMO_EXACT_PAYOUT_QUOTED} from the last ACCEPT entry when requireExactPayout is enabled` ||
+    exactPayoutStateAfterReject !== "PAYOUT_PENDING" ||
+    exactPayoutHistoryLengthAfterReject !== 7 ||
+    exactPayoutOwedBefore !== undefined ||
+    exactPayoutOwedAfterReject !== undefined ||
+    exactPayoutTask.state !== "PAID" ||
+    exactPayoutTask.history.length !== 8 ||
+    exactPayoutOwedAfterExact === undefined ||
+    exactPayoutOwedAfterExact.quoted !== 600000 ||
+    exactPayoutOwedAfterExact.paid !== 600000 ||
+    exactPayoutOwedAfterExact.remaining !== 0 ||
+    exactPayoutComplete !== true ||
+    exactPayoutCompleteExact !== true ||
+    exactPayoutDefaultTask.state !== "PAID" ||
+    exactPayoutDefaultTask.history.length !== 8 ||
+    exactPayoutDefaultOwed === undefined ||
+    exactPayoutDefaultOwed.quoted !== 600000 ||
+    exactPayoutDefaultOwed.paid !== 590000 ||
+    exactPayoutDefaultOwed.remaining !== 10000 ||
+    exactPayoutDefaultComplete !== true ||
+    exactPayoutDefaultCompleteExact !== false
+  ) {
+    throw new Error(
+      "demo fixture broken: exact-payout gate does not match the hand-pinned contract (the gate-on task must reject an underpaid PAYOUT_COMPLETE with the pinned mismatch error and leave state and history untouched, must read no balance before any payment, and must settle exactly with remainingOwed at zero and both settlement-complete readings true; the gate-off control task must land the same underpayment in PAID with a positive outstanding balance and a default-complete / strict-incomplete verdict split)",
+    );
+  }
+  lines.push(
+    "",
+    "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
+    `  ${DEMO_EXACT_PAYOUT_TASK_ID} (constructed with requireExactPayout: true, quoted ${DEMO_EXACT_PAYOUT_QUOTED}): PAYOUT_COMPLETE payoutAmount ${DEMO_EXACT_PAYOUT_UNDERPAY} -> rejected: "${exactPayoutMismatchError}"; state after rejection: ${exactPayoutStateAfterReject}, history entries: ${exactPayoutHistoryLengthAfterReject} (nothing was appended — the gate is fail-fast, checked before the audit entry is written)`,
+    `  ${DEMO_EXACT_PAYOUT_TASK_ID}: remainingOwed before any payment -> undefined (no PAYOUT_COMPLETE entry yet, so there is no balance to report), and still undefined after the refused attempt (the rejection left no trace)`,
+    `  ${DEMO_EXACT_PAYOUT_TASK_ID}: PAYOUT_COMPLETE payoutAmount ${DEMO_EXACT_PAYOUT_QUOTED} -> ${exactPayoutTask.state}; remainingOwed -> quoted ${exactPayoutOwedAfterExact.quoted}, paid ${exactPayoutOwedAfterExact.paid}, remaining ${exactPayoutOwedAfterExact.remaining} (minor units — settled exactly as quoted)`,
+    `  ${DEMO_EXACT_PAYOUT_TASK_ID}: isSettlementComplete -> ${exactPayoutComplete}, and with { exact: true } -> ${exactPayoutCompleteExact} (the strict reading agrees once the amounts match)`,
+    `  ${DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID} (requireExactPayout unset — the advisory default): the same underpayment (quoted ${DEMO_EXACT_PAYOUT_QUOTED}, paid ${DEMO_EXACT_PAYOUT_UNDERPAY}) lands in ${exactPayoutDefaultTask.state}; remainingOwed -> quoted ${exactPayoutDefaultOwed.quoted}, paid ${exactPayoutDefaultOwed.paid}, remaining ${exactPayoutDefaultOwed.remaining} minor units (100.00 still owed)`,
+    `  ${DEMO_EXACT_PAYOUT_DEFAULT_TASK_ID}: isSettlementComplete -> ${exactPayoutDefaultComplete}, but with { exact: true } -> ${exactPayoutDefaultCompleteExact} (the default reading only needs a recorded amount; the strict reading compares it to the quote)`,
+  );
+
+  return { task, historyChainVerified, tamperedChainVerified, tamperedPayoutAmount, overdueTask, overdueFound, disputeTask, webhook, webhookVerified, dedupeFirst, dedupeRedelivery, dedupeAfterTtl, dedupeProbeHasUnseen, dedupeProbeFirst, dedupeProbeStatsAfterRecord, dedupeProbeHasSeen, dedupeProbeStatsAfterHas, dedupeProbeHasAgain, dedupeProbeHasExpired, batchResults, batchVerified, fanoutResult, fanoutCalls, singleDeliveryEndpoint, singleDeliveryResult, singleDeliveryCalls, singleDeliveryBodyVerifies, onErrorTask, onErrorReports, onErrorProbeTask, dedupeSnapshotSource, dedupeSnapshotFirst, dedupeSnapshotDuplicate, dedupeSnapshot, dedupeSnapshotRestored, dedupeSnapshotStatsAfterRestore, dedupeSnapshotRestoredSeen, dedupeSnapshotRestoredUnseen, dedupeSnapshotTamperedError, dedupeSignedSnapshotSource, dedupeSignedSnapshotFirst, dedupeSignedSnapshotDuplicate, dedupeSignedSnapshot, dedupeSignedSnapshotTamperedError, dedupeSignedSnapshotRestored, dedupeSignedSnapshotStatsAfterRestore, dedupeSignedSnapshotHasSeen, dedupeSignedSnapshotHasUnseen, dedupeSignedSnapshotStatsAfterHas, dedupeSignedSnapshotRestoredSeen, dedupeSignedSnapshotRestoredUnseen, dedupeStatsDedupe, dedupeStatsOutcomes, dedupeStatsSnapshots, dedupeStatsAfterMutation, dedupeClearDedupe, dedupeClearEventId, dedupeClearOutcomes, dedupeClearStatsBefore, dedupeClearStatsAfterClear, dedupeClearStatsAfterReRecord, retryAfterDeliveryEndpoint, retryAfterDeliveryResult, retryAfterDeliveryCalls, retryAfterDeliverySleeps, retryAfterDeliveryBodyVerifies, rotationNewWebhook, rotationOldWebhook, rotationNewUnderRotation, rotationOldUnderRotation, rotationNewUnderOldOnly, rotationUnderUnrelatedList, rotationBothError, abortDeliveryEndpoint, abortPreResult, abortPreFetchCalls, abortWaitResult, abortWaitFetchCalls, abortWaitSleeps, freshnessWebhook, freshnessMaxAgeMs, freshnessMaxFutureSkewMs, freshnessWithinWindow, freshnessAtBoundary, freshnessBeyondWindow, freshnessBeyondWindowSignatureOnly, freshnessFutureBeyondSkew, requireEventIdWebhook, requireEventIdKeyedWithGate, requireEventIdKeyedWithoutGate, requireEventIdKeylessWithGate, requireEventIdKeylessWithoutGate, strictWebhook, strictFresh, strictStale, strictStaleSignatureOnly, strictKeyless, requirePayoutRefTask, requirePayoutRefError, requirePayoutRefStateAfterReject, requirePayoutRefHistoryLengthAfterReject, requirePayoutRefPayoutRef, requirePayoutRefDefaultTask, requirePayoutAmountDefaultTask, requirePayoutAmountTask, requirePayoutAmountError, requirePayoutAmountStateAfterReject, requirePayoutAmountHistoryLengthAfterReject, requirePayoutAmountPayoutAmount, requirePayoutAmountRestoredTask, requirePayoutAmountRestoredError, requireActorDefaultTask, requireActorTask, requireActorError, requireActorStateAfterReject, requireActorHistoryLengthAfterReject, requireActorRestoredTask, requireActorRestoredError, requireActorRestoredStateAfterReject, requireActorRestoredHistoryLengthAfterReject, idempotencyTask, idempotencyPublishKey, idempotencyDuplicateReturn, idempotencyHistoryLengthAfterDuplicate, idempotencyNotificationEvents, idempotencyCrossEventError, idempotencyStaleReturn, idempotencyHistoryLengthAfterRetries, idempotencyRetryTask, idempotencyFailedError, idempotencyRetryKey, auditSecretTask, auditSecretVerified, auditSecretWrongVerified, auditSecretTamperedVerified, auditSecretUnkeyedVerified, rolePolicyTask, rolePolicy: DEMO_ROLE_POLICY, rolePolicyPublishUnauthorizedError, rolePolicyPublishMissingActorError, rolePolicyStateAfterPublishRejects, rolePolicyHistoryLengthAfterPublishRejects, rolePolicyArbitrateUnauthorizedError, rolePolicyArbitrateMissingActorError, rolePolicyStateAfterArbitrateRejects, rolePolicyHistoryLengthAfterArbitrateRejects, rolePolicyDefaultTask, seededIdempotencyTask, seededIdempotencyKeys: DEMO_SEEDED_IDEMPOTENCY_KEYS, seededIdempotencySnapshotKeysAfterSeed, seededIdempotencyNoopReturn, seededIdempotencyStateAfterNoop, seededIdempotencyHistoryLengthAfterNoop, seededIdempotencyNotificationCountAfterNoop, seededIdempotencyNotificationEvents, seededIdempotencySnapshotKeysAfterFreshKeys, seededIdempotencyEmptySeedError, seededIdempotencyDefaultTask, seededIdempotencyDefaultSnapshotKeys, timeoutDeliveryEndpoint, timeoutDeliveryTimeoutMs, timeoutDeliveryResult, timeoutDeliveryFetchCalls, timeoutDeliveryInvalidError, timeoutDeliveryInvalidFetchCalls, timeoutDeliveryLooseResult, timeoutDeliveryLooseFetchCalls, fanoutTimeoutCallTimeoutMs, fanoutTimeoutOverrideMs, fanoutTimeoutResult, fanoutTimeoutHangFetchCalls, fanoutTimeoutFastFetchCalls, fanoutTimeoutInvalidResult, fanoutTimeoutInvalidFetchCalls, fanoutTimeoutPlainResult, fanoutLimitsMaxEndpoints, fanoutLimitsOverallDeadlineMs, fanoutLimitsOverCapError, fanoutLimitsOverCapFetchCalls, fanoutLimitsDeadlineResult, fanoutLimitsDeadlineFetchCalls, expectedSeqTask, expectedSeqGuardedReturn, expectedSeqConflictTask, expectedSeqConflictError, expectedSeqConflictStateAfter, expectedSeqConflictHistoryLengthAfter, expectedSeqEmptyTask, expectedSeqEmptyReturn, expectedSeqIllegalTask, expectedSeqNegativeError, expectedSeqFractionError, expectedSeqUnguardedTask, expectedSeqUnguardedReturn, settlementGuardTask, settlementGuardConflictError, settlementGuardStateAfterConflict, settlementGuardHistoryLengthAfterConflict, settlementGuardWebhookRefusalError, settlementGuardPaidReturn, settlementGuardKey, settlementGuardWebhook, settlementGuardWebhookVerified, settlementGuardRepeatReturn, settlementGuardHistoryLengthAfterRepeat, patrolTasks, patrolStaleSelected, patrolStaleActionResults, patrolStaleNotifiedIds, patrolStaleConfigError, constructorGuardChecks, constructorGuardTask, historyImmutabilityChecks, retryAfterParsed, unreconciledTask, mismatchedTask, refNoAmountTask, quotedRejectedTask, unreconciledFound, mismatchedFound, settlementCompleteVerdicts, totalPaid, totalQuoted: totalQuotedValue, formatMinorUnitsCases, formatMinorUnitsTotal, minorUnitsConversion: { major: totalPaid, minor: minorUnitsMinor, roundTrip: minorUnitsRoundTrip }, minorUnitsFractionalError, parseMinorUnitsCases, parseMinorUnitsTotal, parseMinorUnitsQuotedTotal, parseMinorUnitsRejected, settlementSummaryBefore, settlementSummaryAfter, settlementSummaryDiff, settlementSummaryCorrectedTask, settlementSummaryRenderedBefore, settlementSummaryRenderedAfter, settlementSummaryCsv, settlementSummaryJson, settlementSummaryCsvRoundTrip, settlementSummaryCsvReRendered, settlementSummaryJsonRoundTrip, settlementSummaryJsonReRendered, settlementSummaryRejectedCsvError, subscriptionTask, subscriptionNotifications, subscriptionMatchesHistory, subscriptionCountAfterUnsubscribe, listenerCountTask, listenerCountTimeline, listenerCountKept, listenerCountDropped, staleDwellTasks, staleFound, staleExpiredFound, approachingTasks, approachingFound, approachingOverdueFound, nextSlaTasks, nextSlaNext, nextSlaTieTasks, nextSlaTieNext, nextTaskNext, actorFilterTasks, actorFilterModerator, actorFilterContributor, actorFilterOpenState, eventFilterTasks, eventFilterDisputed, eventFilterResubmitted, eventFilterExpired, combinedFilterTasks, combinedFilterReviewedRejected, combinedFilterReviewed, payoutRefTasks, payoutRefFound, payoutRefOtherFound, visitBudgetTask, visitBudgetCap: VISIT_BUDGET_CAP, visitBudgetError, visitBudgetStateAfterReject, visitBudgetHistoryLengthAfterReject, visitBudgetDefaultTask, visitBudgetDefaultResubmitRounds, remainingBudgetTask, remainingBudgetInitial, remainingBudgetInRejected, remainingBudgetAfterResubmit, remainingBudgetResubmitError, remainingBudgetStateAfterResubmitReject, remainingBudgetHistoryLengthAfterResubmitReject, remainingBudgetAfterDispute, remainingBudgetDisputeError, remainingBudgetStateAfterDisputeReject, remainingBudgetHistoryLengthAfterDisputeReject, remainingBudgetDefaultTask, remainingBudgetDefaultReadings, budgetUsedTask, budgetUsedInitial, budgetUsedInRejected, budgetUsedAfterResubmit, budgetUsedAfterResubmitRemaining, budgetUsedAfterDispute, budgetUsedDefaultTask, budgetUsedDefaultInitial, budgetUsedDefaultReadings, staleActionTasks, staleActionResults, expireExecutionTasks, expireExecutionFound, expireExecutionResults, expireExecutionEntryRefs, stuckBatchTasks, stuckBatchOverdue, stuckBatchStuck, stuckBatchExpirable, stuckBatchPartitionHolds, ndjsonText, replayedTask, replayDerivedState, stateAtTask, stateAtBeforeFirst, stateAtAtPublish, stateAtBetweenAcceptAndCapture, stateAtAtCapture, stateAtAfterCapture, stateAtFromHistoryAtCapture, stateAtInvalidError, allowedEventsByState, mainTaskAllowedEvents, parsedHistoryEntries, parsedHistoryMatchesMainPrefix, parsedHistoryInvalidRejected, parsedHistoryInvalidError, transitionTableJsonText, transitionTableEdges, stateDiagramText, stateDiagramEdgeCount, readmeDiagramInSync: readmeDiagramInSyncValue, snapshotJsonText, snapshotBytes, restoredTask, snapshotResubmitUsed, payoutMismatchDetail, payoutMismatchSettled, snapshotVersion, snapshotVersionFutureError, snapshotVersionRestoredState, noteLimitTask, noteLengthLimit, noteLimitBoundaryLength, noteLimitOverLength, noteLimitError, noteLimitStateAfter, noteLimitHistoryLengthAfter, overdueStandaloneTask, overdueStandaloneNoDeadlineTask, overdueStandaloneTerminalTask, overdueStandaloneDeadline, overdueStandaloneVerdicts, terminalByState, terminalStates, noOutEdgeStates, slaClearTask, slaClearDeadline, slaClearOtherDeadlines, slaClearOverdueBefore, slaClearOverdueAfterStateClear, slaClearAcceptedAfterStateClear, slaClearOthersAfterStateClear, slaClearAfterAllClear, idempotencyHeaderTask, idempotencyHeaderWebhook, idempotencyHeaderEventId, idempotencyHeaderFirst, idempotencyHeaderRetry, idempotencyHeaderCalls, idempotencyHeaderFirstResult, idempotencyHeaderRetryResult, idempotencyHeaderBodyVerifies, eventIdHeaderTask, eventIdHeaderWebhook, eventIdHeaderEventId, eventIdHeaderFirst, eventIdHeaderRetry, eventIdHeaderIdempotencyFirst, eventIdHeaderIdempotencyRetry, eventIdHeaderCalls, eventIdHeaderFirstResult, eventIdHeaderRetryResult, eventIdHeaderBodyVerifies, jitterTask, jitterWebhook, jitterEventId, jitterResult, jitterSleeps, jitterCalls, exactResult, exactSleeps, exactCalls, hintResult, hintSleeps, hintCalls, jitterBodyVerifies, watchdogReminderTasks, watchdogReminderSelected, watchdogReminderResults, watchdogReminderNotifiedIds, reconcileTasks, reconcileLedger, reconcileMatched, reconcileTaskOnly, reconcileLedgerOnly, reconcileAmountMismatch, reconcileUnreconciled, snapshotDiffTask, snapshotDiff, snapshotDiffIdentical, payoutAgingTasks, payoutAging: payoutAgingResult, outbox, outboxPendingAfterTwo, outboxDeadAfterTwo, outboxPendingAfterThree, outboxDeadAfterThree, outboxDeadWebhook, outboxRecoveredWebhook, outboxRecoveredDelivery, outboxDeadFetchCalls: outboxDeadCalls.length, outboxRecoveredFetchCalls: outboxRecoveredCalls.length, outboxPendingFinal, outboxDeadFinal, outboxRedriveDeadBefore, outboxRedrivePendingAfter, outboxRedriveDeadAfter, outboxRedrivePendingError, outboxRedriveDelivery, outboxRedriveFetchCalls: outboxRedriveCalls.length, outboxPendingAfterRedrive, outboxDeadAfterRedrive, outboxRetryOutbox, outboxRetrySummary, outboxRetryDeliverCalls, outboxRetryPendingAfterLive, outboxRetryDeadAfterLive, outboxRetryDryRunSummary, outboxRetryDryRunPendingAfter, outboxErrorTruncation, limitActorTask, limitActorError, limitActorStateAfterReject, limitActorHistoryLengthAfterReject, limitActorBoundaryState, limitActorBoundaryHistoryLength, limitEventIdError, limitEventIdWebhook, limitEventIdVerified, limitTaskIdError, limitTaskIdBoundaryTask, limitIdempotencyTask, limitIdempotencyError, limitIdempotencyStateAfterReject, limitIdempotencyHistoryLengthAfterReject, limitIdempotencyDuplicateReturn, limitIdempotencyHistoryLengthAfterDuplicate, exactPayoutTask, exactPayoutMismatchError, exactPayoutStateAfterReject, exactPayoutHistoryLengthAfterReject, exactPayoutOwedBefore, exactPayoutOwedAfterReject, exactPayoutOwedAfterExact, exactPayoutComplete, exactPayoutCompleteExact, exactPayoutDefaultTask, exactPayoutDefaultOwed, exactPayoutDefaultComplete, exactPayoutDefaultCompleteExact, lines };
 }
 
 async function main(): Promise<void> {

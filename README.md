@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2284 tests, all local
+npm test   # 2286 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2193,14 +2193,14 @@ reports wouldRetry 1 with attempted 0 and acknowledged 0 and leaves
 the ledger unchanged. The segment records each attempt from the
 delivery result's `ok` branch — this repo's delivery reports a
 failure instead of throwing, so there is no try/catch in the
-loop. The demo closes with a caller string length-limit segment:
+loop. The demo then shows a caller string length-limit segment:
 each of the four guard caps the library landed one item at a
 time — dispatch `actor`, webhook `eventId`, task `id`, dispatch
 `idempotencyKey`, all 256 characters — is shown firing once, a
 257-character caller rejected with its verbatim error and the
 task left untouched, and then its exactly-256-character boundary
 accepted verbatim (the boundary key's same-key retry is still a
-no-op, so it still dedupes). The ledger is process-local and records only — it never retries, and its
+no-op, so it still dedupes). The demo closes with an exact-payout gate segment: a task constructed with `requireExactPayout: true` refuses an underpaid `PAYOUT_COMPLETE` (5900 against a 6000 quote) with the verbatim mismatch error and no history residue, then settles exactly 6000 and reads `remainingOwed` as `{ quoted: 600000, paid: 600000, remaining: 0 }`; a gate-off control task settles the same underpayment into PAID, where `remainingOwed` still reports 10000 minor units outstanding and `isSettlementComplete(task, { exact: true })` reads `false` while the default reading reads `true`. The ledger is process-local and records only — it never retries, and its
 snapshot (`exportSnapshot()` / `PayoutWebhookOutbox.restore()`) is
 unsigned trusted configuration in the same posture as
 `PayoutEventDedupe.exportSnapshot()`: persist it where the webhook
@@ -3025,7 +3025,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2284 tests covering the happy path, reject→resubmit
+`npm test` runs 2286 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

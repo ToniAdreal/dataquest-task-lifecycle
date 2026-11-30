@@ -11,6 +11,31 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Exact-payout gate demo segment (2026-11-30, backlog #1486):
+  the CLI demo now shows the `requireExactPayout` dispatch gate
+  and the `remainingOwed()` balance reader: a gate-on task quoted
+  6000 refuses an underpaid `PAYOUT_COMPLETE` of 5900 with the
+  verbatim mismatch error and no history residue, reads
+  `remainingOwed` as `undefined` before any payment, then settles
+  exactly 6000 and reads `{ quoted: 600000, paid: 600000,
+  remaining: 0 }` with `isSettlementComplete` true under both the
+  default and `{ exact: true }` readings; a gate-off control task
+  settles the same underpayment into PAID, where `remainingOwed`
+  still reports 10000 minor units outstanding and
+  `isSettlementComplete(task, { exact: true })` reads `false`
+  while the default reading reads `true`. `DemoResult` gains
+  `exactPayoutTask` / `exactPayoutMismatchError` /
+  `exactPayoutStateAfterReject` /
+  `exactPayoutHistoryLengthAfterReject` / `exactPayoutOwedBefore` /
+  `exactPayoutOwedAfterReject` / `exactPayoutOwedAfterExact` /
+  `exactPayoutComplete` / `exactPayoutCompleteExact` /
+  `exactPayoutDefaultTask` / `exactPayoutDefaultOwed` /
+  `exactPayoutDefaultComplete` /
+  `exactPayoutDefaultCompleteExact`; `test/demo.test.ts` gains two
+  tests pinning the gate, the balances, the verdict split, the
+  segment order, and byte-identical output across runs. The test
+  count rises by two (2284 to 2286 tests).
+
 - Stuck-task screening demo segment (2026-11-29, backlog #1483):
   the CLI demo now shows `stuckTasks()` partitioning the overdue
   set: three more tasks screened at the SLA branch's fixed
