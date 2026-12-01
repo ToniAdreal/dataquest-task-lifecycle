@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2320 tests, all local
+npm test   # 2333 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1216,7 +1216,18 @@ reports by. The gate only compares when both amounts exist: a task
 whose last `ACCEPT` carries no quote has nothing to compare against,
 and a missing `payoutAmount` stays the `requirePayoutAmount` gate's
 job, so enabling only this switch never turns a missing amount into
-an error. Same snapshot persistence and `fromHistory` re-enable. For the other
+an error. Same snapshot persistence and `fromHistory` re-enable. A
+fourth opt-in caps the settled amount itself: `new TaskLifecycle(id, { maxPayoutAmount: 200 })`
+makes a `PAYOUT_COMPLETE` whose `payoutAmount` exceeds 200 throw
+`payout amount exceeds maxPayoutAmount: …` — checked after the
+exact-payout gate, before the idempotency key is consumed, so a
+rejected dispatch leaves no trace; exactly at the cap passes. The
+cap must be a positive finite number with at most 2 decimal places,
+validated at construction, and the comparison runs in integer minor
+units. It never constrains the `quotedAmount` on `ACCEPT`, only the
+settled amount, and with `requireExactPayout` also on, both gates
+must pass. Same snapshot persistence (a legacy snapshot without the
+field restores uncapped) and `fromHistory` re-enable. For the other
 half of the loop, the
 `unreconciledPayouts()` reconciliation helper flags `PAID` tasks whose
 `PAYOUT_COMPLETE` entry lacks one:
@@ -3094,7 +3105,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2320 tests covering the happy path, reject→resubmit
+`npm test` runs 2333 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

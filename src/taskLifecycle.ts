@@ -3660,6 +3660,32 @@ export type RolePolicy = Partial<Record<TaskEvent, string[]>>;
  * re-enables it on a history-only rebuild. Invalid values throw
  * `invalid option: …` at construction.
  *
+ * `maxPayoutAmount` is an optional cap on the settled amount a
+ * `PAYOUT_COMPLETE` dispatch may carry — the task-level answer to
+ * the "a $200 quote settled for $2,000,000" shape: when set,
+ * `dispatch("PAYOUT_COMPLETE")` whose `payoutAmount` exceeds the
+ * cap throws `payout amount exceeds maxPayoutAmount: …` and
+ * appends nothing. Exactly at the cap passes. The cap must be a
+ * positive finite number with at most 2 decimal places — the same
+ * minor-unit bar dispatch applies to `payoutAmount` itself — so
+ * the comparison runs in integer minor units ({@link toMinorUnits})
+ * and the cap can never silently round to a different cent than
+ * the caller wrote; anything else throws `invalid option: …` at
+ * construction. The gate only fires when an amount is present: a
+ * missing `payoutAmount` is the `requirePayoutAmount` gate's job,
+ * not this one's, and the cap never constrains the `quotedAmount`
+ * on `ACCEPT` — only the settled amount. With `requireExactPayout`
+ * also on, both gates must pass: the amount must equal the quote
+ * AND stay under the cap. The cap is task configuration, not audit
+ * data, but it IS written into the `toJSON()` snapshot envelope
+ * when set, so `fromJSON()` restores it, and a legacy snapshot
+ * without the field restores uncapped. `fromHistory(id, history,
+ * { maxPayoutAmount: N })` re-enables it on a history-only
+ * rebuild. Like `maxDisputes`, it is a budget for future
+ * dispatches: a snapshot whose history already holds a payout
+ * above the cap is still a valid record — rehydration does not
+ * throw; the next over-cap dispatch will.
+ *
  * `requireActor` is an optional boolean (default `false`): when `true`,
  * every `dispatch()` without an `actor` throws
  * `actor required: …` and appends nothing. This is the opt-in up-front
@@ -3728,6 +3754,7 @@ export interface TaskLifecycleOptions {
   requirePayoutRef?: boolean;
   requirePayoutAmount?: boolean;
   requireExactPayout?: boolean;
+  maxPayoutAmount?: number;
   requireActor?: boolean;
   requireArbitrationEvidence?: boolean;
   idempotencyKeys?: string[];
@@ -3771,6 +3798,7 @@ const TASK_OPTION_FIELDS = new Set([
   "requirePayoutRef",
   "requirePayoutAmount",
   "requireExactPayout",
+  "maxPayoutAmount",
   "requireActor",
   "requireArbitrationEvidence",
   "idempotencyKeys",
@@ -4188,6 +4216,53 @@ function assertMaxDisputes(value: unknown, tag: string): number {
 }
 
 /**
+ * Validate a payout-amount cap into the stored cap, or `undefined`
+ * for "no cap".
+ *
+ * `undefined` means "no cap" (the default: any validated payout
+ * amount settles, exactly the pre-cap behavior). Otherwise the value
+ * must be a positive finite number that is exactly representable in
+ * integer minor units (at most 2 decimal places) — the same money
+ * bar dispatch applies to `payoutAmount` itself, so the gate
+ * compares two amounts on the same cent grid and the cap can never
+ * silently round to a different cent than the caller wrote. A cap
+ * of 0 would reject every positive settlement, so it is a
+ * construction error, not a usable cap. Anything else throws
+ * `<tag>: maxPayoutAmount …`, fail-fast at construction, so a bad
+ * cap can never produce a task that looks capped but is not.
+ * `toMinorUnits` throws on amounts too large for the minor-unit
+ * range; that is the same rejection, reported under this option's
+ * name.
+ */
+function assertMaxPayoutAmount(
+  value: unknown,
+  tag: string,
+): number | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value <= 0
+  ) {
+    throw new Error(
+      `${tag}: maxPayoutAmount must be a positive finite number, got ${String(value)}`,
+    );
+  }
+  let roundTrips = false;
+  try {
+    roundTrips = toMinorUnits(value) / 100 === value;
+  } catch {
+    roundTrips = false;
+  }
+  if (!roundTrips) {
+    throw new Error(
+      `${tag}: maxPayoutAmount must be a minor-unit amount (at most 2 decimal places), got ${String(value)}`,
+    );
+  }
+  return value;
+}
+
+/**
  * Validate a per-state visit-budget map into a normalized lookup map.
  *
  * `undefined` means "no budgets" (the default: every state unlimited).
@@ -4458,6 +4533,10 @@ export interface SubscribeOptions {
  * `maxDisputes` follows the same convention for the DISPUTE appeal
  * budget (finite budgets only; used appeal rounds derived from history).
  *
+ * `maxPayoutAmount` follows the same convention for the payout-amount
+ * cap (present only when the task carries one; a legacy snapshot
+ * without the field restores uncapped).
+ *
  * `maxVisitsByState` is present only when the task carries at least one
  * per-state visit budget (an empty map is omitted, keeping legacy
  * snapshots byte-identical). The used visit counts are NOT stored
@@ -4544,6 +4623,15 @@ export interface TaskSnapshot {
   slaDeadlines: Partial<Record<TaskState, string>>;
   maxResubmits?: number;
   maxDisputes?: number;
+  /**
+   * Payout-amount cap (see {@link TaskLifecycleOptions.maxPayoutAmount}),
+   * present only when the task carries one. `toJSON()` writes it ONLY
+   * when set, so a cap-free task's snapshot keeps its exact legacy
+   * shape. `fromJSON()` restores it (strict validation; a legacy
+   * snapshot without the field restores uncapped). The schema version
+   * stays 1: the field is an optional cap, not a format change.
+   */
+  maxPayoutAmount?: number;
   maxVisitsByState?: Partial<Record<TaskState, number>>;
   rolePolicy?: RolePolicy;
   idempotencyKeys?: string[];
@@ -4628,6 +4716,7 @@ const SNAPSHOT_FIELDS = new Set([
   "requirePayoutRef",
   "requirePayoutAmount",
   "requireExactPayout",
+  "maxPayoutAmount",
   "requireActor",
 ]);
 
@@ -4677,7 +4766,7 @@ const HISTORY_ENTRY_FIELDS = new Set([
  *
  * Why this exists: the audit hash chain covers the history entries
  * only — the snapshot-level fields (`state`, `slaDeadlines`,
- * `maxResubmits`, `maxDisputes`, `maxVisitsByState`, `rolePolicy`,
+ * `maxResubmits`, `maxDisputes`, `maxPayoutAmount`, `maxVisitsByState`, `rolePolicy`,
  * `idempotencyKeys`, `idempotencyKeyFingerprints`,
  * `requirePayoutRef`, `requirePayoutAmount`, `requireExactPayout`,
  * `requireActor`) sit outside the chain, so a rewritten persisted
@@ -5058,6 +5147,7 @@ function assertTaskSnapshotShape(snapshot: unknown, tag: string): void {
   }
   assertMaxResubmits(snapshot.maxResubmits, tag);
   assertMaxDisputes(snapshot.maxDisputes, tag);
+  assertMaxPayoutAmount(snapshot.maxPayoutAmount, tag);
   assertMaxVisitsByState(snapshot.maxVisitsByState, tag);
   assertRolePolicy(snapshot.rolePolicy, tag);
   assertIdempotencyKeyFingerprints(
@@ -6195,6 +6285,7 @@ function parseSnapshot(snapshot: unknown, auditSecret?: AuditSecret): {
   slaDeadlines: Partial<Record<TaskState, string>>;
   maxResubmits: number;
   maxDisputes: number;
+  maxPayoutAmount: number | undefined;
   maxVisitsByState: Map<TaskState, number>;
   rolePolicy: Map<TaskEvent, string[]>;
   idempotencyKeys: Map<string, IdempotencyFingerprint | undefined>;
@@ -6291,6 +6382,16 @@ function parseSnapshot(snapshot: unknown, auditSecret?: AuditSecret): {
     "invalid snapshot",
   );
 
+  // The payout-amount cap is configuration for future dispatches,
+  // exactly like the event budgets: a snapshot whose history already
+  // holds a payout above the cap is still a valid record —
+  // rehydration does not throw; the next over-cap
+  // dispatch("PAYOUT_COMPLETE") will.
+  const maxPayoutAmount = assertMaxPayoutAmount(
+    snapshot.maxPayoutAmount,
+    "invalid snapshot",
+  );
+
   // The per-state visit budget is configuration for future dispatches,
   // exactly like the event budgets: a snapshot whose history already
   // exceeds a state's budget is still a valid record — rehydration does
@@ -6370,7 +6471,7 @@ function parseSnapshot(snapshot: unknown, auditSecret?: AuditSecret): {
     requireActor = snapshot.requireActor;
   }
 
-  return { id: snapshot.id, state, history, slaDeadlines, maxResubmits, maxDisputes, maxVisitsByState, rolePolicy, idempotencyKeys, requirePayoutRef, requirePayoutAmount, requireExactPayout, requireActor };
+  return { id: snapshot.id, state, history, slaDeadlines, maxResubmits, maxDisputes, maxPayoutAmount, maxVisitsByState, rolePolicy, idempotencyKeys, requirePayoutRef, requirePayoutAmount, requireExactPayout, requireActor };
 }
 
 /** Stateful task with an append-only audit history. */
@@ -6380,6 +6481,15 @@ export class TaskLifecycle {
   private _history: TaskHistoryEntry[] = [];
   private _maxResubmits: number;
   private _maxDisputes: number;
+  /**
+   * Optional cap on the settled amount of a `PAYOUT_COMPLETE`
+   * dispatch (see {@link TaskLifecycleOptions.maxPayoutAmount}).
+   * Task configuration: written into the JSON snapshot when set
+   * (see toJSON), so a rehydrated task restores it via fromJSON; a
+   * history-only rebuild re-enables it via fromHistory(id, history,
+   * { maxPayoutAmount }).
+   */
+  private _maxPayoutAmount: number | undefined;
   private _maxVisitsByState: Map<TaskState, number>;
   private _rolePolicy: Map<TaskEvent, string[]>;
   /**
@@ -6465,6 +6575,10 @@ export class TaskLifecycle {
     this.id = id;
     this._maxResubmits = assertMaxResubmits(opts?.maxResubmits, "invalid option");
     this._maxDisputes = assertMaxDisputes(opts?.maxDisputes, "invalid option");
+    this._maxPayoutAmount = assertMaxPayoutAmount(
+      opts?.maxPayoutAmount,
+      "invalid option",
+    );
     this._maxVisitsByState = assertMaxVisitsByState(opts?.maxVisitsByState, "invalid option");
     this._rolePolicy = assertRolePolicy(opts?.rolePolicy, "invalid option");
     this._requirePayoutRef = assertRequirePayoutRef(
@@ -7274,6 +7388,34 @@ export class TaskLifecycle {
         }
       }
     }
+    if (
+      event === "PAYOUT_COMPLETE" &&
+      this._maxPayoutAmount !== undefined &&
+      opts?.payoutAmount !== undefined
+    ) {
+      // Payout-amount cap (backlog #1512): the settled amount must not
+      // exceed the cap, compared in integer minor units (the same
+      // comparison the requireExactPayout gate above uses — and a
+      // sub-cent payoutAmount can never reach this gate, because the
+      // dispatch shape validation up front already rejects it). Only
+      // fires when an amount is present: a missing payoutAmount is
+      // the requirePayoutAmount gate's job, so enabling only this
+      // switch never turns a missing amount into an error. The cap
+      // never constrains the quotedAmount on ACCEPT, only the settled
+      // amount. Checked after the exact-payout gate and before the
+      // idempotency key is consumed, so a rejected dispatch consumes
+      // nothing and leaves no trace. With requireExactPayout also
+      // on, both gates must pass: the amount must equal the quote
+      // AND stay under the cap.
+      if (
+        toMinorUnits(opts.payoutAmount) >
+        toMinorUnits(this._maxPayoutAmount)
+      ) {
+        throw new Error(
+          `payout amount exceeds maxPayoutAmount: PAYOUT_COMPLETE payoutAmount ${opts.payoutAmount} exceeds maxPayoutAmount ${this._maxPayoutAmount}`,
+        );
+      }
+    }
     if (opts?.evidence !== undefined) {
       // Evidence is an arbitration-only reference: a reference on any
       // other event is a caller error, not an annotation — the audit
@@ -7479,6 +7621,10 @@ export class TaskLifecycle {
    * `maxDisputes` is stored only when finite, and the used appeal count
    * is derived from the history on rehydration.
    *
+   * The same convention applies to the payout-amount cap:
+   * `maxPayoutAmount` is stored only when set, and a legacy snapshot
+   * without it restores uncapped.
+   *
    * The same convention applies to the per-state visit budget:
    * `maxVisitsByState` is stored only when the map is non-empty, and
    * the used visit counts are derived from the history on rehydration.
@@ -7531,6 +7677,9 @@ export class TaskLifecycle {
     }
     if (Number.isFinite(this._maxDisputes)) {
       snapshot.maxDisputes = this._maxDisputes;
+    }
+    if (this._maxPayoutAmount !== undefined) {
+      snapshot.maxPayoutAmount = this._maxPayoutAmount;
     }
     if (this._maxVisitsByState.size > 0) {
       snapshot.maxVisitsByState = Object.fromEntries(this._maxVisitsByState);
@@ -7686,6 +7835,9 @@ export class TaskLifecycle {
     const task = new TaskLifecycle(parsed.id, {
       maxResubmits: parsed.maxResubmits,
       maxDisputes: parsed.maxDisputes,
+      ...(parsed.maxPayoutAmount !== undefined
+        ? { maxPayoutAmount: parsed.maxPayoutAmount }
+        : {}),
       ...snapshotGates,
       ...gateOverrides,
       ...(opts?.auditSecret !== undefined
@@ -7724,7 +7876,7 @@ export class TaskLifecycle {
    * snapshot under `secret` throws a descriptive configuration
    * `Error` and no task is produced — a tampered `state`,
    * `slaDeadlines`, `maxResubmits`, `maxDisputes`,
-   * `maxVisitsByState`, `rolePolicy`, `idempotencyKeys`,
+   * `maxPayoutAmount`, `maxVisitsByState`, `rolePolicy`, `idempotencyKeys`,
    * `idempotencyKeyFingerprints`,
    * `requirePayoutRef`, `requirePayoutAmount`, `requireExactPayout`, or `requireActor`, a
    * tampered history entry, or a wrong secret all fail here, before

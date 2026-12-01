@@ -272,6 +272,15 @@ total. This behaviour is covered by the test suite
 (`test/minorUnits.test.ts`, `test/totalPaidOutOverflow.test.ts`,
 `test/summarizeTaskSettlements.test.ts`).
 
+An optional `maxPayoutAmount` cap (`new TaskLifecycle(id,
+{ maxPayoutAmount: N })`) rejects a `PAYOUT_COMPLETE` whose amount
+exceeds the cap at dispatch time, compared in integer minor units
+(the cap itself must be a positive finite minor-unit amount,
+validated at construction). The cap is a caller-configured
+ceiling, not proof the payment happened — it bounds what the audit
+trail will record, nothing more — and it never constrains the
+`quotedAmount` on `ACCEPT`, only the settled amount.
+
 Do not use for precision-critical accounting.
 
 ## Deliberately NOT here (production would need it)

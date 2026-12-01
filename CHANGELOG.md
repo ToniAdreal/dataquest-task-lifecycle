@@ -11,6 +11,24 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Payout-amount cap (2026-12-01, backlog #1512): a
+  `TaskLifecycle` constructed with `{ maxPayoutAmount: N }` caps
+  the settled amount a `PAYOUT_COMPLETE` dispatch may carry — an
+  amount above the cap throws
+  `payout amount exceeds maxPayoutAmount: …` after the
+  `requireExactPayout` gate and before the idempotency key is
+  consumed, leaving no history residue; exactly at the cap passes.
+  The cap is a positive finite minor-unit amount (at most 2 decimal
+  places), validated at construction; the comparison runs in
+  integer minor units. It never constrains the `quotedAmount` on
+  `ACCEPT`, only the settled amount, and composes with
+  `requireExactPayout` — both gates must pass. The cap persists in
+  the `toJSON()` snapshot (schema version stays 1), restores via
+  `fromJSON()`, re-attaches via `fromHistory(id, history,
+  { maxPayoutAmount })`, and a legacy snapshot without the field
+  restores uncapped. `test/maxPayoutAmount.test.ts` gains 13 tests;
+  the test count rises by 13 (2320 to 2333 tests).
+
 - Arbitration M-of-N quorum (2026-12-01, backlog #1509): a
   `DISPUTED` task no longer has to be ruled on by a single actor.
   `createQuorum({ threshold, signers, maxApprovalAgeMs?, now? })`
