@@ -11,6 +11,40 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Signature-verified quorum approvals (2026-12-01, backlog #1524):
+  `QuorumConfig.signerPublicKeys` (Ed25519 public `KeyObject`s, keyed
+  by signer id) plus `approveSigned(signerId, signature, evidence?)`,
+  the dataquest port of escrow-state-machine-ts's `approveSigned()`
+  (backlog #987) with its `statementContext` binding. Each vote is
+  verified against the canonical statement
+  `dataquest-quorum:approve:<signerId>` — or
+  `dataquest-quorum:approve:<signerId>:<statementContext>` when a
+  context is configured — via the exported `approvalStatement()`
+  helper, and a verified vote is marked `verified: true` in the log
+  and the snapshot. The `dataquest-quorum` domain is deliberately
+  distinct from escrow's `escrow-quorum`, so a signature minted for
+  an escrow quorum cannot verify here (cross-repo replay is tested).
+  A failed verification throws
+  `quorum signature verification failed for signer "<id>"` and
+  records nothing; calling `approveSigned` for a signer with no
+  registered key throws; misconfigured keys (non-KeyObject, private
+  key, non-Ed25519 public key, key for an unknown signer) and a bad
+  `statementContext` fail fast at construction. Verified and
+  unverified approvals count identically toward the threshold; plain
+  `approve()` is unchanged, and a valid signature upgrades a
+  still-counting unverified approval in place. Snapshot round-trips
+  retain the `verified` flag and the evidence (keys are never in a
+  snapshot), while a forged `verified: false` or bad evidence in a
+  snapshot fails closed. Honest limits, documented in the module
+  header, README, and SECURITY.md: a verified vote proves only that
+  the holder of the registered key signed the canonical statement,
+  and this port keeps no revoked-signature tombstone, so a revoked
+  verified vote can be re-approved by re-presenting the same
+  signature. `test/quorumSignedApproval.test.ts` adds 29 cases
+  (2375 tests total); mutation check: verifying against a wrong
+  statement in an isolated copy fails exactly the 10 positive-path
+  cases.
+
 - `deliverPayoutWebhookToMany` `maxConcurrency` benchmark rows
   (2026-12-01, backlog #1521): `npm run bench` now measures the
   bounded fan-out pool on two rows over the same 4 fixed endpoints as

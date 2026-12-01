@@ -78,17 +78,28 @@ webhook signatures (`src/settlementWebhook.ts`).
   as finite, non-negative, and at most 2 decimal places; 0 is legal).
   `quotedAmount` has the same advisory status on the quote side.
 
-- **Quorum approvals are caller-trust claims, NOT signatures.**
+- **Quorum approvals are caller-trust claims, NOT signatures — unless
+  you opt into `approveSigned()`.**
   `createQuorum` (`src/quorum.ts`) counts approvals recorded by
   `approve(signerId)`, which asserts a signer id and verifies nothing
   about who called it — anyone who can call `approve` can claim to be
   `"mod-3"`. `dispatchArbitration` (`src/arbitration.ts`) guarantees
   only that the *count* reached the threshold before the ruling
   dispatches; it cannot prove the voters are who they claim to be.
-  A signature-verified variant (Ed25519 `approveSigned()`, as
-  escrow-state-machine-ts has) is a listed follow-up. The quorum
-  snapshot is likewise unauthenticated plain JSON: restore only
-  snapshots you trust, since a rewritten file restores silently.
+  The opt-in `approveSigned()` (Ed25519, `signerPublicKeys` +
+  `statementContext`, mirroring escrow-state-machine-ts) verifies
+  each vote against the canonical statement
+  `dataquest-quorum:approve:<signerId>` and marks it `verified:
+  true` — but a verified vote proves only that the holder of the
+  registered key signed that statement, not that the key belongs to
+  the person the signer id names, and not that the arbitration is
+  fair. A revoked verified vote can be re-approved by re-presenting
+  the same signature: this port keeps no revoked-signature tombstone
+  (Ed25519 signatures are deterministic). The quorum snapshot is
+  likewise unauthenticated plain JSON: a `verified: true` flag in it
+  survives the restore exactly as recorded, so a rewritten file —
+  flag included — restores silently; restore only snapshots you
+  trust.
 
 ### Enforced by the library (verifiable in `src/`)
 

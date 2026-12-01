@@ -8,13 +8,31 @@
  * governance. By default an approval is a caller-trust claim:
  * `approve()` records that a signer id approved, with no cryptography
  * behind it — the caller asserts the signer id and nothing verifies
- * who the caller is. A signature-verified variant (Ed25519
- * `approveSigned()`, as escrow has) is a listed follow-up, not part of
- * this module: do not treat a counted quorum as proof of who voted.
- * To act on the count, gate the arbitration dispatch through
- * `dispatchArbitration` (src/arbitration.ts) — it refuses to dispatch
- * until `hasQuorum()` is true and leaves the task untouched otherwise,
- * so a caller can never skip the gate by forgetting the check:
+ * who the caller is. Opt in to signature verification by registering
+ * Ed25519 public keys in `QuorumConfig.signerPublicKeys` and
+ * collecting votes with `approveSigned()`: each vote is verified
+ * against the canonical approval statement
+ * `dataquest-quorum:approve:<signerId>` and the log entry is marked
+ * `verified: true`. The statement domain (`dataquest-quorum`) is
+ * deliberately distinct from escrow-state-machine-ts's
+ * (`escrow-quorum`), so a signature minted for an escrow quorum
+ * cannot verify in a dataquest quorum, or vice versa. When the
+ * quorum is configured with `statementContext`, the statement is
+ * `dataquest-quorum:approve:<signerId>:<statementContext>` instead,
+ * so a signature minted for one arbitration cannot be replayed into
+ * another quorum configured with a different context, or into one
+ * with no context at all. Plain `approve()` entries stay unverified
+ * claims — the two kinds count identically toward the threshold,
+ * and the log always shows which is which. A `verified` flag does
+ * survive a plain `restoreQuorum()` here (unlike escrow, whose
+ * unsigned restore drops it): this module's snapshot is plain
+ * unauthenticated JSON either way — a rewritten file restores
+ * silently — so the flag is only as trustworthy as the snapshot
+ * itself; restore only snapshots you trust. To act on the count,
+ * gate the arbitration dispatch through `dispatchArbitration`
+ * (src/arbitration.ts) — it refuses to dispatch until `hasQuorum()`
+ * is true and leaves the task untouched otherwise, so a caller can
+ * never skip the gate by forgetting the check:
  *
  * ```ts
  * import { createQuorum } from "./quorum.js";
@@ -45,7 +63,9 @@
  * when dispatching.
  */
 
-import { MAX_ACTOR_LENGTH } from "./taskLifecycle.js";
+import { KeyObject, verify } from "node:crypto";
+
+import { MAX_ACTOR_LENGTH, MAX_EVIDENCE_LENGTH } from "./taskLifecycle.js";
 
 /**
  * Configuration for {@link createQuorum} / {@link restoreQuorum}.
@@ -85,6 +105,46 @@ export interface QuorumConfig {
    * expire. Must be a positive finite number when present.
    */
   maxApprovalAgeMs?: number;
+  /**
+   * Optional Ed25519 public keys for signature-verified approvals,
+   * keyed by signer id. Only signers listed here can use
+   * `approveSigned()`; a signer without a registered key can only
+   * approve via the unverified `approve()` claim. Every value must be
+   * a `KeyObject` holding an Ed25519 *public* key — anything else
+   * (a private key, an RSA/EC key, a non-KeyObject value, or a key
+   * for an unknown signer id) is rejected at construction time, so a
+   * misconfigured quorum fails fast instead of failing open at vote
+   * time. Public keys are configuration, not data: they are never
+   * written into a snapshot — a snapshot carries only the `verified`
+   * flags recorded on its entries.
+   */
+  signerPublicKeys?: Record<string, KeyObject>;
+  /**
+   * Optional context bound into every signed approval statement
+   * (mirroring escrow-state-machine-ts's `statementContext`): a
+   * caller-chosen label for the arbitration this quorum is
+   * collecting votes for — e.g. a task id, an outcome, or a round,
+   * such as `"task-042:approve"`. When set, the canonical statement
+   * becomes `dataquest-quorum:approve:<signerId>:<statementContext>`
+   * (see {@link approvalStatement}), and `approveSigned()` verifies
+   * against that context-bound statement only: a signature minted
+   * without a context, or under a different context, fails
+   * verification with
+   * `quorum signature verification failed for signer "<id>"` and
+   * records nothing — a vote can no longer be replayed across
+   * arbitrations. When unset, the legacy signer-only statement
+   * `dataquest-quorum:approve:<signerId>` is used, unchanged.
+   *
+   * Must be a non-empty string of at most {@link MAX_ACTOR_LENGTH}
+   * characters (256) when present — the same cap as signer ids,
+   * because the context is stamped verbatim into signed bytes. The
+   * context is configuration, not snapshot data: snapshots do not
+   * carry it, so a restored quorum verifies new signatures under
+   * the *restoring* config's context, while previously recorded
+   * `verified` flags survive the restore (see
+   * {@link restoreQuorum}).
+   */
+  statementContext?: string;
 }
 
 /**
@@ -95,6 +155,33 @@ export interface ApprovalLogEntry {
   signerId: string;
   /** Canonical ISO-8601 timestamp of the approval. */
   at: string;
+  /**
+   * Optional caller-supplied reference to the off-chain evidence
+   * behind this approval — e.g. a vote-record link, a governance
+   * proposal id, or an attestation reference. Present only when
+   * `approveSigned()` was called with one. The quorum records the
+   * claim; it does NOT verify that the referenced evidence is real
+   * and performs no signature verification on it — the same honest
+   * scope as the evidence reference on task history entries.
+   * Capped at {@link MAX_EVIDENCE_LENGTH} characters (32,768):
+   * the same ceiling as the task history evidence, enforced at the
+   * write point (`approveSigned()`) and at snapshot restore, so an
+   * oversized reference can neither be recorded live nor smuggled
+   * in through a rehydrated snapshot. Oversized evidence is
+   * rejected outright, never truncated — truncation would change
+   * what the audit trail says the evidence was.
+   */
+  evidence?: string;
+  /**
+   * Present (and always `true`) only when this approval was recorded
+   * via `approveSigned()` after its Ed25519 signature verified
+   * against the canonical approval statement. Absent for plain
+   * `approve()` claims, which carry no cryptographic backing — the
+   * flag is the only thing distinguishing a verified vote from an
+   * unverified claim in the log, the snapshot, and the counting
+   * views (both kinds count identically toward the threshold).
+   */
+  verified?: boolean;
 }
 
 /**
@@ -104,7 +191,11 @@ export interface ApprovalLogEntry {
  * approval audit trail (expired and superseded entries included, with
  * their original timestamps — exporting never refreshes an approval's
  * age). The plain form carries no authentication, so a rewritten file
- * restores silently: restore only snapshots you trust.
+ * restores silently: restore only snapshots you trust. A `verified:
+ * true` flag recorded on an entry survives the round-trip (and the
+ * restore) exactly as recorded — which is only as trustworthy as the
+ * snapshot itself, since the plain form carries no signature to
+ * re-verify a flag against.
  */
 export interface QuorumSnapshot {
   /** Snapshot format version; always `1`. */
@@ -132,6 +223,65 @@ export interface Quorum {
    * unknown signer id.
    */
   approve(signerId: string): void;
+  /**
+   * Record a signature-verified approval. Requires an Ed25519 public
+   * key registered for the signer in `QuorumConfig.signerPublicKeys` —
+   * calling it for a signer with no registered key throws, as does
+   * calling it for an unknown signer.
+   *
+   * The signature must be an Ed25519 signature over the canonical
+   * approval statement `dataquest-quorum:approve:<signerId>` (exact
+   * bytes, UTF-8, no trailing newline), verified with
+   * `crypto.verify(null, statement, publicKey, signature)`. When the
+   * quorum is configured with `statementContext`, the statement is
+   * `dataquest-quorum:approve:<signerId>:<statementContext>` instead,
+   * and verification binds that context: a signature minted without
+   * it, or under a different context, fails with the same
+   * verification error and records nothing — the context is taken
+   * from the quorum's configuration, never from a per-call argument,
+   * so no caller can talk this quorum into accepting another
+   * arbitration's vote. A failed verification throws
+   * `quorum signature verification failed for signer "<id>"` and
+   * records nothing — a bad signature never counts, never lands in
+   * the log, and never consumes anything. A non-`Buffer` /
+   * non-`Uint8Array` signature is a caller error and throws before
+   * any verification is attempted.
+   *
+   * Without a configured `statementContext` the statement binds the
+   * signer id only, in the `dataquest-quorum` domain: it does not
+   * name a task or an outcome, and it cannot verify in an
+   * escrow-state-machine-ts quorum (whose domain is
+   * `escrow-quorum`), so a signature is meaningful only inside the
+   * quorum it was collected for — use one quorum per arbitration
+   * (the `dispatchArbitration` pattern) so a vote cannot be
+   * replayed across arbitrations. Configure `statementContext`
+   * (e.g. `"task-042:approve"`) when the same signer keys vote in
+   * more than one arbitration, and the statement itself carries the
+   * binding. `evidence` is accepted with the same caller-asserted
+   * meaning as the evidence reference on task history entries.
+   *
+   * On success the entry is marked `verified: true` in the log (and
+   * in snapshots). If the signer's current approval still counts, a
+   * valid signature upgrades that entry in place — same timestamp,
+   * same evidence, now verified — instead of appending a second
+   * entry; the approval happened when it happened, the signature
+   * only proves it later. If the previous approval has expired, a
+   * fresh verified entry is appended, exactly like `approve()`.
+   * Counting is identical for verified and unverified approvals.
+   *
+   * Honest limit: this port has no revoked-signature tombstone
+   * (escrow-state-machine-ts added one later): revoking a verified
+   * approval removes the entry, and presenting the same signature
+   * again afterwards re-approves. Ed25519 signatures are
+   * deterministic, so the same statement re-mints identical bytes.
+   * A caller that needs a withdrawn vote to stay withdrawn must not
+   * re-present its signature — or must track revocations itself.
+   */
+  approveSigned(
+    signerId: string,
+    signature: Buffer | Uint8Array,
+    evidence?: string,
+  ): void;
   /**
    * Withdraw a previously recorded approval (real multi-sigs let signers
    * change their vote before the threshold is reached). Throws for unknown
@@ -203,7 +353,84 @@ const QUORUM_CONFIG_FIELDS = new Set([
   "signers",
   "now",
   "maxApprovalAgeMs",
+  "signerPublicKeys",
+  "statementContext",
 ]);
+
+/**
+ * Canonical approval statement a signer signs for `approveSigned()`:
+ * the exact bytes `dataquest-quorum:approve:<signerId>` (UTF-8, no
+ * trailing newline) when no context is given, or
+ * `dataquest-quorum:approve:<signerId>:<statementContext>` when one
+ * is. The `dataquest-quorum` domain keeps this statement distinct
+ * from escrow-state-machine-ts's `escrow-quorum:approve:<signerId>`,
+ * so a signature minted for an escrow quorum fails verification
+ * here, and vice versa — the signed bytes differ, so verification
+ * fails closed. The context segment binds the signature to one
+ * arbitration: a signature minted for context A verifies only in a
+ * quorum configured with context A — a context-less signature, or
+ * one minted under a different context, has different bytes and
+ * fails verification. Callers that configure a quorum with
+ * `statementContext` must mint signatures with the same context
+ * passed here; the quorum itself never accepts a per-call context
+ * override, so a caller cannot talk a context-B quorum into
+ * accepting a context-A signature by passing A at vote time.
+ *
+ * Shape guard: `signerId` must be a non-empty string of at most
+ * {@link MAX_ACTOR_LENGTH} characters (256) — the same cap
+ * `assertValidConfig` applies to signer ids — so a `null` that
+ * slipped through, an empty id, or a number can never be minted into
+ * a statement. An empty id could never belong to a real signer, and
+ * a minted `"null"`/`""` statement that later got signed would be
+ * indistinguishable from a real signer's in the audit trail. The
+ * same bar applies to `statementContext` when given: a non-string,
+ * empty, or overlong context throws
+ * `invalid approval statement: statementContext must be …` instead
+ * of being minted into a statement that could never verify.
+ */
+export function approvalStatement(
+  signerId: string,
+  statementContext?: string,
+): Buffer {
+  if (
+    typeof signerId !== "string" ||
+    signerId.length === 0 ||
+    signerId.length > MAX_ACTOR_LENGTH
+  )
+    throw new Error(
+      `invalid approval statement: signerId must be a non-empty string of at most ${MAX_ACTOR_LENGTH} characters, got ${JSON.stringify(signerId)}`,
+    );
+  if (
+    statementContext !== undefined &&
+    (typeof statementContext !== "string" ||
+      statementContext.length === 0 ||
+      statementContext.length > MAX_ACTOR_LENGTH)
+  )
+    throw new Error(
+      `invalid approval statement: statementContext must be a non-empty string of at most ${MAX_ACTOR_LENGTH} characters, got ${JSON.stringify(statementContext)}`,
+    );
+  const parts = [`dataquest-quorum:approve:${signerId}`];
+  if (statementContext !== undefined) parts.push(statementContext);
+  return Buffer.from(parts.join(":"), "utf8");
+}
+
+/**
+ * Shared evidence guard for `approveSigned()`: evidence must be a
+ * non-empty string and at most {@link MAX_EVIDENCE_LENGTH}
+ * characters. Oversized evidence is rejected outright, never
+ * truncated — truncation would change what the audit trail says the
+ * evidence was — and the rejection happens before anything is
+ * recorded, so a failed call leaves no residue in the log.
+ */
+function assertValidEvidence(evidence: string | undefined): void {
+  if (evidence === undefined) return;
+  if (typeof evidence !== "string" || evidence.length === 0)
+    throw new Error("quorum approval evidence must be a non-empty string");
+  if (evidence.length > MAX_EVIDENCE_LENGTH)
+    throw new Error(
+      `quorum approval evidence must be at most ${MAX_EVIDENCE_LENGTH} characters, got ${evidence.length}`,
+    );
+}
 
 function assertValidConfig(config: QuorumConfig): void {
   // Body shape first, before any field is read: a null/non-object config
@@ -232,7 +459,7 @@ function assertValidConfig(config: QuorumConfig): void {
       throw new Error(`quorum: unknown option "${key}"`);
     }
   }
-  const { threshold, signers, now, maxApprovalAgeMs } = config;
+  const { threshold, signers, now, maxApprovalAgeMs, signerPublicKeys, statementContext } = config;
   if (!Array.isArray(signers) || signers.length === 0)
     throw new Error("quorum signers must be a non-empty array");
   const seen = new Set<string>();
@@ -264,11 +491,47 @@ function assertValidConfig(config: QuorumConfig): void {
     throw new Error(
       "quorum maxApprovalAgeMs must be a positive finite number",
     );
+  if (
+    statementContext !== undefined &&
+    (typeof statementContext !== "string" ||
+      statementContext.length === 0 ||
+      statementContext.length > MAX_ACTOR_LENGTH)
+  )
+    throw new Error(
+      `quorum statementContext must be a non-empty string of at most ${MAX_ACTOR_LENGTH} characters, got ${JSON.stringify(statementContext)}`,
+    );
+  if (signerPublicKeys !== undefined) {
+    if (
+      typeof signerPublicKeys !== "object" ||
+      signerPublicKeys === null ||
+      Array.isArray(signerPublicKeys)
+    )
+      throw new Error(
+        "quorum signerPublicKeys must be an object keyed by signer id",
+      );
+    for (const [signerId, key] of Object.entries(signerPublicKeys)) {
+      if (!seen.has(signerId))
+        throw new Error(
+          `quorum signerPublicKeys has a key for unknown signer: ${JSON.stringify(signerId)}`,
+        );
+      if (!(key instanceof KeyObject))
+        throw new Error(
+          `quorum signerPublicKeys[${JSON.stringify(signerId)}] must be a KeyObject`,
+        );
+      if (key.type !== "public" || key.asymmetricKeyType !== "ed25519")
+        throw new Error(
+          `quorum signerPublicKeys[${JSON.stringify(signerId)}] must be an Ed25519 public key`,
+        );
+    }
+  }
 }
 
 interface TimedApproval {
   readonly signerId: string;
   readonly atMs: number;
+  readonly evidence?: string;
+  /** True only for entries recorded via `approveSigned()`. */
+  readonly verified?: boolean;
 }
 
 function buildQuorum(
@@ -281,6 +544,16 @@ function buildQuorum(
   const signers = new Set<string>(signerList);
   const now = config.now ?? Date.now;
   const maxAge = config.maxApprovalAgeMs;
+  // Context bound into every signed statement this quorum verifies:
+  // read once from the validated config, never from a per-call
+  // argument, so a caller cannot override the binding at vote time.
+  // `undefined` keeps the legacy signer-only statement.
+  const statementContext = config.statementContext;
+  // Defensive copy: a caller mutating its record after construction
+  // must not silently re-key the quorum.
+  const publicKeys = new Map<string, KeyObject>(
+    Object.entries(config.signerPublicKeys ?? {}),
+  );
   /**
    * Resolve one clock reading, fail-closed: the injected clock must
    * return a finite number of milliseconds since the epoch. A
@@ -336,6 +609,54 @@ function buildQuorum(
         atMs: resolveNow(),
       });
     },
+    approveSigned(
+      signerId: string,
+      signature: Buffer | Uint8Array,
+      evidence?: string,
+    ): void {
+      if (!signers.has(signerId))
+        throw new Error(`unknown quorum signer: ${JSON.stringify(signerId)}`);
+      const publicKey = publicKeys.get(signerId);
+      if (publicKey === undefined)
+        throw new Error(
+          `quorum approveSigned: no public key registered for signer ${JSON.stringify(signerId)}`,
+        );
+      assertValidEvidence(evidence);
+      // Buffer extends Uint8Array, so one check covers both shapes.
+      if (!(signature instanceof Uint8Array))
+        throw new Error(
+          "quorum approveSigned: signature must be a Buffer or Uint8Array",
+        );
+      // The statement is built first so a malformed context fails
+      // closed here with approvalStatement's own wording, before any
+      // crypto runs or any state is touched.
+      const statement = approvalStatement(signerId, statementContext);
+      let ok = false;
+      try {
+        ok = verify(null, statement, publicKey, signature);
+      } catch {
+        ok = false;
+      }
+      if (!ok)
+        throw new Error(
+          `quorum signature verification failed for signer ${JSON.stringify(signerId)}`,
+        );
+      const current = latestBySigner().get(signerId);
+      if (current !== undefined && isCounted(current)) {
+        // Still counts: upgrade the entry in place — same timestamp,
+        // same evidence, now verified. The approval happened when it
+        // happened; the signature only proves it later.
+        const idx = log.lastIndexOf(current);
+        log[idx] = { ...current, verified: true };
+        return;
+      }
+      log.push({
+        signerId,
+        atMs: resolveNow(),
+        ...(evidence !== undefined ? { evidence } : {}),
+        verified: true,
+      });
+    },
     revoke(signerId: string): void {
       if (!signers.has(signerId))
         throw new Error(`unknown quorum signer: ${JSON.stringify(signerId)}`);
@@ -365,6 +686,8 @@ function buildQuorum(
       return log.map((e) => ({
         signerId: e.signerId,
         at: new Date(e.atMs).toISOString(),
+        ...(e.evidence !== undefined ? { evidence: e.evidence } : {}),
+        ...(e.verified === true ? { verified: true as const } : {}),
       }));
     },
     snapshot(): QuorumSnapshot {
@@ -376,6 +699,8 @@ function buildQuorum(
         approvals: log.map((e) => ({
           signerId: e.signerId,
           at: new Date(e.atMs).toISOString(),
+          ...(e.evidence !== undefined ? { evidence: e.evidence } : {}),
+          ...(e.verified === true ? { verified: true as const } : {}),
         })),
       };
     },
@@ -410,10 +735,14 @@ const QUORUM_SNAPSHOT_FIELDS = new Set([
  * is an integer ≥ 1 and no larger than the signer count, a non-empty
  * signer list of unique non-empty ids, an optional `maxApprovalAgeMs`
  * that is a positive finite number when present, and an approvals array
- * whose entries are exactly `{ signerId, at }`, name a signer from the
- * snapshot's own signer list, carry a canonical-ISO timestamp, are
- * exact duplicates of an earlier entry (same signer, same timestamp),
- * or are out of record order (timestamps must be non-decreasing).
+ * whose entries are exactly `{ signerId, at }` plus an optional
+ * `evidence` and an optional `verified: true`, name a signer from the
+ * snapshot's own signer list, carry a canonical-ISO timestamp, carry
+ * an `evidence` that is present but not a non-empty string or is
+ * longer than {@link MAX_EVIDENCE_LENGTH} characters, carry a
+ * `verified` that is present but not `true`, are exact duplicates of
+ * an earlier entry (same signer, same timestamp), or are out of record
+ * order (timestamps must be non-decreasing).
  * Every problem throws `invalid quorum snapshot: …`.
  *
  * What this deliberately does NOT check is the config match: whether
@@ -498,7 +827,7 @@ function validateQuorumSnapshotShape(snapshot: unknown): {
       fail(`${tag} must be an object { signerId, at }`);
     const entry = raw as Record<string, unknown>;
     for (const key of Object.keys(entry)) {
-      if (key !== "signerId" && key !== "at")
+      if (key !== "signerId" && key !== "at" && key !== "evidence" && key !== "verified")
         fail(`${tag}: unknown field ${JSON.stringify(key)}`);
     }
     if (typeof entry.signerId !== "string" || entry.signerId.length === 0)
@@ -510,6 +839,24 @@ function validateQuorumSnapshotShape(snapshot: unknown): {
       fail(`${tag}: at must be canonical ISO-8601, got ${String(entry.at)}`);
     const at = entry.at as string;
     const atMs = Date.parse(at);
+    let evidence: string | undefined;
+    if (entry.evidence !== undefined) {
+      if (
+        typeof entry.evidence !== "string" ||
+        entry.evidence.length === 0 ||
+        entry.evidence.length > MAX_EVIDENCE_LENGTH
+      )
+        fail(
+          `${tag}: evidence must be a non-empty string of at most ${MAX_EVIDENCE_LENGTH} characters`,
+        );
+      evidence = entry.evidence as string;
+    }
+    let verified: true | undefined;
+    if (entry.verified !== undefined) {
+      if (entry.verified !== true)
+        fail(`${tag}: verified must be true when present`);
+      verified = true;
+    }
     const pairKey = `${signerId}\u0000${at}`;
     if (seenPairs.has(pairKey))
       fail(
@@ -519,7 +866,12 @@ function validateQuorumSnapshotShape(snapshot: unknown): {
     if (atMs < prevMs)
       fail(`${tag}: approvals must be in non-decreasing timestamp order`);
     prevMs = atMs;
-    approvals.push({ signerId, at });
+    approvals.push({
+      signerId,
+      at,
+      ...(evidence !== undefined ? { evidence } : {}),
+      ...(verified === true ? { verified: true as const } : {}),
+    });
   }
   return {
     threshold,
@@ -543,11 +895,19 @@ function validateQuorumSnapshotShape(snapshot: unknown): {
  *  - `threshold`, the `signers` set, or `maxApprovalAgeMs` differing
  *    from `config` (restoring under a different counting rule would
  *    silently re-interpret approvals collected under another one)
- *  - an approval entry that is not exactly `{ signerId, at }`, names an
- *    unknown signer, carries a non-canonical-ISO timestamp, is an
- *    exact duplicate of an earlier entry (same signer, same
- *    timestamp), or is out of record order (timestamps must be
+ *  - an approval entry that is not exactly `{ signerId, at }` plus
+ *    an optional `evidence` and an optional `verified: true`, names
+ *    an unknown signer, carries a non-canonical-ISO timestamp, an
+ *    invalid `evidence`, or a `verified` that is present but not
+ *    `true`, is an exact duplicate of an earlier entry (same signer,
+ *    same timestamp), or is out of record order (timestamps must be
  *    non-decreasing, the same bar this repo's snapshot parsers set)
+ *
+ * A `verified: true` flag recorded on an entry survives the restore
+ * exactly as recorded — the plain snapshot carries no signature to
+ * re-verify it against, so a forged flag restores silently, exactly
+ * like any other rewritten field in the plain form; restore only
+ * snapshots you trust (see {@link QuorumSnapshot}).
  *
  * A signer may legitimately appear several times with *different*
  * timestamps (re-approval after expiry appends a fresh entry), so
@@ -583,6 +943,8 @@ export function restoreQuorum(
   const entries: TimedApproval[] = validated.approvals.map((e) => ({
     signerId: e.signerId,
     atMs: Date.parse(e.at),
+    ...(e.evidence !== undefined ? { evidence: e.evidence } : {}),
+    ...(e.verified === true ? { verified: true as const } : {}),
   }));
   return buildQuorum(config, entries);
 }

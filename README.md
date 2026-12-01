@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2346 tests, all local
+npm test   # 2375 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2939,11 +2939,43 @@ from a state other than DISPUTED throws `invalid transition`, and a
 task built with `requireArbitrationEvidence: true` still refuses an
 unevidenced ruling through this entry point.
 
+Signature-verified approvals are opt-in: register Ed25519 public
+keys in `signerPublicKeys` and collect votes with
+`approveSigned(signerId, signature, evidence?)`, which verifies the
+signature against the canonical statement
+`dataquest-quorum:approve:<signerId>` (see `approvalStatement`,
+exported from the entry point) and marks the entry `verified: true`
+in the log and the snapshot. The statement domain is deliberately
+`dataquest-quorum`, not escrow-state-machine-ts's `escrow-quorum`,
+so a signature minted for an escrow quorum cannot verify here. An
+optional `statementContext` (e.g. `"task-042:approve"`) binds the
+signature to one arbitration: a signature minted without it, or
+under a different context, fails verification and records nothing.
+A failed verification throws `quorum signature verification failed
+for signer "<id>"` and records nothing; calling `approveSigned` for
+a signer with no registered key throws. Keys are configuration, not
+data: they are never written into a snapshot, and a snapshot carries
+only the `verified` flags recorded on its entries (a plain snapshot
+is unauthenticated, so a flag in it is only as trustworthy as the
+snapshot itself — restore only snapshots you trust). Verified and
+unverified approvals count identically toward the threshold; a valid
+signature upgrades a still-counting unverified approval in place
+(same timestamp, now verified), and after expiry it appends a fresh
+verified entry. Configuration mistakes fail fast at construction:
+a non-KeyObject value, a private key, a non-Ed25519 public key, or
+a key for an unknown signer is rejected, as is a bad
+`statementContext`.
+
 Honest caveat: approvals are caller-trust claims by default —
 `approve()` records that a signer id approved, with no cryptography
-behind it, so a counted quorum is not proof of who voted. A
-signature-verified variant (Ed25519 `approveSigned()`, as escrow has)
-is a listed follow-up, not part of this module; see SECURITY.md.
+behind it, so a counted quorum is not proof of who voted. The
+opt-in `approveSigned()` proves only that the holder of the
+registered key signed the canonical statement for that signer id —
+it does not prove the signer is who the id names, and it does not
+make the arbitration itself fair. A revoked verified vote can be
+re-approved by re-presenting the same signature (Ed25519
+signatures are deterministic, and this port keeps no
+revoked-signature tombstone); see SECURITY.md.
 
 ## Dispatch subscriptions
 
@@ -3125,7 +3157,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2346 tests covering the happy path, reject→resubmit
+`npm test` runs 2375 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

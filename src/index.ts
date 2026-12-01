@@ -49,7 +49,7 @@ export {
   verifyHistoryChain,
 } from "./taskLifecycle.js";
 export { historyFromNdjson, historyToNdjson } from "./ndjson.js";
-export { createQuorum, restoreQuorum } from "./quorum.js";
+export { approvalStatement, createQuorum, restoreQuorum } from "./quorum.js";
 export type {
   ApprovalLogEntry,
   Quorum,
