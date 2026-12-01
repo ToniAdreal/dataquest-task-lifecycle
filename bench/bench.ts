@@ -1,7 +1,7 @@
 /**
  * Local micro-benchmark for the dataquest-task-lifecycle state machine.
  *
- * Measures real, locally-observed throughput for the seventy-six hot-path
+ * Measures real, locally-observed throughput for the seventy-eight hot-path
  * groups a watchdog / reconciliation deployment actually hammers:
  *
  *   1. dispatch — one full DRAFT -> PAID lifecycle (8 dispatches, each
@@ -1671,6 +1671,44 @@
  *      network, no randomness, and no wall clock: the signed fixture
  *      is built once from pinned secret / timestamp / eventId and the
  *      receiver clock is the fixed `WEBHOOK_NOW`.
+ *
+ *  77. payout webhook fan-out maxConcurrency 2 — `deliverPayoutWebhookToMany`
+ *      to the same 4 fixed endpoints as the plain fan-out row, under a
+ *      `maxConcurrency` cap of 2: one timed pass is one fan-out,
+ *      self-checked per iteration for delivered 4 / failed 0, every
+ *      result { ok: true, attempts: 1, status: 200 }, exactly 4 fetch
+ *      calls (one per endpoint, in endpoint order — the first wave
+ *      starts billing then risk, and billing's timer fires first so
+ *      the second wave starts notifications then audit), every call
+ *      body byte-identical to the first (the same shared eventId,
+ *      each copy signed under its own secret), and the in-flight
+ *      peak exactly 2. Outside the timed loop, every call body
+ *      verifies under its own endpoint's secret, and an invalid
+ *      `maxConcurrency` 0 throws the pinned configuration error
+ *      with zero fetch calls. Honest limit: each injected fetch
+ *      settles on a 0 ms timer tick, so this row's throughput is
+ *      timer-tick-bound (two waves of two deliveries), not a
+ *      measure of pool overhead alone — compare it against the
+ *      serial row below (four one-at-a-time waves) and against the
+ *      unbounded plain 4-endpoint row for the pool's scheduling
+ *      cost. No elapsed wall-clock duration is asserted.
+ *
+ *  78. payout webhook fan-out maxConcurrency 1 (serial) —
+ *      `deliverPayoutWebhookToMany` to the same 4 fixed endpoints
+ *      under a `maxConcurrency` cap of 1: one timed pass is one
+ *      fan-out, self-checked per iteration for delivered 4 /
+ *      failed 0, every result { ok: true, attempts: 1, status: 200 },
+ *      exactly 4 fetch calls in endpoint order, every call body
+ *      byte-identical to the first, and the in-flight peak exactly 1
+ *      — the serial fallback for receivers that must never be
+ *      contacted in parallel. The fixture validation (per-endpoint
+ *      signature verification and the `maxConcurrency` 0 rejection)
+ *      is shared with row 77 and pinned once, outside the timed
+ *      loop. Honest limit: same timer-tick bound as row 77 (four
+ *      sequential waves), so the row measures the serial path's
+ *      throughput, not the pool overhead — the 77-vs-78 gap is the
+ *      bounded pool's parallelism dividend. No elapsed wall-clock
+ *      duration is asserted.
  *
  * Fixtures are fully deterministic: fixed task id, actors, timestamps
  * (a fixed base instant plus per-step offsets), webhook secret, payload
@@ -4359,6 +4397,190 @@ await runFanoutLimits();
   if (overCapError !== FANOUT_LIMITS_OVER_CAP_ERROR || overCapCalls !== 0) {
     throw new Error(
       "benchmark fixture failed: deliverPayoutWebhookToMany maxEndpoints over-cap rejection",
+    );
+  }
+}
+
+// Fan-out concurrency fixture: the same PAID task fanned out to the
+// same 4 fixed endpoints as the plain fan-out row, but under the
+// `maxConcurrency` bounded pool (see the CLI demo's fan-out
+// concurrency segment and
+// test/payoutWebhookFanoutConcurrency.test.ts for the same contract).
+// The counting fetch settles each delivery on a 0 ms timer — the
+// in-flight count therefore only drops on a later tick, never inside
+// the fetch call itself, so the recorded peak is the pool's real
+// in-flight peak, not an artefact of a synchronously-settling stub
+// (an `async` fetch returning an already-resolved Response would
+// decrement inside the call and always report a peak of 1). The
+// slow-endpoint shape of the demo (billing slow at 250 ms) is
+// deliberately NOT reused here: the bench rows must stay fast enough
+// for 3000 timed iterations, so every endpoint settles on the next
+// tick and the rows measure the pool's scheduling itself — the capped
+// row's two waves of two deliveries against the serial row's four
+// one-at-a-time waves.
+// Hand-written expectations — written out here from the
+// DeliverPayoutWebhookToManyOptions docs in
+// src/settlementWebhook.ts, never derived by calling
+// deliverPayoutWebhookToMany itself:
+//   - under maxConcurrency 2, one timed pass is one fan-out:
+//     delivered 4 / failed 0, every result { ok: true, attempts: 1,
+//     status: 200 }, exactly 4 fetch calls (one per endpoint, in
+//     endpoint order — the first wave starts billing then risk,
+//     and billing's timer fires first so the second wave starts
+//     notifications then audit), every call body byte-identical
+//     to the first (the same shared eventId, each copy signed
+//     under its own secret), and the in-flight peak exactly 2;
+//   - under maxConcurrency 1, one timed pass is one fan-out:
+//     the same four deliveries with the in-flight peak exactly 1
+//     and the fetch calls in endpoint order — the serial fallback.
+// Honest limit: each injected fetch settles on a 0 ms timer tick,
+// so both rows' throughput is timer-tick-bound, not a measure of
+// pool overhead alone — compare the capped row against the serial
+// row (two waves vs four) and against the unbounded plain
+// 4-endpoint row for the pool's scheduling cost. No elapsed
+// wall-clock duration is asserted.
+let fanoutConcurrencyCalls: Array<{ url: string; body: string; signature: string }> = [];
+let fanoutConcurrencyInFlight = 0;
+let fanoutConcurrencyPeak = 0;
+const fanoutConcurrencyFetch: PayoutWebhookFetchImpl = (url, init) => {
+  fanoutConcurrencyCalls.push({
+    url,
+    body: String(init.body),
+    signature: String(new Headers(init.headers).get("x-hub-signature-256")),
+  });
+  fanoutConcurrencyInFlight += 1;
+  fanoutConcurrencyPeak = Math.max(
+    fanoutConcurrencyPeak,
+    fanoutConcurrencyInFlight,
+  );
+  return new Promise<Response>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      fanoutConcurrencyInFlight -= 1;
+      resolve(new Response("{}", { status: 200 }));
+    }, 0);
+    const signal = init.signal;
+    const onAbort = () => {
+      clearTimeout(timer);
+      fanoutConcurrencyInFlight -= 1;
+      reject(new Error("The operation was aborted"));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+  });
+};
+const fanoutConcurrencyNoSleep = async () => {};
+
+async function runFanoutConcurrency() {
+  fanoutConcurrencyCalls = [];
+  fanoutConcurrencyInFlight = 0;
+  fanoutConcurrencyPeak = 0;
+  const out = await deliverPayoutWebhookToMany(paidTask, FANOUT_ENDPOINTS, {
+    fetchImpl: fanoutConcurrencyFetch,
+    sleepImpl: fanoutConcurrencyNoSleep,
+    backoffMs: 0,
+    maxConcurrency: 2,
+    now: WEBHOOK_NOW,
+    eventId: WEBHOOK_EVENT_ID,
+  });
+  if (
+    out.results.length !== FANOUT_ENDPOINTS.length ||
+    out.delivered !== FANOUT_ENDPOINTS.length ||
+    out.failed !== 0 ||
+    out.results.some((r) => !r.ok || r.attempts !== 1 || r.status !== 200) ||
+    fanoutConcurrencyCalls.length !== FANOUT_ENDPOINTS.length ||
+    fanoutConcurrencyCalls.some((c, i) => c.url !== FANOUT_ENDPOINTS[i].url) ||
+    fanoutConcurrencyCalls.some(
+      (c) => c.body !== fanoutConcurrencyCalls[0].body,
+    ) ||
+    fanoutConcurrencyPeak !== 2
+  ) {
+    throw new Error(
+      "benchmark self-check failed: deliverPayoutWebhookToMany maxConcurrency 2",
+    );
+  }
+  return out;
+}
+
+async function runFanoutSerial() {
+  fanoutConcurrencyCalls = [];
+  fanoutConcurrencyInFlight = 0;
+  fanoutConcurrencyPeak = 0;
+  const out = await deliverPayoutWebhookToMany(paidTask, FANOUT_ENDPOINTS, {
+    fetchImpl: fanoutConcurrencyFetch,
+    sleepImpl: fanoutConcurrencyNoSleep,
+    backoffMs: 0,
+    maxConcurrency: 1,
+    now: WEBHOOK_NOW,
+    eventId: WEBHOOK_EVENT_ID,
+  });
+  if (
+    out.results.length !== FANOUT_ENDPOINTS.length ||
+    out.delivered !== FANOUT_ENDPOINTS.length ||
+    out.failed !== 0 ||
+    out.results.some((r) => !r.ok || r.attempts !== 1 || r.status !== 200) ||
+    fanoutConcurrencyCalls.length !== FANOUT_ENDPOINTS.length ||
+    fanoutConcurrencyCalls.some((c, i) => c.url !== FANOUT_ENDPOINTS[i].url) ||
+    fanoutConcurrencyCalls.some(
+      (c) => c.body !== fanoutConcurrencyCalls[0].body,
+    ) ||
+    fanoutConcurrencyPeak !== 1
+  ) {
+    throw new Error(
+      "benchmark self-check failed: deliverPayoutWebhookToMany maxConcurrency 1",
+    );
+  }
+  return out;
+}
+
+// One-time fixture validation (outside the timed loop): both rows run
+// once here; every call body verifies under its own endpoint's secret
+// (the per-endpoint signature the timed self-check only compares for
+// byte-equality); and an invalid maxConcurrency 0 throws the pinned
+// configuration error with zero fetch calls.
+await runFanoutConcurrency();
+await runFanoutSerial();
+for (const [i, endpoint] of FANOUT_ENDPOINTS.entries()) {
+  const call = fanoutConcurrencyCalls.find((c) => c.url === endpoint.url);
+  if (
+    !call ||
+    !verifyPayoutWebhook(call.body, call.signature, endpoint.secret)
+  ) {
+    throw new Error(
+      `benchmark fixture failed: fan-out concurrency endpoint ${i} signature does not verify`,
+    );
+  }
+}
+{
+  let invalidCapCalls = 0;
+  const invalidCapFetch: PayoutWebhookFetchImpl = async () => {
+    invalidCapCalls++;
+    return new Response("{}", { status: 200 });
+  };
+  let invalidCapError = "";
+  try {
+    await deliverPayoutWebhookToMany(paidTask, FANOUT_ENDPOINTS, {
+      fetchImpl: invalidCapFetch,
+      sleepImpl: fanoutConcurrencyNoSleep,
+      backoffMs: 0,
+      maxConcurrency: 0,
+      now: WEBHOOK_NOW,
+      eventId: WEBHOOK_EVENT_ID,
+    });
+  } catch (err) {
+    invalidCapError = err instanceof Error ? err.message : String(err);
+  }
+  if (
+    invalidCapError !==
+      "cannot deliver payout webhook to many endpoints: maxConcurrency must be a positive integer, got 0" ||
+    invalidCapCalls !== 0
+  ) {
+    throw new Error(
+      "benchmark fixture failed: deliverPayoutWebhookToMany maxConcurrency 0 rejection",
     );
   }
 }
@@ -13267,6 +13489,18 @@ async function benchDeliverPayoutWebhookToManyLimits(): Promise<number> {
   }, ITERATIONS);
 }
 
+async function benchDeliverPayoutWebhookToManyConcurrency(): Promise<number> {
+  return measureAsync(async () => {
+    await runFanoutConcurrency();
+  }, ITERATIONS);
+}
+
+async function benchDeliverPayoutWebhookToManySerial(): Promise<number> {
+  return measureAsync(async () => {
+    await runFanoutSerial();
+  }, ITERATIONS);
+}
+
 function benchDeliverPayoutWebhook(): Promise<number> {
   return measureAsync(async () => {
     await runSingleDelivery();
@@ -15742,6 +15976,8 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "deliverPayoutWebhookToMany x secrets rotation x PayoutEventDedupe fan-out receiver flow (4 endpoints)", ops: await benchDeliverPayoutWebhookToManyRotationDedupe() },
   { path: "deliverPayoutWebhookToMany x PayoutEventDedupe x jitterMs fan-out receiver flow (4 endpoints)", ops: await benchDeliverPayoutWebhookToManyJitterDedupe() },
   { path: "deliverPayoutWebhookToMany limits (maxEndpoints / overallDeadlineMs)", ops: await benchDeliverPayoutWebhookToManyLimits() },
+  { path: "deliverPayoutWebhookToMany maxConcurrency 2 (4 endpoints, bounded pool)", ops: await benchDeliverPayoutWebhookToManyConcurrency() },
+  { path: "deliverPayoutWebhookToMany maxConcurrency 1 (4 endpoints, serial)", ops: await benchDeliverPayoutWebhookToManySerial() },
   { path: "deliverPayoutWebhookToMany limits x PayoutEventDedupe fan-out receiver flow (4 endpoints)", ops: await benchDeliverPayoutWebhookToManyLimitsDedupe() },
   { path: "deliverPayoutWebhook (single endpoint)", ops: await benchDeliverPayoutWebhook() },
   { path: "deliverPayoutWebhook maxRetryDelayMs cap", ops: await benchDeliverPayoutWebhookRetryCap() },

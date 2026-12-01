@@ -3318,7 +3318,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred twenty-two hot
+`npm run bench` measures locally-observed throughput for the one hundred twenty-four hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3434,6 +3434,21 @@ not a duplicate) plus its jittered redelivery's 4 duplicates), payout webhook
 fan-out limits (`deliverPayoutWebhookToMany` under `maxEndpoints` /
 `overallDeadlineMs` — the timed loop runs the 50 ms deadline case,
 so that row's throughput is deadline-bound, not fan-out overhead),
+payout webhook fan-out maxConcurrency 2
+(`deliverPayoutWebhookToMany` to 4 endpoints under a `maxConcurrency`
+cap of 2 — one measured op per fan-out pass: delivered 4 / failed 0,
+every result `{ ok: true, attempts: 1, status: 200 }`, exactly 4 fetch
+calls in endpoint order, every call body byte-identical, and the
+in-flight peak exactly 2; each injected fetch settles on a 0 ms timer
+tick, so the row's throughput is timer-tick-bound — two waves of two
+deliveries — and the meaningful comparison is against the serial row
+and the unbounded fan-out row, not the absolute rate), payout webhook
+fan-out maxConcurrency 1 (the same 4-endpoint fan-out under a
+`maxConcurrency` cap of 1 — one measured op per fan-out pass: the same
+four deliveries with the in-flight peak exactly 1 and the fetch calls
+in endpoint order, the serial fallback; outside the timed loop, an
+invalid `maxConcurrency` 0 is pinned to throw the configuration error
+with zero fetch calls),
 payout webhook fan-out limits x dedupe receiver flow
 (`deliverPayoutWebhookToMany` under `maxEndpoints` 3 over 4
 endpoints, each receiver verifying under its own secret then
@@ -4575,6 +4590,8 @@ See the throughput row below. One real run on 2026-11-16:
 | deliverPayoutWebhookToMany x secrets rotation x PayoutEventDedupe fan-out receiver flow (4 endpoints) | ~1,159 ops/sec (862.86 µs/op) |
 | deliverPayoutWebhookToMany x PayoutEventDedupe x jitterMs fan-out receiver flow (4 endpoints) | ~790.9 ops/sec (1264.32 µs/op) |
 | deliverPayoutWebhookToMany limits (maxEndpoints / overallDeadlineMs) | ~18.6 ops/sec (53812.42 µs/op) |
+| deliverPayoutWebhookToMany maxConcurrency 2 (4 endpoints, bounded pool) | ~132.0 ops/sec (7573.64 µs/op) |
+| deliverPayoutWebhookToMany maxConcurrency 1 (4 endpoints, serial) | ~76.9 ops/sec (13005.39 µs/op) |
 | deliverPayoutWebhookToMany limits x PayoutEventDedupe fan-out receiver flow (4 endpoints) | ~1,938 ops/sec (515.98 µs/op) |
 | deliverPayoutWebhook (single endpoint) | ~98,597 ops/sec (10.14 µs/op) |
 | deliverPayoutWebhook maxRetryDelayMs cap | ~51,065 ops/sec (19.58 µs/op) |
@@ -4660,7 +4677,8 @@ rows were measured on 2026-11-17 runs; the isSettlementComplete row
 was measured on a 2026-11-20 run; the remainingOwed row was measured on a
 2026-11-30 run; the stuckTasks row was measured on
 a 2026-11-28 run; the verifyPayoutWebhookStrict row was measured on
-a 2026-11-29 run; the rest of the table is the
+a 2026-11-29 run; the maxConcurrency rows were measured on a
+2026-12-01 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.

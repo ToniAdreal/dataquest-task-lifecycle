@@ -11,6 +11,29 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- `deliverPayoutWebhookToMany` `maxConcurrency` benchmark rows
+  (2026-12-01, backlog #1521): `npm run bench` now measures the
+  bounded fan-out pool on two rows over the same 4 fixed endpoints as
+  the plain fan-out row — a `maxConcurrency` 2 row (132.0 ops/sec,
+  7573.64 µs/op) and a `maxConcurrency` 1 serial row (76.9 ops/sec,
+  13005.39 µs/op), both on Node v24.22.1 / AMD EPYC 9D25. One timed
+  pass is one fan-out, self-checked per iteration for delivered 4 /
+  failed 0, every result `{ ok: true, attempts: 1, status: 200 }`,
+  exactly 4 fetch calls in endpoint order with byte-identical bodies,
+  and the in-flight peak exactly 2 (capped row) or exactly 1 (serial
+  row). The counting fetch settles each delivery on a 0 ms timer tick
+  — the peak is only observable because the count drops on a later
+  tick, never inside the fetch call — so both rows are
+  timer-tick-bound (two waves vs four) and the 2-vs-1 gap, not the
+  absolute rate, is the pool's parallelism dividend. Outside the timed
+  loop, every call body is verified under its own endpoint's secret and
+  an invalid `maxConcurrency` 0 is pinned to throw
+  `cannot deliver payout webhook to many endpoints: maxConcurrency
+  must be a positive integer, got 0` with zero fetch calls. The README
+  Benchmarks table and introduction gain the rows and the hot-path
+  count rises from 122 to 124; no library code changes, no new tests
+  (bench rows are not unit-tested by convention).
+
 - Payout webhook fan-out concurrency demo segment (2026-12-01,
   backlog #1518): the CLI demo now shows `deliverPayoutWebhookToMany`
   under a `maxConcurrency` cap — five endpoints under a cap of 2 with
