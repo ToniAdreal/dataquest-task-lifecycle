@@ -9814,6 +9814,9 @@ test("demo shows the payout webhook fan-out limits segment in-process: an over-c
         attempts: 1,
         error:
           "payout webhook delivery timed out: overall deadline of 50ms exceeded",
+        // Per-endpoint deadline flag (backlog #1515): the stopped
+        // endpoint carries `deadlineExceeded: true` on its own result.
+        deadlineExceeded: true,
       },
       { ok: true, attempts: 1, status: 200 },
     ],

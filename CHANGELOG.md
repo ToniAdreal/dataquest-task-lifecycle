@@ -11,6 +11,31 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Single-endpoint payout webhook overall deadline (2026-12-01,
+  backlog #1515): `deliverPayoutWebhook` accepts an opt-in
+  `overallDeadlineMs` — the single-endpoint peer of the fan-out's
+  deadline — capping the whole delivery's wall-clock time. When the
+  budget expires, the in-flight request (or a pending backoff sleep)
+  is aborted through a deadline signal composed with the caller's own
+  `signal` (whichever fires first wins), no further attempt is
+  started, and the result reports
+  `{ ok: false, error: "payout webhook delivery timed out: overall deadline of <ms>ms exceeded", deadlineExceeded: true }`
+  with the attempts already made kept. A non-integer, zero, or
+  negative value throws
+  `cannot deliver payout webhook: overallDeadlineMs must be a positive number, got …`
+  before any request is made; the check lives in the shared
+  `resolveDeliverOptions`, so the fan-out now rejects non-integer
+  deadlines the same way (its own duplicate check is removed — a bad
+  fan-out deadline now throws with the single-delivery prefix). The
+  armed timer is clamped to the Node `setTimeout` ceiling and always
+  cleared once the delivery settles. `DeliverWebhookResult` gains
+  `deadlineExceeded?: boolean`, true only when the deadline stopped
+  that delivery; fan-out per-endpoint results carry the same flag
+  under the same rule (their pinned expectations in the timer-cap,
+  fan-out-concurrency, and demo tests are updated accordingly).
+  `test/payoutWebhookOverallDeadline.test.ts` gains 11 tests; the
+  test count rises by 11 (2333 to 2344 tests).
+
 - Payout-amount cap (2026-12-01, backlog #1512): a
   `TaskLifecycle` constructed with `{ maxPayoutAmount: N }` caps
   the settled amount a `PAYOUT_COMPLETE` dispatch may carry — an

@@ -269,11 +269,15 @@ test("deadline under a cap aborts the in-flight endpoint and reports queued endp
     elapsed < 5000,
     `deadline must stop the call, not the 60s hang (elapsed ${elapsed}ms)`,
   );
+  // Per-endpoint results carry `deadlineExceeded: true` (backlog
+  // #1515): the deadline stopped endpoint 0 in flight and endpoints
+  // 1-2 before they started.
   assert.deepEqual(out.results[0], {
     ok: false,
     attempts: 1,
     error:
       "payout webhook delivery timed out: overall deadline of 100ms exceeded",
+    deadlineExceeded: true,
   });
   // Queued endpoints were never started: deadline failure, 0 attempts.
   assert.deepEqual(out.results[1], {
@@ -281,12 +285,14 @@ test("deadline under a cap aborts the in-flight endpoint and reports queued endp
     attempts: 0,
     error:
       "payout webhook delivery timed out: overall deadline of 100ms exceeded",
+    deadlineExceeded: true,
   });
   assert.deepEqual(out.results[2], {
     ok: false,
     attempts: 0,
     error:
       "payout webhook delivery timed out: overall deadline of 100ms exceeded",
+    deadlineExceeded: true,
   });
   assert.equal(out.delivered, 0);
   assert.equal(out.failed, 3);

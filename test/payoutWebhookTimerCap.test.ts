@@ -298,6 +298,10 @@ test("an over-ceiling overallDeadlineMs still stops a hanging endpoint", async (
         attempts: 1,
         error:
           "payout webhook delivery timed out: overall deadline of 3000000000ms exceeded",
+        // The per-endpoint result carries the same flag as the
+        // aggregate (backlog #1515): the deadline stopped this
+        // endpoint, so `deadlineExceeded` is true here too.
+        deadlineExceeded: true,
       },
     ]);
     assert.equal(calls, 1);

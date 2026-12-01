@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2333 tests, all local
+npm test   # 2344 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2060,7 +2060,7 @@ verified body's `eventId`, never on a header alone:
 import { deliverPayoutWebhook } from "dataquest-task-lifecycle";
 
 const result = await deliverPayoutWebhook("https://example.com/hooks/payout", webhook);
-// result: { ok: boolean, attempts: number, status?: number, error?: string }
+// result: { ok: boolean, attempts: number, status?: number, error?: string, deadlineExceeded?: boolean }
 ```
 
 Retry policy and defaults: `maxAttempts: 3` total attempts,
@@ -2078,11 +2078,21 @@ immediately (redirects are never followed with the signed payload). A
 and is clamped to `maxRetryDelayMs: 60000` by default, so a runaway
 hint can never stall delivery. Every wait actually armed — the
 exponential backoff, a clamped 429 hint, the per-attempt timeout,
-and the fan-out overall deadline — is further capped at the Node
+and the overall deadline (single endpoint and fan-out alike) — is further capped at the Node
 `setTimeout` ceiling (`2^31 - 1` ms, about 24.8 days): a schedule
 that grows past it waits the ceiling instead of misfiring after
 1ms, and timeout/deadline error text still reports the configured
-value. An optional `signal` (`AbortSignal`)
+value. An opt-in `overallDeadlineMs` caps the whole single-endpoint
+delivery's wall-clock time — the peer of the fan-out's deadline: when
+the budget expires, the in-flight request (or a pending backoff
+sleep) is aborted, no further attempt is started, and the result is
+`{ ok: false, attempts: <attempts actually made>, error: "payout webhook delivery timed out: overall deadline of <ms>ms exceeded", deadlineExceeded: true }`.
+It composes with the caller's `signal` (whichever fires first wins),
+and a non-integer, zero, or negative value throws
+`cannot deliver payout webhook: overallDeadlineMs must be a positive number, got …`
+before any request is made. A deadline that never fires leaves the
+result untouched — `deadlineExceeded` is only ever present when the
+deadline stopped the delivery. An optional `signal` (`AbortSignal`)
 lets the caller cancel a delivery — a process shutting down, a job
 being cancelled: aborting stops an in-flight request or a pending
 backoff sleep, makes no further attempts, and is reported as
@@ -2383,7 +2393,8 @@ carry (exceeding it throws before any request), and
 expires, every still-in-flight endpoint is aborted through a deadline
 signal composed with that endpoint's own signal (a per-endpoint signal
 override does not exempt an endpoint from the deadline), the stopped
-endpoints report the deadline timeout error, and the aggregate result
+endpoints report the deadline timeout error with
+`deadlineExceeded: true` on their own results, and the aggregate result
 reports `deadlineExceeded: true` while already-completed endpoints keep
 their results. A fetch implementation that ignores its signal cannot be
 force-stopped by the deadline, exactly as with an external abort.
@@ -3105,7 +3116,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2333 tests covering the happy path, reject→resubmit
+`npm test` runs 2344 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

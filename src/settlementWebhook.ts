@@ -3882,6 +3882,28 @@ export interface DeliverPayoutWebhookOptions {
    * applies independently.
    */
   signal?: AbortSignal;
+  /**
+   * Overall wall-clock budget for the whole delivery, in
+   * milliseconds — the single-endpoint peer of the fan-out's
+   * `overallDeadlineMs` (`DeliverPayoutWebhookToManyOptions`). When
+   * set, a timer aborts the in-flight request (and any pending
+   * backoff sleep) once the budget expires, composed with the
+   * caller's own `signal`, so an external signal cannot bypass the
+   * deadline; a delivery stopped this way reports
+   * `{ ok: false, error: "payout webhook delivery timed out: overall deadline of <ms>ms exceeded", deadlineExceeded: true }`
+   * instead of the plain abort text, and the attempts actually made
+   * are kept. Must be a positive integer when present. The armed
+   * timer is clamped to the Node `setTimeout` ceiling (`2^31 - 1`
+   * ms, ~24.8 days): a larger configured deadline still stops a
+   * hanging endpoint after the ceiling instead of misfiring after
+   * 1ms, and the deadline error text still reports the configured
+   * value. Honest limit: the deadline aborts via the fetch signal,
+   * exactly like an external abort — a fetch implementation that
+   * ignores its signal cannot be force-stopped by the deadline
+   * either. When unset, behavior is exactly the historical one: no
+   * deadline timer is armed and no result carries `deadlineExceeded`.
+   */
+  overallDeadlineMs?: number;
 }
 
 /**
@@ -3903,6 +3925,17 @@ export interface DeliverWebhookResult {
   status?: number | undefined;
   /** Human-readable last failure cause, present when `ok` is `false`. */
   error?: string;
+  /**
+   * `true` only when an `overallDeadlineMs` budget was set and its
+   * timer fired before the delivery settled. Absent (`undefined`) in
+   * every other case, including a call with no deadline at all and a
+   * delivery that completed before its deadline — the flag marks
+   * "the deadline stopped this delivery", never "a deadline was
+   * configured". The fan-out's per-endpoint results carry the same
+   * flag under the same rule (its aggregate result has its own
+   * `deadlineExceeded: boolean`).
+   */
+  deadlineExceeded?: boolean;
 }
 
 /**
@@ -4092,6 +4125,16 @@ function defaultSleep(ms: number): Promise<void> {
  *   zero fetch calls and reports `attempts: 0`). An abort is a caller
  *   request to stop, never a retryable failure — and, per this module's
  *   convention, it is reported in the result, not thrown.
+ * - An opt-in `opts.overallDeadlineMs` caps the whole call's
+ *   wall-clock time: when the budget expires the in-flight request
+ *   (or pending backoff sleep) is aborted and no further attempt is
+ *   started, and the result is `{ ok: false, attempts: <attempts
+ *   actually made>, error: "payout webhook delivery timed out:
+ *   overall deadline of <ms>ms exceeded", deadlineExceeded: true }`
+ *   (the attempts already made are kept). It composes with the
+ *   external `signal` — whichever fires first wins — and a
+ *   `signal` abort keeps the plain abort text. A deadline that never
+ *   fires leaves the result untouched (no `deadlineExceeded` flag).
  *
  * Invalid URLs (including the empty string), non-http(s) protocols,
  * `http:` URLs without an explicit `allowInsecureHttp: true` opt-in,
@@ -4115,6 +4158,9 @@ interface ResolvedDeliverOptions {
   // shape genuinely carries "no signal", so `| undefined` is honest
   // here (unlike the config options, which take omission only).
   signal?: AbortSignal | undefined;
+  // Present as `undefined` when the caller set no overall deadline:
+  // the same "no deadline" honesty as the signal above.
+  overallDeadlineMs?: number | undefined;
 }
 
 /**
@@ -4205,6 +4251,17 @@ function resolveDeliverOptions(
       )}`,
     );
   }
+  if (
+    opts.overallDeadlineMs !== undefined &&
+    (!Number.isInteger(opts.overallDeadlineMs) ||
+      opts.overallDeadlineMs <= 0)
+  ) {
+    throw new Error(
+      `cannot deliver payout webhook: overallDeadlineMs must be a positive number, got ${String(
+        opts.overallDeadlineMs,
+      )}`,
+    );
+  }
   return {
     timeoutMs,
     maxAttempts,
@@ -4215,6 +4272,7 @@ function resolveDeliverOptions(
     fetchImpl,
     sleepImpl,
     signal: opts.signal,
+    overallDeadlineMs: opts.overallDeadlineMs,
   };
 }
 
@@ -4294,6 +4352,7 @@ export async function deliverPayoutWebhook(
     fetchImpl,
     sleepImpl,
     signal,
+    overallDeadlineMs,
   } = resolveDeliverOptions(opts);
 
   if (signal?.aborted) {
@@ -4325,85 +4384,148 @@ export async function deliverPayoutWebhook(
     );
   }
 
-  const body = canonicalJson(webhook.payload);
-  let lastStatus: number | undefined;
-  let lastError = "unknown error";
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (signal?.aborted) {
-      // Aborted between attempts (e.g. the signal fired just as a
-      // backoff sleep completed): start no new attempt and report the
-      // attempts actually made so far (`attempt` is their count).
-      return { ok: false, attempts: attempt, error: PAYOUT_DELIVERY_ABORTED };
-    }
-    const attempts = attempt + 1;
-    let response: Response;
-    try {
-      response = await postOnce(
-        fetchImpl,
-        target,
-        webhook.signature,
-        webhook.payload.eventId,
-        body,
-        timeoutMs,
-        signal,
-      );
-    } catch (err) {
-      if (signal?.aborted) {
-        // The caller asked to stop: report the abort immediately,
-        // never treat it as a retryable network failure.
-        return { ok: false, attempts, error: PAYOUT_DELIVERY_ABORTED };
-      }
-      lastStatus = undefined;
-      lastError = err instanceof Error ? err.message : String(err);
-      if (attempt < maxAttempts - 1) {
-        const aborted = await sleepWithSignal(
-          jitteredBackoffMs(attempt, backoffMs, jitterMs),
-          sleepImpl,
-          signal,
-        );
-        if (aborted) {
-          return { ok: false, attempts, error: PAYOUT_DELIVERY_ABORTED };
-        }
-        continue;
-      }
-      return { ok: false, attempts, error: lastError };
-    }
-    if (response.ok) {
-      return { ok: true, attempts, status: response.status };
-    }
-    lastStatus = response.status;
-    lastError = `server responded with status ${response.status}`;
-    if (response.status === 429 || (response.status >= 500 && response.status <= 599)) {
-      if (attempt < maxAttempts - 1) {
-        const aborted = await sleepWithSignal(
-          retryDelayMs(response, attempt, backoffMs, maxRetryDelayMs, jitterMs),
-          sleepImpl,
-          signal,
-        );
-        if (aborted) {
-          return {
-            ok: false,
-            attempts,
-            status: lastStatus,
-            error: PAYOUT_DELIVERY_ABORTED,
-          };
-        }
-        continue;
-      }
-      return { ok: false, attempts, status: lastStatus, error: lastError };
-    }
-    // Other 3xx/4xx: retrying the identical signed request changes
-    // nothing, and a redirect must never be followed with the payload.
-    return {
-      ok: false,
-      attempts,
-      status: response.status,
-      error: `webhook delivery failed with status ${response.status} (not retried)`,
-    };
+  // Overall deadline: one timer for the whole call, mirroring the
+  // fan-out's (`deliverPayoutWebhookToMany`). It flips
+  // `deadlineExceeded` and aborts the deadline controller; the
+  // controller's signal is composed with the caller's own signal, so
+  // neither can outrun the deadline and whichever fires first wins.
+  // The timer stays ref'd (never unref'd): a hanging fetch stub is
+  // the one case where the timer is the only handle that can settle
+  // the call, and it is always cleared in the `finally` below once
+  // the delivery has settled.
+  let deadlineExceeded = false;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  let deadlineSignal: AbortSignal | undefined;
+  if (overallDeadlineMs !== undefined) {
+    const deadlineController = new AbortController();
+    deadlineSignal = deadlineController.signal;
+    deadlineTimer = setTimeout(() => {
+      deadlineExceeded = true;
+      deadlineController.abort();
+      // The armed deadline is clamped to the Node `setTimeout` ceiling
+      // (see `clampTimerMs`): an over-ceiling `overallDeadlineMs`
+      // still stops a hanging endpoint after the ceiling instead of
+      // misfiring after 1ms. The deadline error text still reports
+      // the configured value.
+    }, clampTimerMs(overallDeadlineMs));
   }
-  // Unreachable (maxAttempts >= 1 guarantees a return inside the loop),
-  // kept so the function has an explicit terminal result.
-  return { ok: false, attempts: maxAttempts, status: lastStatus, error: lastError };
+  const deadlineError = `payout webhook delivery timed out: overall deadline of ${overallDeadlineMs}ms exceeded`;
+  // The one abort outcome, attributed: a delivery the deadline
+  // stopped reports the deadline error text with `deadlineExceeded:
+  // true`; a delivery the caller's own signal stopped keeps the
+  // plain abort text. Every abort return below goes through here,
+  // so the attribution cannot drift between paths.
+  const abortResult = (
+    attempts: number,
+    status?: number,
+  ): DeliverWebhookResult =>
+    deadlineExceeded
+      ? {
+          ok: false,
+          attempts,
+          ...(status !== undefined ? { status } : {}),
+          error: deadlineError,
+          deadlineExceeded: true,
+        }
+      : {
+          ok: false,
+          attempts,
+          ...(status !== undefined ? { status } : {}),
+          error: PAYOUT_DELIVERY_ABORTED,
+        };
+  // Compose the deadline with the caller's own signal (or pass the
+  // caller's signal through untouched when no deadline is set:
+  // `combineAbortSignals` returns a lone input as-is, so the
+  // no-deadline path is byte-for-byte the historical one).
+  const { signal: composedSignal, dispose: disposeDeadlineSignal } =
+    combineAbortSignals([signal, deadlineSignal]);
+
+  try {
+    const body = canonicalJson(webhook.payload);
+    let lastStatus: number | undefined;
+    let lastError = "unknown error";
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (composedSignal?.aborted) {
+        // Aborted between attempts (e.g. the signal fired just as a
+        // backoff sleep completed, or the deadline fired after the
+        // previous attempt settled): start no new attempt and report
+        // the attempts actually made so far (`attempt` is their
+        // count). The deadline is checked here too, so a deadline
+        // that fires between attempts never starts another one.
+        return abortResult(attempt);
+      }
+      const attempts = attempt + 1;
+      let response: Response;
+      try {
+        response = await postOnce(
+          fetchImpl,
+          target,
+          webhook.signature,
+          webhook.payload.eventId,
+          body,
+          timeoutMs,
+          composedSignal,
+        );
+      } catch (err) {
+        if (composedSignal?.aborted) {
+          // The caller asked to stop, or the deadline fired: report
+          // the abort immediately, never treat it as a retryable
+          // network failure.
+          return abortResult(attempts);
+        }
+        lastStatus = undefined;
+        lastError = err instanceof Error ? err.message : String(err);
+        if (attempt < maxAttempts - 1) {
+          const aborted = await sleepWithSignal(
+            jitteredBackoffMs(attempt, backoffMs, jitterMs),
+            sleepImpl,
+            composedSignal,
+          );
+          if (aborted) {
+            return abortResult(attempts);
+          }
+          continue;
+        }
+        return { ok: false, attempts, error: lastError };
+      }
+      if (response.ok) {
+        return { ok: true, attempts, status: response.status };
+      }
+      lastStatus = response.status;
+      lastError = `server responded with status ${response.status}`;
+      if (response.status === 429 || (response.status >= 500 && response.status <= 599)) {
+        if (attempt < maxAttempts - 1) {
+          const aborted = await sleepWithSignal(
+            retryDelayMs(response, attempt, backoffMs, maxRetryDelayMs, jitterMs),
+            sleepImpl,
+            composedSignal,
+          );
+          if (aborted) {
+            return abortResult(attempts, lastStatus);
+          }
+          continue;
+        }
+        return { ok: false, attempts, status: lastStatus, error: lastError };
+      }
+      // Other 3xx/4xx: retrying the identical signed request changes
+      // nothing, and a redirect must never be followed with the payload.
+      return {
+        ok: false,
+        attempts,
+        status: response.status,
+        error: `webhook delivery failed with status ${response.status} (not retried)`,
+      };
+    }
+    // Unreachable (maxAttempts >= 1 guarantees a return inside the loop),
+    // kept so the function has an explicit terminal result.
+    return { ok: false, attempts: maxAttempts, status: lastStatus, error: lastError };
+  } finally {
+    // Every exit path clears the deadline timer (so a settled
+    // delivery never keeps the process alive until the budget
+    // expires) and detaches the composed-signal listeners.
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+    disposeDeadlineSignal();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -4497,7 +4619,9 @@ export interface DeliverPayoutWebhookToManyOptions
    * instead of the plain abort text, and the aggregate result carries
    * `deadlineExceeded: true`. Endpoints that already completed keep
    * their results, and `delivered`/`failed` count exactly what
-   * happened. Must be a positive number when present. The armed
+   * happened. Must be a positive integer when present (validated in
+   * the shared `resolveDeliverOptions`, so a bad value throws the
+   * single-delivery configuration error before any request). The armed
    * timer is clamped to the Node `setTimeout` ceiling (`2^31 - 1`
    * ms, ~24.8 days): a larger configured deadline still stops a
    * hanging endpoint after the ceiling instead of misfiring after
@@ -4674,16 +4798,9 @@ export async function deliverPayoutWebhookToMany(
       )}`,
     );
   }
-  if (
-    opts.overallDeadlineMs !== undefined &&
-    (!Number.isFinite(opts.overallDeadlineMs) || opts.overallDeadlineMs <= 0)
-  ) {
-    throw new Error(
-      `cannot deliver payout webhook to many endpoints: overallDeadlineMs must be a positive number, got ${String(
-        opts.overallDeadlineMs,
-      )}`,
-    );
-  }
+  // `overallDeadlineMs` is validated in the shared
+  // `resolveDeliverOptions` above (positive integer, same rule as a
+  // single delivery), so there is no second fan-out-only check here.
   // A non-PAID task cannot build any endpoint's webhook: also a
   // call-level configuration error, checked before any request.
   if (task.state !== "PAID") {
@@ -4829,6 +4946,7 @@ export async function deliverPayoutWebhookToMany(
             ok: false,
             attempts: 0,
             error: deadlineError,
+            deadlineExceeded: true,
           };
           continue;
         }
@@ -4851,6 +4969,7 @@ export async function deliverPayoutWebhookToMany(
             ? {
                 ...r,
                 error: `payout webhook delivery timed out: overall deadline of ${opts.overallDeadlineMs}ms exceeded`,
+                deadlineExceeded: true,
               }
             : r,
         )
