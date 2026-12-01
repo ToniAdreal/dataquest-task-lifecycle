@@ -11,6 +11,16 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Payout webhook fan-out concurrency demo segment (2026-12-01,
+  backlog #1518): the CLI demo now shows `deliverPayoutWebhookToMany`
+  under a `maxConcurrency` cap — five endpoints under a cap of 2 with
+  billing slow (250 ms) peak at exactly 2 in-flight deliveries and
+  still deliver all five in input order, and the same five under a
+  cap of 1 run strictly serially with a peak of 1. Injected counting
+  fetches, zero real network, and no elapsed wall-clock duration is
+  asserted. `test/demo.test.ts` gains 2 tests; the test count rises
+  by 2 (2344 to 2346 tests).
+
 - Single-endpoint payout webhook overall deadline (2026-12-01,
   backlog #1515): `deliverPayoutWebhook` accepts an opt-in
   `overallDeadlineMs` — the single-endpoint peer of the fan-out's

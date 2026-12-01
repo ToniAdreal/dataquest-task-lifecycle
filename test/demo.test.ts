@@ -1130,6 +1130,11 @@ Payout webhook fan-out limits (deliverPayoutWebhookToMany maxEndpoints / overall
   over-cap, fail-fast (maxEndpoints 2 for 3 endpoints): the call throws before any request -> error="cannot deliver payout webhook to many endpoints: 3 endpoints exceed maxEndpoints 2"; fetch calls: 0 (the cap is call-level configuration, not a per-endpoint outcome — a caller that miscounts its receivers learns it before a single endpoint is contacted)
   deadline, stopped endpoint kept honest (overallDeadlineMs 50): billing ok=true attempts=1 status=200, notifications ok=true attempts=1 status=200 — both completed before the budget expired and keep their results; risk ok=false attempts=1 error="payout webhook delivery timed out: overall deadline of 50ms exceeded" (the deadline timeout text, not the plain abort text); fan-out: 2 delivered, 1 failed, deadlineExceeded=true; fetch calls: 3 (one per endpoint — the deadline aborts the in-flight attempt, it does not retry it)
 
+Payout webhook fan-out concurrency (deliverPayoutWebhookToMany maxConcurrency bounded pool — injected fetches, no real network):
+  shared eventId: evt_demo_fanout_concurrency_001, shared at: <timestamp> (one logical event for all five endpoints in each call, as in the fan-out segment above; every endpoint signed with its own secret)
+  capped pool (maxConcurrency 2 over 5 endpoints): in-flight peak 2 (never 5) — billing is slow (250 ms) while risk, notifications, audit and archive answer at once, so the pool keeps exactly two deliveries in flight; fan-out: 5 delivered, 0 failed; fetch calls: 5, in call order billing, risk, notifications, audit, archive — results stay in input order
+  strictly serial (maxConcurrency 1): in-flight peak 1; fetch calls: 5, in call order billing, risk, notifications, audit, archive; fan-out: 5 delivered, 0 failed — a cap of 1 is the serial fallback for receivers that must never be contacted in parallel
+
 Dispatch expectedSeq optimistic concurrency (dispatch pins the history length the caller read — fixed timestamps, no network):
   correct guard (DEMO-033): driven PUBLISH -> ACCEPT under fixed timestamps to seq 2 (state ACCEPTED, history entries: 2); START_CAPTURE with expectedSeq 2 at <timestamp> -> CAPTURING, history entries: 3; last entry: seq 3 START_CAPTURE ACCEPTED -> CAPTURING by contributor (the caller pinned the seq it based its decision on and the task was still there, so exactly one step advances)
   stale guard (DEMO-034): the same pinned 2-entry history; START_CAPTURE with expectedSeq 1 -> rejected: "dispatch conflict: expected seq 1 but task is at seq 2"; state after: ACCEPTED, history entries: 2 (the guard runs before every other dispatch check and changes nothing — no state move, no history entry — so a writer holding a stale snapshot fails loudly instead of advancing a state it never saw, and re-reading the task and retrying with the fresh seq works)
@@ -1344,7 +1349,7 @@ Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is 
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1169);
+  assert.equal(lines.length, 1174);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5203,7 +5208,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1169);
+  assert.equal(out.trimEnd().split("\n").length, 1174);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -9946,6 +9951,211 @@ test("demo payout webhook fan-out limits segment is deterministic: two runs prin
   assert.equal(a.fanoutLimitsOverCapFetchCalls, b.fanoutLimitsOverCapFetchCalls);
   assert.deepEqual(a.fanoutLimitsDeadlineResult, b.fanoutLimitsDeadlineResult);
   assert.equal(a.fanoutLimitsDeadlineFetchCalls, b.fanoutLimitsDeadlineFetchCalls);
+});
+
+test("demo shows the payout webhook fan-out concurrency segment in-process: a cap of 2 over 5 endpoints peaks at 2, and a cap of 1 runs strictly serially", async () => {
+  const {
+    task,
+    fanoutConcurrencyMaxConcurrency,
+    fanoutConcurrencyPeak,
+    fanoutConcurrencyResult,
+    fanoutConcurrencyFetchCalls,
+    fanoutConcurrencyCallOrder,
+    fanoutSerialPeak,
+    fanoutSerialResult,
+    fanoutSerialFetchCalls,
+    fanoutSerialCallOrder,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // Hand-written expectations — written out here from
+  // the DeliverPayoutWebhookToManyOptions docs in
+  // src/settlementWebhook.ts and
+  // test/payoutWebhookFanoutConcurrency.test.ts, never
+  // derived from the demo's own fan-out calls.
+  assert.equal(fanoutConcurrencyMaxConcurrency, 2);
+  assert.equal(fanoutConcurrencyPeak, 2);
+  assert.deepEqual(fanoutConcurrencyResult, {
+    results: [
+      { ok: true, attempts: 1, status: 200 },
+      { ok: true, attempts: 1, status: 200 },
+      { ok: true, attempts: 1, status: 200 },
+      { ok: true, attempts: 1, status: 200 },
+      { ok: true, attempts: 1, status: 200 },
+    ],
+    delivered: 5,
+    failed: 0,
+    deadlineExceeded: false,
+  });
+  assert.equal(fanoutConcurrencyFetchCalls, 5);
+  assert.deepEqual(fanoutConcurrencyCallOrder, [
+    "billing",
+    "risk",
+    "notifications",
+    "audit",
+    "archive",
+  ]);
+  assert.equal(fanoutSerialPeak, 1);
+  assert.deepEqual(fanoutSerialResult, {
+    results: [
+      { ok: true, attempts: 1, status: 200 },
+      { ok: true, attempts: 1, status: 200 },
+      { ok: true, attempts: 1, status: 200 },
+      { ok: true, attempts: 1, status: 200 },
+      { ok: true, attempts: 1, status: 200 },
+    ],
+    delivered: 5,
+    failed: 0,
+    deadlineExceeded: false,
+  });
+  assert.equal(fanoutSerialFetchCalls, 5);
+  assert.deepEqual(fanoutSerialCallOrder, [
+    "billing",
+    "risk",
+    "notifications",
+    "audit",
+    "archive",
+  ]);
+  // Independent checks built in the test — the demo
+  // segment is not self-certifying: the same two
+  // fan-outs are driven here with fresh counting
+  // fetches. The slow endpoint answers after a
+  // pinned 250 ms; no elapsed duration is asserted
+  // anywhere — the pinned delay is the behaviour
+  // under test itself.
+  const NOW = new Date("2026-03-22T09:00:00.000Z");
+  const EVENT_ID = "evt_demo_fanout_concurrency_001";
+  const endpoints = [
+    { url: "https://billing.example.com/hooks/payout", secret: "test-secret-billing" },
+    { url: "https://risk.example.com/hooks/payout", secret: "test-secret-risk" },
+    { url: "https://notifications.example.com/hooks/payout", secret: "test-secret-notifications" },
+    { url: "https://audit.example.com/hooks/payout", secret: "test-secret-audit" },
+    { url: "https://archive.example.com/hooks/payout", secret: "test-secret-archive" },
+  ];
+  const makeCountingFetch = (slowUrl: string | null) => {
+    let inFlight = 0;
+    let peak = 0;
+    const calls: string[] = [];
+    const fetchImpl = ((url: string, init: RequestInit) => {
+      calls.push(url);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      const delayMs = url === slowUrl ? 250 : 0;
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          inFlight -= 1;
+          resolve(new Response("{}", { status: 200 }));
+        }, delayMs);
+        const signal = init.signal;
+        const onAbort = () => {
+          clearTimeout(timer);
+          inFlight -= 1;
+          reject(new Error("The operation was aborted"));
+        };
+        if (signal) {
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener("abort", onAbort, { once: true });
+          }
+        }
+      });
+    }) as never;
+    return { fetchImpl, calls, peak: () => peak };
+  };
+  const independentCapped = makeCountingFetch(endpoints[0].url);
+  const independentCappedResult = await deliverPayoutWebhookToMany(
+    task,
+    endpoints,
+    {
+      fetchImpl: independentCapped.fetchImpl,
+      sleepImpl: async () => {},
+      backoffMs: 0,
+      maxConcurrency: 2,
+      now: NOW,
+      eventId: EVENT_ID,
+    },
+  );
+  assert.equal(independentCapped.peak(), 2);
+  assert.deepEqual(independentCappedResult, fanoutConcurrencyResult);
+  assert.deepEqual(
+    independentCapped.calls,
+    endpoints.map((ep) => ep.url),
+  );
+  const independentSerial = makeCountingFetch(null);
+  const independentSerialResult = await deliverPayoutWebhookToMany(
+    task,
+    endpoints,
+    {
+      fetchImpl: independentSerial.fetchImpl,
+      sleepImpl: async () => {},
+      backoffMs: 0,
+      maxConcurrency: 1,
+      now: NOW,
+      eventId: EVENT_ID,
+    },
+  );
+  assert.equal(independentSerial.peak(), 1);
+  assert.deepEqual(independentSerialResult, fanoutSerialResult);
+  assert.deepEqual(
+    independentSerial.calls,
+    endpoints.map((ep) => ep.url),
+  );
+  // The segment follows the fan-out limits segment
+  // and prints its lines verbatim, and the dispatch
+  // expectedSeq segment follows it.
+  const fanoutConcurrencyAt = text.indexOf(
+    "Payout webhook fan-out concurrency (deliverPayoutWebhookToMany maxConcurrency bounded pool — injected fetches, no real network):",
+  );
+  assert.ok(
+    fanoutConcurrencyAt >
+      text.indexOf(
+        "Payout webhook fan-out limits (deliverPayoutWebhookToMany maxEndpoints / overallDeadlineMs guards — injected fetches, no real network):",
+      ),
+    "fan-out concurrency segment must follow the fan-out limits segment",
+  );
+  for (const line of [
+    `  shared eventId: evt_demo_fanout_concurrency_001, shared at: 2026-03-22T09:00:00.000Z (one logical event for all five endpoints in each call, as in the fan-out segment above; every endpoint signed with its own secret)`,
+    `  capped pool (maxConcurrency 2 over 5 endpoints): in-flight peak 2 (never 5) — billing is slow (250 ms) while risk, notifications, audit and archive answer at once, so the pool keeps exactly two deliveries in flight; fan-out: 5 delivered, 0 failed; fetch calls: 5, in call order billing, risk, notifications, audit, archive — results stay in input order`,
+    `  strictly serial (maxConcurrency 1): in-flight peak 1; fetch calls: 5, in call order billing, risk, notifications, audit, archive; fan-out: 5 delivered, 0 failed — a cap of 1 is the serial fallback for receivers that must never be contacted in parallel`,
+  ]) {
+    assert.ok(text.includes(line), `missing fan-out concurrency line: ${line}`);
+  }
+  assert.ok(
+    text.indexOf(
+      "Dispatch expectedSeq optimistic concurrency (dispatch pins the history length the caller read — fixed timestamps, no network):",
+    ) > fanoutConcurrencyAt,
+    "expectedSeq segment must follow the fan-out concurrency segment",
+  );
+});
+
+test("demo payout webhook fan-out concurrency segment is deterministic: two runs print byte-identical fan-out concurrency lines", async () => {
+  const segment = (ls: string[]) => {
+    const start = ls.indexOf("Payout webhook fan-out concurrency (deliverPayoutWebhookToMany maxConcurrency bounded pool — injected fetches, no real network):");
+    return ls.slice(start, start + 4);
+  };
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + shared / capped / serial lines;
+  // every value in the segment is a pinned literal
+  // (the pinned cap 2, the pinned 250 ms slow delay,
+  // the fetch counts and call order), so no
+  // normalization is needed — the only real wait is
+  // the pinned 250 ms slow endpoint itself, whose
+  // duration is never printed.
+  assert.equal(segA.length, 4);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.equal(a.fanoutConcurrencyMaxConcurrency, b.fanoutConcurrencyMaxConcurrency);
+  assert.equal(a.fanoutConcurrencyPeak, b.fanoutConcurrencyPeak);
+  assert.deepEqual(a.fanoutConcurrencyResult, b.fanoutConcurrencyResult);
+  assert.equal(a.fanoutConcurrencyFetchCalls, b.fanoutConcurrencyFetchCalls);
+  assert.deepEqual(a.fanoutConcurrencyCallOrder, b.fanoutConcurrencyCallOrder);
+  assert.equal(a.fanoutSerialPeak, b.fanoutSerialPeak);
+  assert.deepEqual(a.fanoutSerialResult, b.fanoutSerialResult);
+  assert.equal(a.fanoutSerialFetchCalls, b.fanoutSerialFetchCalls);
+  assert.deepEqual(a.fanoutSerialCallOrder, b.fanoutSerialCallOrder);
 });
 
 test("demo shows the dispatch expectedSeq segment in-process: a correct guard advances one step, a stale guard conflicts untouched, 0 guards an empty history, illegal values throw, and no guard is unchanged", async () => {
