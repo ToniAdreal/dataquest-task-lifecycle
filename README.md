@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2375 tests, all local
+npm test   # 2405 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2966,6 +2966,24 @@ a non-KeyObject value, a private key, a non-Ed25519 public key, or
 a key for an unknown signer is rejected, as is a bad
 `statementContext`.
 
+Quorum snapshots can be integrity-protected: `exportSignedQuorumSnapshot(quorum, secret, opts?)`
+wraps the snapshot in an HMAC-SHA256 envelope `{ v: 1, snapshot, mac }` (same shape and canonical
+form as the `PayoutEventDedupe` and task signed snapshots), and
+`restoreSignedQuorumSnapshot(config, envelope, secret, opts?)` verifies the MAC in constant time
+before any snapshot parsing, so a rewritten persisted file — a flipped `verified` flag, an invented
+approval, a dropped revocation — fails closed instead of restoring silently. The secret is never
+written into the envelope and the envelope is integrity protection only, not encryption. `opts`
+optionally bounds the envelope's life with `expiresAt` (absolute canonical ISO-8601 UTC) or
+`maxAgeMs` (relative to `opts.now`); the timestamp is covered by the MAC, so it cannot be extended
+without the secret, and a tampered `expiresAt` fails as a MAC mismatch first. An expired envelope
+(`now > expiresAt`) is refused after the MAC check; restoring at exactly `expiresAt` still
+succeeds, and an envelope without an expiry never expires. The unsigned `snapshot()` /
+`restoreQuorum()` path is unchanged, and the two forms never accept each other.
+`diffQuorumSnapshots(a, b)` compares two snapshots field by field — threshold, signer set,
+expiry window, and the approval set — reporting added / removed / modified approvals (an
+in-place `verified` upgrade is one modification) plus an `approvalsChanged` master switch, for
+the governance-audit question of what moved since the last stored snapshot.
+
 Honest caveat: approvals are caller-trust claims by default —
 `approve()` records that a signer id approved, with no cryptography
 behind it, so a counted quorum is not proof of who voted. The
@@ -3157,7 +3175,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2375 tests covering the happy path, reject→resubmit
+`npm test` runs 2405 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

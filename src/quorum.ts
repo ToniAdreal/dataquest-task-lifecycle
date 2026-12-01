@@ -61,9 +61,21 @@
  * available for read-only pre-checks (UI gating, logging) where no
  * dispatch is intended — but they are not a substitute for the gate
  * when dispatching.
+ *
+ * The plain snapshot is unauthenticated JSON: a rewritten persisted
+ * file restores silently, `verified: true` flag included. Persist
+ * with {@link exportSignedQuorumSnapshot} instead when the file can
+ * be rewritten by anyone without the secret — it wraps the snapshot
+ * in an HMAC-SHA256 envelope (`{ v: 1, snapshot, mac }`, optional
+ * `expiresAt` inside the MAC coverage), and
+ * {@link restoreSignedQuorumSnapshot} verifies the MAC in constant
+ * time before any snapshot parsing, so any rewrite fails closed.
+ * {@link diffQuorumSnapshots} compares two snapshots field by field
+ * for the governance-audit question ("who voted since the last
+ * snapshot I stored, did the threshold move, was anyone revoked?").
  */
 
-import { KeyObject, verify } from "node:crypto";
+import { KeyObject, createHmac, timingSafeEqual, verify } from "node:crypto";
 
 import { MAX_ACTOR_LENGTH, MAX_EVIDENCE_LENGTH } from "./taskLifecycle.js";
 
@@ -195,7 +207,11 @@ export interface ApprovalLogEntry {
  * true` flag recorded on an entry survives the round-trip (and the
  * restore) exactly as recorded — which is only as trustworthy as the
  * snapshot itself, since the plain form carries no signature to
- * re-verify a flag against.
+ * re-verify a flag against. To make the flag trustworthy, persist
+ * with {@link exportSignedQuorumSnapshot} / restore with
+ * {@link restoreSignedQuorumSnapshot}: the MAC proves the snapshot
+ * was written by a holder of the secret, so a `verified: true` in
+ * it was recorded by a real `approveSigned()`.
  */
 export interface QuorumSnapshot {
   /** Snapshot format version; always `1`. */
@@ -947,4 +963,672 @@ export function restoreQuorum(
     ...(e.verified === true ? { verified: true as const } : {}),
   }));
   return buildQuorum(config, entries);
+}
+
+/**
+ * Field-by-field difference between two quorum snapshots — the
+ * governance-audit question ("who voted since the last snapshot I
+ * stored, did the threshold move, was anyone revoked?") without
+ * hand-written field compares that disagree about what counts as
+ * an approval change. Every list is present only when non-empty
+ * (an empty object is the identical case there).
+ *
+ * `approvalsAdded` / `approvalsRemoved` carry detached copies of
+ * the entries that moved, in snapshot order; `approvalsModified`
+ * carries the `b` version of an entry whose identity is unchanged
+ * but whose content moved.
+ */
+export interface QuorumSnapshotDiff {
+  /** Threshold moved (e.g. a 2-of-5 quorum re-chartered to 3-of-5). */
+  thresholdChanged?: { from: number; to: number };
+  /**
+   * Signer set moved (a signer added or removed). Compared as a
+   * set: `signers` is config order, not meaning, so a pure
+   * reordering is not a change. `from` / `to` keep each snapshot's
+   * own order.
+   */
+  signersChanged?: { from: string[]; to: string[] };
+  /**
+   * Expiry window moved (set, cleared, or changed value). Absent on
+   * either side means "no window", so `undefined` -> a number is a
+   * change, not a no-op.
+   */
+  maxApprovalAgeMsChanged?: {
+    from: number | undefined;
+    to: number | undefined;
+  };
+  /** Approval entries present in `b` but not in `a`. */
+  approvalsAdded?: ApprovalLogEntry[];
+  /** Approval entries present in `a` but not in `b`. */
+  approvalsRemoved?: ApprovalLogEntry[];
+  /**
+   * Entries present in both snapshots under the same identity but
+   * with different content. In practice this is the in-place
+   * `verified` upgrade: `approveSigned()` on a still-counting
+   * approval flips its flag without appending a new entry, so the
+   * entry's identity (signer + timestamp) is unchanged while the
+   * content moved — reporting it as an add plus a remove would
+   * double-count one vote's proof arriving late. The `b` version
+   * is reported.
+   */
+  approvalsModified?: ApprovalLogEntry[];
+  /**
+   * Master switch: true when any approval moved — added, removed,
+   * or modified. Always present, so a caller can branch on this
+   * one field without probing the three lists.
+   */
+  approvalsChanged: boolean;
+}
+
+/**
+ * Compare two snapshots of a quorum and report what changed
+ * between them — the governance-audit question ("who voted since
+ * the last snapshot I stored, did the threshold move, was anyone
+ * revoked?") without hand-written field compares that disagree
+ * about what counts as an approval change.
+ *
+ * Dimensions compared, and only these: `threshold`, the `signers`
+ * set, `maxApprovalAgeMs`, and the approval set. Only `v` is
+ * deliberately not reported: the version is schema metadata, not
+ * quorum state.
+ *
+ * An approval's identity is its signer id plus its timestamp
+ * (`signerId` + `at`): the audit trail is append-only except for
+ * revokes, so identity is stable across snapshots. That makes the
+ * three approval cases fall out exactly once each: a fresh approval
+ * is one added entry; a revoke removes the signer's entries; an
+ * expired signer's re-approval appends a fresh entry while the old
+ * one stays in the trail, so it is one added entry, not an
+ * add-plus-remove pair; and an in-place `verified` upgrade (same
+ * identity, flag flipped) is one modified entry, never an
+ * add-plus-remove pair.
+ *
+ * Both inputs are validated first through the same strict shape
+ * bar {@link restoreQuorum} applies (minus the config match — the
+ * two snapshots may have been taken under different
+ * configurations, that is the point of diffing them): a bad
+ * snapshot throws `invalid quorum snapshot: …` instead of being
+ * silently compared, and a malformed entry on either side fails
+ * the whole diff.
+ *
+ * Pure: reads both snapshots, never mutates them, and the
+ * returned entries are detached copies. This is a comparison, not
+ * a lineage check — it does not verify that `b`'s log could have
+ * been produced from `a`'s by legal approve/revoke steps (a quorum
+ * log legitimately shrinks on revoke, so there is no append-only
+ * invariant to enforce);
+ * run a snapshot through `restoreQuorum` when the input itself is
+ * untrusted.
+ *
+ *   const before = quorum.snapshot();
+ *   quorum.approve("mod-3");
+ *   diffQuorumSnapshots(before, quorum.snapshot());
+ *   // { approvalsAdded: [{ signerId: "mod-3", at: "…" }],
+ *   //   approvalsChanged: true }
+ */
+export function diffQuorumSnapshots(
+  a: QuorumSnapshot,
+  b: QuorumSnapshot,
+): QuorumSnapshotDiff {
+  const va = validateQuorumSnapshotShape(a);
+  const vb = validateQuorumSnapshotShape(b);
+  const diff: QuorumSnapshotDiff = { approvalsChanged: false };
+  if (va.threshold !== vb.threshold) {
+    diff.thresholdChanged = { from: va.threshold, to: vb.threshold };
+  }
+  const signerKey = (signers: readonly string[]): string =>
+    JSON.stringify([...new Set(signers)].sort());
+  if (signerKey(va.signers) !== signerKey(vb.signers)) {
+    diff.signersChanged = { from: [...va.signers], to: [...vb.signers] };
+  }
+  if (va.maxApprovalAgeMs !== vb.maxApprovalAgeMs) {
+    diff.maxApprovalAgeMsChanged = {
+      from: va.maxApprovalAgeMs,
+      to: vb.maxApprovalAgeMs,
+    };
+  }
+  // Approval identity is signer + timestamp; content is the whole
+  // entry (evidence / verified). Same identity with different
+  // content is a modification, never an add-plus-remove pair.
+  const approvalKey = (e: ApprovalLogEntry): string =>
+    `${e.signerId}\u0000${e.at}`;
+  const sameEntry = (x: ApprovalLogEntry, y: ApprovalLogEntry): boolean =>
+    x.signerId === y.signerId &&
+    x.at === y.at &&
+    x.evidence === y.evidence &&
+    x.verified === y.verified;
+  const aByKey = new Map(va.approvals.map((e) => [approvalKey(e), e]));
+  const bByKey = new Map(vb.approvals.map((e) => [approvalKey(e), e]));
+  const added: ApprovalLogEntry[] = [];
+  const removed: ApprovalLogEntry[] = [];
+  const modified: ApprovalLogEntry[] = [];
+  for (const [key, entry] of bByKey) {
+    const before = aByKey.get(key);
+    if (before === undefined) added.push({ ...entry });
+    else if (!sameEntry(before, entry)) modified.push({ ...entry });
+  }
+  for (const [key, entry] of aByKey) {
+    if (!bByKey.has(key)) removed.push({ ...entry });
+  }
+  if (added.length > 0) diff.approvalsAdded = added;
+  if (removed.length > 0) diff.approvalsRemoved = removed;
+  if (modified.length > 0) diff.approvalsModified = modified;
+  diff.approvalsChanged =
+    added.length > 0 || removed.length > 0 || modified.length > 0;
+  return diff;
+}
+
+/**
+ * Integrity-protected form of a {@link QuorumSnapshot}, produced by
+ * {@link exportSignedQuorumSnapshot} and consumed by
+ * {@link restoreSignedQuorumSnapshot} (see those functions for the
+ * exact contract). Same envelope shape as the sibling
+ * `TaskLifecycleSignedSnapshotEnvelope`, the
+ * `PayoutEventDedupe` / `PayoutWebhookOutbox` signed snapshots,
+ * and the rfc9421 `ReplayCache` signed snapshot.
+ *
+ * - `v`: envelope format version. Only `1` exists; restore rejects
+ *   any other value (including a missing `v`) instead of guessing.
+ * - `snapshot`: the wrapped {@link QuorumSnapshot}, exactly as
+ *   `Quorum.snapshot()` produces it.
+ * - `mac`: lowercase hex HMAC-SHA256 over the canonical JSON of
+ *   `snapshot` (object keys sorted recursively, array order
+ *   preserved) under the caller's secret — or, when `expiresAt`
+ *   is present, over the canonical JSON of
+ *   `{ expiresAt, snapshot }`, so the expiry timestamp is inside
+ *   the MAC coverage and cannot be extended without the secret.
+ * - `expiresAt`: optional canonical ISO-8601 UTC timestamp. When
+ *   present the envelope restores only while `now <= expiresAt`
+ *   (`now > expiresAt` is expired, checked after the MAC so a
+ *   tampered `expiresAt` fails as a MAC mismatch first); absent
+ *   means the envelope never expires, exactly as before this
+ *   field existed — envelopes exported without it verify
+ *   unchanged.
+ *
+ * Why this exists: the plain snapshot carries the full approval
+ * audit trail, including the `verified: true` flags recorded by
+ * `approveSigned()`, and nothing in it is authenticated — a
+ * rewritten persisted snapshot could flip an unverified claim to
+ * "verified", invent approvals, or drop a revocation, and the
+ * unsigned {@link restoreQuorum} would still accept it as long as
+ * the shape is valid (the flag survives an unsigned restore here
+ * — see {@link QuorumSnapshot} — so a flipped flag restores
+ * silently too). The envelope MAC covers the whole snapshot, so
+ * any such rewrite fails closed at restore.
+ *
+ * The envelope carries no secret: the secret is caller configuration,
+ * never persisted in the envelope, and the same secret must be
+ * supplied at restore time. An envelope with any other field is
+ * rejected, so a caller cannot smuggle extra data (including a
+ * secret) past restore. The MAC is integrity protection only — it
+ * proves the snapshot was not rewritten by anyone without the
+ * secret — not confidentiality: the snapshot contents are plain
+ * JSON, and the envelope itself is plain JSON. A caller that needs
+ * the snapshot kept private must encrypt it separately; this
+ * envelope does not. The envelope secret need not equal any
+ * `auditSecret` or webhook secret (they protect different things
+ * and are managed independently).
+ */
+export interface QuorumSignedSnapshotEnvelope {
+  v: 1;
+  snapshot: QuorumSnapshot;
+  expiresAt?: string;
+  mac: string;
+}
+
+/**
+ * Options for {@link exportSignedQuorumSnapshot}: an optional
+ * expiry for the envelope. Exactly one of `expiresAt` /
+ * `maxAgeMs` may be set; `now` is only used with `maxAgeMs`. The
+ * resolved timestamp is written into the envelope and covered by
+ * its MAC, so it cannot be extended without the secret. An envelope
+ * exported with neither option never expires. Unknown option keys
+ * fail closed: a typo'd `expiry` is reported as itself instead of
+ * silently producing a never-expiring envelope.
+ */
+export interface QuorumExportSignedSnapshotOptions {
+  /**
+   * Absolute expiry for the envelope, a canonical ISO-8601 UTC
+   * timestamp string (`new Date(ms).toISOString()` form — exactly
+   * what `Date.parse` round-trips). Mutually exclusive with
+   * `maxAgeMs`.
+   */
+  expiresAt?: string;
+  /**
+   * Relative expiry in milliseconds from `now` (below): the
+   * envelope's `expiresAt` is set to
+   * `new Date(now + maxAgeMs).toISOString()`. Mutually exclusive
+   * with `expiresAt`. Must be a positive finite number.
+   */
+  maxAgeMs?: number;
+  /**
+   * Clock override (milliseconds since the epoch) used only with
+   * `maxAgeMs` to compute `expiresAt`; defaults to `Date.now()`.
+   * Inject a fixed time for deterministic tests. Supplying it
+   * without `maxAgeMs` is a configuration error — there is nothing
+   * for it to compute.
+   */
+  now?: number;
+}
+
+/**
+ * Options for {@link restoreSignedQuorumSnapshot}: the clock used
+ * for the envelope-expiry check. Unknown option keys fail closed:
+ * a typo'd clock used to fall back to `Date.now()` silently, so the
+ * expiry check ran on wall-clock instead of the injected clock.
+ */
+export interface QuorumRestoreSignedSnapshotOptions {
+  /**
+   * Clock override (milliseconds since the epoch) for the
+   * `expiresAt` check; defaults to `Date.now()`. An envelope is
+   * expired only when `now > Date.parse(expiresAt)` — restoring at
+   * exactly `expiresAt` still succeeds, the same inclusive
+   * boundary the settlement webhook freshness window uses
+   * (`now - at > maxAgeMs` fails).
+   */
+  now?: number;
+}
+
+/**
+ * Canonical JSON for snapshot signing: object keys sorted
+ * recursively, array order preserved, primitives via
+ * `JSON.stringify`. A non-JSON value (notably `undefined`, which
+ * `JSON.stringify` would silently drop) throws instead of being
+ * silently normalized — a MAC computed over a silently altered
+ * document would be worse than no MAC. Same semantics as the
+ * sibling `canonicalJsonForSnapshot` in `src/settlementWebhook.ts`
+ * and the escrow quorum's canonical form.
+ */
+function canonicalJsonForQuorumSignedSnapshot(value: unknown): string {
+  if (value === null) return "null";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value))
+      throw new Error(
+        "Quorum: cannot canonicalize a non-finite number for snapshot signing",
+      );
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string" || typeof value === "boolean")
+    return JSON.stringify(value);
+  if (Array.isArray(value))
+    return `[${value.map((entry) => canonicalJsonForQuorumSignedSnapshot(entry)).join(",")}]`;
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    return `{${keys
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${canonicalJsonForQuorumSignedSnapshot(record[key])}`,
+      )
+      .join(",")}}`;
+  }
+  throw new Error(
+    `Quorum: cannot canonicalize a non-JSON value of type ${typeof value} for snapshot signing`,
+  );
+}
+
+/**
+ * Validate a signed-snapshot secret and return its bytes. A secret
+ * is a non-empty string (UTF-8) or a non-empty `Buffer` — the same
+ * input shapes as the sibling `PayoutEventDedupe` helper, and
+ * deliberately without a length floor: this MAC is integrity
+ * protection for a persisted snapshot, and the contract rejects
+ * only an empty secret, so a shorter caller secret is the caller's
+ * risk to take (use a long random secret; the envelope never
+ * records how long it was). An empty or wrongly typed secret is a
+ * caller-configuration error, thrown before any quorum state is
+ * touched.
+ */
+function quorumSignedSnapshotSecretBytes(secret: unknown): Buffer {
+  if (typeof secret === "string") {
+    if (secret.length === 0)
+      throw new Error(
+        "Quorum: signed snapshot secret must not be empty",
+      );
+    return Buffer.from(secret, "utf8");
+  }
+  if (Buffer.isBuffer(secret)) {
+    if (secret.length === 0)
+      throw new Error(
+        "Quorum: signed snapshot secret must not be empty",
+      );
+    return secret;
+  }
+  throw new Error(
+    `Quorum: signed snapshot secret must be a non-empty string or Buffer, got ${typeof secret}`,
+  );
+}
+
+/**
+ * Allowlist of `QuorumExportSignedSnapshotOptions` keys. The set
+ * must stay in lockstep with the interface; adding a field there
+ * without adding it here makes the new option unusable.
+ */
+const QUORUM_SIGNED_SNAPSHOT_EXPORT_OPTION_FIELDS = new Set([
+  "expiresAt",
+  "maxAgeMs",
+  "now",
+]);
+
+/**
+ * Resolve the `expiresAt` for a signed quorum snapshot export from
+ * `QuorumExportSignedSnapshotOptions`:
+ * `expiresAt` must already be a canonical ISO-8601 UTC string,
+ * `maxAgeMs` must be a positive finite number and is resolved
+ * against `now` (default `Date.now()`), the two are mutually
+ * exclusive, and `now` without `maxAgeMs` is a configuration error.
+ * Returns `undefined` when the caller set neither (no expiry).
+ * Mirrors the sibling `PayoutEventDedupe` resolver, same wording,
+ * same bar.
+ *
+ * Unknown option keys fail closed: a typo'd `expiry` used to be
+ * silently dropped, so the caller believed the envelope expired
+ * in 2099 while it actually never expired. The scan runs before
+ * any field is read, so a typo is reported as itself.
+ */
+function resolveQuorumSignedSnapshotExpiresAt(
+  opts: QuorumExportSignedSnapshotOptions | undefined,
+): string | undefined {
+  if (opts === undefined) return undefined;
+  if (typeof opts !== "object" || opts === null || Array.isArray(opts))
+    throw new Error(
+      "Quorum: exportSignedQuorumSnapshot options must be an object",
+    );
+  for (const key of Object.keys(opts)) {
+    if (!QUORUM_SIGNED_SNAPSHOT_EXPORT_OPTION_FIELDS.has(key)) {
+      throw new Error(
+        `Quorum: exportSignedQuorumSnapshot: unknown option "${key}"`,
+      );
+    }
+  }
+  const { expiresAt, maxAgeMs, now } = opts;
+  if (expiresAt !== undefined && maxAgeMs !== undefined)
+    throw new Error(
+      "Quorum: exportSignedQuorumSnapshot options must not combine expiresAt and maxAgeMs",
+    );
+  if (now !== undefined && maxAgeMs === undefined)
+    throw new Error(
+      "Quorum: exportSignedQuorumSnapshot option now is only used with maxAgeMs",
+    );
+  if (
+    now !== undefined &&
+    (typeof now !== "number" || !Number.isFinite(now))
+  )
+    throw new Error(
+      "Quorum: exportSignedQuorumSnapshot option now must be a finite number of milliseconds since the epoch",
+    );
+  if (expiresAt !== undefined) {
+    if (!isCanonicalIso(expiresAt))
+      throw new Error(
+        "Quorum: exportSignedQuorumSnapshot option expiresAt must be a canonical ISO-8601 UTC timestamp string",
+      );
+    return expiresAt;
+  }
+  if (maxAgeMs !== undefined) {
+    if (
+      typeof maxAgeMs !== "number" ||
+      !Number.isFinite(maxAgeMs) ||
+      maxAgeMs <= 0
+    )
+      throw new Error(
+        "Quorum: exportSignedQuorumSnapshot option maxAgeMs must be a positive finite number",
+      );
+    return new Date((now ?? Date.now()) + maxAgeMs).toISOString();
+  }
+  return undefined;
+}
+
+/**
+ * HMAC-SHA256 (hex) over the canonical JSON of a quorum snapshot —
+ * or, when `expiresAt` is present, over the canonical JSON of
+ * `{ expiresAt, snapshot }`, so the expiry timestamp is inside the
+ * MAC coverage and cannot be extended without the secret. Envelopes
+ * without `expiresAt` MAC exactly as before, so envelopes exported
+ * before this field existed still verify.
+ */
+function computeQuorumSignedSnapshotMac(
+  snapshot: QuorumSnapshot,
+  secretBytes: Buffer,
+  expiresAt?: string,
+): string {
+  const macInput =
+    expiresAt === undefined ? snapshot : { expiresAt, snapshot };
+  return createHmac("sha256", secretBytes)
+    .update(canonicalJsonForQuorumSignedSnapshot(macInput), "utf8")
+    .digest("hex");
+}
+
+/**
+ * Compare two hex digests in constant time. `timingSafeEqual` throws
+ * on length mismatch, and `Buffer.from(x, "hex")` silently drops
+ * non-hex characters, so both guards are applied explicitly: non-hex
+ * input, an odd-length digest, or a length mismatch is simply
+ * `false`, never a throw — a forged digest shape must fail
+ * verification, not crash the caller. Same helper as the sibling
+ * `PayoutEventDedupe` one, quorum-scoped.
+ */
+function constantTimeHexEqual(
+  expected: string,
+  actual: string | undefined,
+): boolean {
+  if (actual === undefined) return false;
+  if (
+    expected.length !== actual.length ||
+    expected.length % 2 !== 0 ||
+    !/^[0-9a-fA-F]+$/.test(expected) ||
+    !/^[0-9a-fA-F]+$/.test(actual)
+  ) {
+    return false;
+  }
+  const expectedBytes = Buffer.from(expected, "hex");
+  const actualBytes = Buffer.from(actual, "hex");
+  return (
+    expectedBytes.length === actualBytes.length &&
+    timingSafeEqual(expectedBytes, actualBytes)
+  );
+}
+
+/**
+ * Export a quorum's snapshot wrapped in an HMAC-signed envelope
+ * (see {@link QuorumSignedSnapshotEnvelope}):
+ * `{ v: 1, snapshot, mac }` where `mac` is HMAC-SHA256 over the
+ * canonical JSON of the snapshot under `secret`. Persist the
+ * envelope (plain JSON) before a restart and restore it with
+ * {@link restoreSignedQuorumSnapshot} — a process that restarts
+ * keeps its collected approvals, including which were
+ * signature-verified, and anyone who rewrites the persisted file
+ * without the secret is caught at restore instead of silently
+ * forging a `verified: true` approval or inventing votes.
+ *
+ * The secret is never written into the envelope, and the envelope
+ * is integrity protection only, not encryption: the snapshot
+ * contents are plain JSON, so the secret must be kept where the
+ * snapshot writer keeps its other signing-side secrets. An empty
+ * secret is a caller-configuration error. The unsigned `snapshot()`
+ * path is unchanged: this envelope is opt-in, and a caller that
+ * never signs keeps the old trusted-configuration semantics.
+ *
+ * A `quorum` that is not a quorum-shaped object is rejected with a
+ * named error before the secret is checked, so a mistyped argument
+ * is reported as itself instead of dying as a bare `TypeError`
+ * from the `snapshot()` call. Only the `snapshot()` method this
+ * function actually calls is required, so a duck-typed quorum
+ * still exports (same duck-type trade-off as
+ * `dispatchArbitration`).
+ *
+ * `opts` optionally bounds the envelope's life
+ * (see {@link QuorumExportSignedSnapshotOptions}): `expiresAt` (an
+ * absolute canonical ISO-8601 UTC timestamp) or `maxAgeMs`
+ * (relative to `opts.now`, default `Date.now()`). The timestamp
+ * is written into the envelope and covered by the MAC, so it
+ * cannot be extended without the secret; an envelope exported
+ * with neither option never expires, exactly as before.
+ */
+export function exportSignedQuorumSnapshot(
+  quorum: Quorum,
+  secret: string | Buffer,
+  opts?: QuorumExportSignedSnapshotOptions,
+): QuorumSignedSnapshotEnvelope {
+  if (
+    quorum === null ||
+    typeof quorum !== "object" ||
+    typeof quorum.snapshot !== "function"
+  ) {
+    throw new Error(
+      `Quorum: exportSignedQuorumSnapshot: quorum must be a Quorum, got ${quorum === null ? "null" : typeof quorum}`,
+    );
+  }
+  const secretBytes = quorumSignedSnapshotSecretBytes(secret);
+  const snapshot = quorum.snapshot();
+  const expiresAt = resolveQuorumSignedSnapshotExpiresAt(opts);
+  const mac = computeQuorumSignedSnapshotMac(snapshot, secretBytes, expiresAt);
+  return expiresAt === undefined
+    ? { v: 1, snapshot, mac }
+    : { v: 1, snapshot, expiresAt, mac };
+}
+
+/**
+ * Rebuild a quorum from a signed envelope produced by
+ * {@link exportSignedQuorumSnapshot} (typically after a
+ * `JSON.parse` of the persisted form), under `config` — pass the
+ * same configuration the snapshot was taken from; the strict
+ * config-match validation of {@link restoreQuorum} still applies
+ * after the MAC check.
+ *
+ * Restore is fail-closed, with authenticity checked first: an
+ * envelope with an unknown field (including a smuggled `secret`),
+ * a version other than `1`, a malformed `mac`, or a MAC that does
+ * not match the snapshot under `secret` throws a descriptive
+ * configuration `Error` and no quorum is produced — a tampered
+ * approval entry (including a flipped `verified` flag), a tampered
+ * threshold/signer list, or a wrong secret all fail here, before
+ * any snapshot parsing, so a tampered envelope can never partially
+ * install. A MAC-valid envelope whose snapshot is itself malformed
+ * then fails through the same strict snapshot validation as
+ * {@link restoreQuorum}, again with no quorum produced. The MAC
+ * comparison is constant-time over equal-length hex digests; a
+ * wrong-length `mac` is rejected as malformed before comparison.
+ *
+ * When the envelope carries `expiresAt`, restore additionally
+ * checks it after the MAC — so a tampered timestamp fails as a
+ * MAC mismatch first, never as an expiry — and before any
+ * snapshot parsing: the envelope is expired only when
+ * `now > Date.parse(expiresAt)`, so restoring at exactly
+ * `expiresAt` still succeeds, and an expired envelope throws a
+ * descriptive `Error` with no quorum produced. `opts.now`
+ * (milliseconds since the epoch, default `Date.now()`) injects
+ * the clock for deterministic tests. An envelope without
+ * `expiresAt` never expires.
+ *
+ * The unsigned `restoreQuorum()` and this signed restore do not
+ * accept each other's input: an unsigned snapshot has no `mac`
+ * (and fields where the envelope expects `snapshot`), and a signed
+ * envelope has fields the unsigned path rejects — so a caller
+ * cannot silently downgrade a signed restore to the
+ * trusted-configuration path.
+ *
+ * Dataquest difference from escrow-state-machine-ts: this
+ * port's unsigned `restoreQuorum()` already keeps `verified: true`
+ * flags (see {@link QuorumSnapshot}), so the signed restore
+ * delegates to it directly once the MAC and expiry check out —
+ * the MAC is what makes the flag trustworthy here, not a
+ * separate restore path.
+ */
+export function restoreSignedQuorumSnapshot(
+  config: QuorumConfig,
+  envelope: unknown,
+  secret: string | Buffer,
+  opts?: QuorumRestoreSignedSnapshotOptions,
+): Quorum {
+  // Unknown restore options fail closed: `now` is the only
+  // legal key, and a typo'd clock used to fall back to `Date.now()`
+  // silently — the expiry check then ran on wall-clock instead of the
+  // injected clock. Checked before any field is consumed.
+  if (opts !== undefined) {
+    if (typeof opts !== "object" || opts === null || Array.isArray(opts)) {
+      throw new Error(
+        "Quorum: invalid signed snapshot envelope: restore options must be an object",
+      );
+    }
+    for (const key of Object.keys(opts)) {
+      if (key !== "now") {
+        throw new Error(
+          `Quorum: invalid signed snapshot envelope: unknown option "${key}"`,
+        );
+      }
+    }
+  }
+  const secretBytes = quorumSignedSnapshotSecretBytes(secret);
+  const fail = (detail: string): never => {
+    throw new Error(
+      `Quorum: invalid signed snapshot envelope: ${detail}`,
+    );
+  };
+  if (
+    typeof envelope !== "object" ||
+    envelope === null ||
+    Array.isArray(envelope)
+  )
+    fail("expected an object of the form { v: 1, snapshot, mac }");
+  const record = envelope as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (
+      key !== "v" &&
+      key !== "snapshot" &&
+      key !== "mac" &&
+      key !== "expiresAt"
+    )
+      fail(`unknown field "${key}"`);
+  }
+  if (record.v !== 1)
+    fail(
+      `unsupported envelope version ${JSON.stringify(record.v) ?? String(record.v)} (expected 1)`,
+    );
+  const expiresAtRaw = record.expiresAt;
+  let expiresAt: string | undefined;
+  if (expiresAtRaw !== undefined) {
+    if (typeof expiresAtRaw === "string" && isCanonicalIso(expiresAtRaw)) {
+      expiresAt = expiresAtRaw;
+    } else {
+      fail("expiresAt must be a canonical ISO-8601 UTC timestamp string");
+    }
+  }
+  const mac = record.mac;
+  if (typeof mac !== "string" || !/^[0-9a-f]{64}$/.test(mac))
+    throw new Error(
+      "Quorum: invalid signed snapshot envelope: mac must be a 64-character lowercase hex HMAC-SHA256 digest",
+    );
+  const snapshot = record.snapshot;
+  if (
+    typeof snapshot !== "object" ||
+    snapshot === null ||
+    Array.isArray(snapshot)
+  )
+    fail('"snapshot" must be an object');
+  const expectedMac = computeQuorumSignedSnapshotMac(
+    snapshot as QuorumSnapshot,
+    secretBytes,
+    expiresAt,
+  );
+  if (!constantTimeHexEqual(expectedMac, mac))
+    throw new Error(
+      "Quorum: signed snapshot MAC mismatch: the snapshot was tampered with or the secret is wrong",
+    );
+  // MAC verified — now the expiry check, then the same strict
+  // structural validation as restoreQuorum(). The flags survive
+  // here because the MAC proves this snapshot was written by a
+  // holder of the secret, so a `verified: true` in it was recorded
+  // by a real approveSigned().
+  if (expiresAt !== undefined) {
+    const now = opts?.now ?? Date.now();
+    if (typeof now !== "number" || !Number.isFinite(now))
+      throw new Error(
+        "Quorum: invalid signed snapshot envelope: restore option now must be a finite number of milliseconds since the epoch",
+      );
+    if (now > Date.parse(expiresAt))
+      throw new Error(
+        `Quorum: signed snapshot envelope expired at ${expiresAt}`,
+      );
+  }
+  return restoreQuorum(config, snapshot);
 }

@@ -11,6 +11,42 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Quorum signed snapshot envelope + diff (2026-12-01, backlog #1527):
+  `exportSignedQuorumSnapshot(quorum, secret, opts?)` /
+  `restoreSignedQuorumSnapshot(config, envelope, secret, opts?)` /
+  `diffQuorumSnapshots(a, b)`, the dataquest port of
+  escrow-state-machine-ts's signed quorum snapshot (backlog #1138)
+  and quorum diff (backlog #1175). The envelope wraps the snapshot
+  in HMAC-SHA256 `{ v: 1, snapshot, mac }` over canonical JSON (same
+  shape and canonical form as this repo's `PayoutEventDedupe` and
+  task signed snapshots); the MAC is verified in constant time
+  before any snapshot parsing, so a flipped `verified` flag, an
+  invented approval, a dropped revocation, a tampered threshold, or
+  a wrong secret all fail closed, and a MAC-valid but malformed
+  snapshot still fails the strict snapshot validation. An optional
+  `expiresAt` / `maxAgeMs` bounds the envelope's life (the timestamp
+  is inside the MAC coverage, so a tampered `expiresAt` fails as a
+  MAC mismatch first; expiry is checked after the MAC; restoring at
+  exactly `expiresAt` still succeeds). Unknown envelope fields
+  (including a smuggled `secret`), a version other than 1, and a
+  malformed mac fail as invalid envelopes; unknown export/restore
+  options fail closed. The signed and unsigned forms never accept
+  each other, and the unsigned `snapshot()` / `restoreQuorum()`
+  path is unchanged. Dataquest difference from escrow: this port's
+  unsigned restore already keeps `verified: true` flags, so the
+  signed restore delegates to `restoreQuorum` once the MAC and
+  expiry check out — the MAC is what makes the flag trustworthy
+  here, not a separate restore path. `diffQuorumSnapshots`
+  compares two snapshots field by field (threshold, signer set,
+  expiry window, approval set), reporting added / removed /
+  modified approvals — an in-place `verified` upgrade is one
+  modification, never an add-plus-remove pair — plus an
+  `approvalsChanged` master switch; both inputs are validated
+  first and the diff is pure. `test/quorumSignedSnapshot.test.ts`
+  adds 30 cases (2405 tests total); mutation check: disabling the
+  MAC check in an isolated copy fails exactly the 6 MAC-dependent
+  cases.
+
 - Signature-verified quorum approvals (2026-12-01, backlog #1524):
   `QuorumConfig.signerPublicKeys` (Ed25519 public `KeyObject`s, keyed
   by signer id) plus `approveSigned(signerId, signature, evidence?)`,

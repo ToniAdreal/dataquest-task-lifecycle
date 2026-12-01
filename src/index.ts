@@ -49,12 +49,23 @@ export {
   verifyHistoryChain,
 } from "./taskLifecycle.js";
 export { historyFromNdjson, historyToNdjson } from "./ndjson.js";
-export { approvalStatement, createQuorum, restoreQuorum } from "./quorum.js";
+export {
+  approvalStatement,
+  createQuorum,
+  diffQuorumSnapshots,
+  exportSignedQuorumSnapshot,
+  restoreQuorum,
+  restoreSignedQuorumSnapshot,
+} from "./quorum.js";
 export type {
   ApprovalLogEntry,
   Quorum,
   QuorumConfig,
+  QuorumExportSignedSnapshotOptions,
+  QuorumRestoreSignedSnapshotOptions,
+  QuorumSignedSnapshotEnvelope,
   QuorumSnapshot,
+  QuorumSnapshotDiff,
 } from "./quorum.js";
 export { dispatchArbitration } from "./arbitration.js";
 export type {

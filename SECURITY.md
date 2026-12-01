@@ -99,7 +99,16 @@ webhook signatures (`src/settlementWebhook.ts`).
   likewise unauthenticated plain JSON: a `verified: true` flag in it
   survives the restore exactly as recorded, so a rewritten file —
   flag included — restores silently; restore only snapshots you
-  trust.
+  trust. The opt-in `exportSignedQuorumSnapshot(quorum, secret)` /
+  `restoreSignedQuorumSnapshot(config, envelope, secret, opts?)`
+  (backlog #1527) wraps the snapshot in an HMAC-SHA256 envelope
+  `{ v: 1, snapshot, mac }` — same shape and canonical form as the
+  `PayoutEventDedupe` and task signed snapshots — and verifies the
+  MAC in constant time before any snapshot parsing, so a rewritten
+  file fails closed; an optional `expiresAt` / `maxAgeMs` bounds
+  the envelope's life (covered by the MAC, checked after it).
+  `diffQuorumSnapshots(a, b)` compares two snapshots field by
+  field for audit review.
 
 ### Enforced by the library (verifiable in `src/`)
 
