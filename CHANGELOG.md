@@ -11,6 +11,30 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Arbitration M-of-N quorum (2026-12-01, backlog #1509): a
+  `DISPUTED` task no longer has to be ruled on by a single actor.
+  `createQuorum({ threshold, signers, maxApprovalAgeMs?, now? })`
+  (`src/quorum.ts`, mirroring escrow-state-machine-ts's quorum)
+  counts distinct moderator approvals — idempotent `approve()`,
+  `revoke()`, `hasQuorum()` / `approvalCount()` /
+  `remainingApprovals()` / `approvals()` / `approvalLog()` reads,
+  optional approval expiry (exactly-at-window still counts, the log
+  never expires), and `snapshot()` / `restoreQuorum()` round-trips
+  with strict validation (config mismatch or malformed snapshot
+  fails closed) — and `dispatchArbitration(task, quorum, "approve" |
+  "reject", opts?)` (`src/arbitration.ts`) refuses to rule until the
+  threshold is reached (`arbitration requires quorum: n/m
+  approvals`, task untouched, idempotency key unconsumed), then
+  forwards `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` with `at` /
+  `actor` / `evidence` / `idempotencyKey` / `expectedSeq` passthrough;
+  the `expectedSeq` guard is checked before the quorum gate. Honest
+  caveat, documented in README and SECURITY.md: approvals are
+  caller-trust claims by default (no signature verification — a
+  signed variant is a listed follow-up), so the gate proves how many
+  approved, not who cryptographically. `test/quorum.test.ts` gains
+  15 tests and `test/dispatchArbitration.test.ts` gains 10 tests;
+  the test count rises by 25 (2295 to 2320 tests).
+
 - Arbitration evidence gate demo segment (2026-11-30, backlog #1498):
   the CLI demo now shows the `requireArbitrationEvidence`
   dispatch gate: a gate-on task driven to DISPUTED refuses an

@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2295 tests, all local
+npm test   # 2320 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2855,6 +2855,65 @@ audit trail records what was cited, mirroring
 escrow-state-machine-ts's `requireVerifyEvidence` gate for
 `VERIFY_PASS`.
 
+## Arbitration quorum
+
+A plain `dispatch("ARBITRATE_APPROVE")` lets a single actor rule on a
+`DISPUTED` task — one compromised or mistaken moderator can settle a
+dispute outright. `createQuorum` (`src/quorum.ts`) adds an M-of-N
+counting gate, mirroring escrow-state-machine-ts's quorum (a 5-of-9
+moderator panel, for example):
+
+```ts
+import { createQuorum, dispatchArbitration } from "./index.js";
+
+const quorum = createQuorum({
+  threshold: 5,
+  signers: ["mod-1", "mod-2", "mod-3", "mod-4", "mod-5",
+            "mod-6", "mod-7", "mod-8", "mod-9"],
+});
+quorum.approve("mod-3"); // idempotent while the approval still counts
+
+// Below the threshold this throws
+// `arbitration requires quorum: 1/5 approvals` and the task stays
+// DISPUTED; once reached it dispatches ARBITRATE_APPROVE (or
+// ARBITRATE_REJECT for "reject") and returns the new state.
+dispatchArbitration(task, quorum, "approve", {
+  actor: "senior-moderator",
+  evidence: "review-notes#42",
+});
+```
+
+Rules: `approve()` is idempotent while the signer's approval still
+counts (re-approving changes nothing); `revoke()` withdraws a vote;
+`hasQuorum()` / `approvalCount()` / `remainingApprovals()` /
+`approvals()` read the counted set; `approvalLog()` returns the full
+audit trail in record order. An optional `maxApprovalAgeMs` makes
+approvals older than the window stop counting (exactly-at-window still
+counts; the log never expires — expiry only un-counts). `snapshot()` /
+`restoreQuorum()` round-trip the quorum through JSON with strict
+validation: a snapshot restored under a different threshold, signer
+set, or expiry window is refused, as is any malformed snapshot
+(unknown fields, non-canonical timestamps, duplicate entries,
+out-of-order entries). The injected `now` clock (default `Date.now`)
+must return a finite number or reads fail closed.
+
+`dispatchArbitration(task, quorum, "approve" | "reject", opts?)`
+forwards `at` / `actor` / `evidence` / `idempotencyKey` /
+`expectedSeq` to the dispatch. The `expectedSeq` guard is checked
+*before* the quorum gate, so a stale seq reports its conflict
+instead of the quorum error; a below-threshold rejection never
+consumes an idempotency key, so the caller can gather approvals and
+retry with the same key. The task's own rules still apply: ruling
+from a state other than DISPUTED throws `invalid transition`, and a
+task built with `requireArbitrationEvidence: true` still refuses an
+unevidenced ruling through this entry point.
+
+Honest caveat: approvals are caller-trust claims by default —
+`approve()` records that a signer id approved, with no cryptography
+behind it, so a counted quorum is not proof of who voted. A
+signature-verified variant (Ed25519 `approveSigned()`, as escrow has)
+is a listed follow-up, not part of this module; see SECURITY.md.
+
 ## Dispatch subscriptions
 
 `dispatch()` has an in-process notification seam — the starting point
@@ -2962,6 +3021,16 @@ webhooks, retries). That remains the caller's infrastructure.
   belongs to the deployment in front of the library; see "Event-level
   RBAC" and SECURITY.md.
 
+- **Can one moderator decide a dispute alone?**
+  With a plain `dispatch("ARBITRATE_APPROVE")`, yes — any single
+  actor can rule on a `DISPUTED` task, and the audit trail only
+  records who claimed to rule. `dispatchArbitration` (see
+  "Arbitration quorum") gates the ruling on an M-of-N moderator
+  quorum instead, so no single vote can settle a dispute. The votes
+  themselves are caller-trust claims by default (no signature
+  verification — a signed variant is a listed follow-up), so the
+  gate proves *how many* approved, not *who* cryptographically.
+
 ## Limitations (honest)
 
 Security scope, the caller-trust model, and what this library does
@@ -3025,7 +3094,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2295 tests covering the happy path, reject→resubmit
+`npm test` runs 2320 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

@@ -78,6 +78,18 @@ webhook signatures (`src/settlementWebhook.ts`).
   as finite, non-negative, and at most 2 decimal places; 0 is legal).
   `quotedAmount` has the same advisory status on the quote side.
 
+- **Quorum approvals are caller-trust claims, NOT signatures.**
+  `createQuorum` (`src/quorum.ts`) counts approvals recorded by
+  `approve(signerId)`, which asserts a signer id and verifies nothing
+  about who called it — anyone who can call `approve` can claim to be
+  `"mod-3"`. `dispatchArbitration` (`src/arbitration.ts`) guarantees
+  only that the *count* reached the threshold before the ruling
+  dispatches; it cannot prove the voters are who they claim to be.
+  A signature-verified variant (Ed25519 `approveSigned()`, as
+  escrow-state-machine-ts has) is a listed follow-up. The quorum
+  snapshot is likewise unauthenticated plain JSON: restore only
+  snapshots you trust, since a rewritten file restores silently.
+
 ### Enforced by the library (verifiable in `src/`)
 
 - **Audit hash chain: tamper evidence by default, a MAC when keyed.**
