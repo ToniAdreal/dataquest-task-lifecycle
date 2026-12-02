@@ -3452,7 +3452,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred twenty-four hot
+`npm run bench` measures locally-observed throughput for the one hundred thirty hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3476,7 +3476,24 @@ history in `REJECTED`), dispatch state-visit budget
 (`dispatch` with `maxVisitsByState` — one budgeted
 `RESUBMIT` into `CAPTURING` on a fresh task driven to a
 pinned 6-entry history in `REJECTED`, the second of 2
-budgeted visits), event-sourced
+budgeted visits), arbitration dispatch
+(`dispatchArbitration` approve / reject — one ruling on a
+fresh task driven to a pinned 7-entry DISPUTED history under a
+fixed 5-of-5 plain quorum, the rebuild cost inside the timed
+region, self-checked per iteration for the verdict, the
+exactly-one-entry history growth, and the ruling entry's
+event / from / to / timestamp / actor / evidence, with a
+below-threshold refusal pinned once outside the timed loop —
+this port writes no quorum note onto the audit entry, unlike
+its escrow twin, so the rows pin the caller-supplied evidence
+instead), quorum threshold formation (`createQuorum` +
+`approveSigned` — one 5-of-5 threshold formed from five
+pre-signed Ed25519 votes under a fixed clock, the keys and
+signatures minted once at module load so the timed region pays
+only the build plus five verifications, self-checked per
+iteration for the verified count and vote order, with a
+four-vote quorum and a foreign-context signature pinned once
+outside the timed loop), event-sourced
 `replay`/`fromHistory`/`stateAt`/`stateAtFromHistory`, `verifyHistoryChain`, keyed hash-chain
 verification (`verifyHistoryChain` with `auditSecret`), payout webhook
 build/verify, payout webhook secret-rotation verification
@@ -3668,7 +3685,23 @@ pinned to be rejected by each `restoreSignedSnapshot` with the
 MAC-mismatch error while a previously restored instance keeps its
 state — this is the restart cost a gateway pays for
 tamper-evident persistence, the canonical-JSON + HMAC overhead
-over the unsigned snapshot rows), batch
+over the unsigned snapshot rows), quorum signed-snapshot
+envelopes (`exportSignedQuorumSnapshot` /
+`restoreSignedQuorumSnapshot` / `diffQuorumSnapshots` — three
+rows over the fixed 5-vote signed quorum: the export
+re-exports from the same live quorum on every iteration and
+is pinned byte-identical to the pinned envelope (the export
+is deterministic under the fixed secret and expiry), the
+restore runs through the JSON round-tripped envelope under
+the fixed bench clock and pins the restored threshold,
+signer list, approval count, verified count, and approvals
+in vote order, and the diff compares the fixed 4-vote
+snapshot against the fixed 5-vote snapshot and pins exactly
+the fifth vote added; outside the timed loop, a tampered
+envelope and a wrong secret are pinned to the MAC-mismatch
+error, an expired envelope to the expiry error, an
+identical diff pair to no change, and a threshold move to
+`thresholdChanged`), batch
 payout webhook building (`buildPayoutWebhooks` over
 a batch of PAID tasks), watchdog screening (`expiredTasks` /
 `staleTasks` over a batch of mixed-state tasks, plus `stuckTasks`
@@ -4688,6 +4721,8 @@ See the throughput row below. One real run on 2026-11-16:
 | dispatch maxVisitsByState (visit budget, 2 CAPTURING visits) | ~9,719 ops/sec (102.89 µs/op) |
 | dispatch rolePolicy (authorized ACCEPT dispatch) | ~63,514 ops/sec (15.74 µs/op) |
 | dispatch {at} (explicit timestamp) | ~41,833 ops/sec (23.90 µs/op) |
+| dispatchArbitration approve (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,623 ops/sec (131.18 µs/op) |
+| dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~15,055 ops/sec (66.42 µs/op) |
 | replay (8-entry history) | ~18,883 ops/sec (52.96 µs/op) |
 | fromHistory (8-entry history) | ~6,477 ops/sec (154.40 µs/op) |
 | stateAt (3-entry history, 3 time-travel queries) | ~306,996 ops/sec (3.26 µs/op) |
@@ -4758,6 +4793,10 @@ See the throughput row below. One real run on 2026-11-16:
 | TaskLifecycle restoreSignedSnapshot (8-entry history, JSON round-trip) | ~4,676 ops/sec (213.86 µs/op) |
 | PayoutWebhookOutbox exportSignedSnapshot (1,000-pair ledger) | ~350.8 ops/sec (2850.71 µs/op) |
 | PayoutWebhookOutbox restoreSignedSnapshot (1,000-pair snapshot, JSON round-trip) | ~222.8 ops/sec (4487.44 µs/op) |
+| createQuorum + approveSigned (5 signed votes to threshold) | ~1,322 ops/sec (756.15 µs/op) |
+| Quorum exportSignedQuorumSnapshot (5-vote snapshot, fixed expiry) | ~26,200 ops/sec (38.17 µs/op) |
+| Quorum restoreSignedQuorumSnapshot (5-vote envelope, JSON round-trip) | ~17,473 ops/sec (57.23 µs/op) |
+| diffQuorumSnapshots (4-vote vs 5-vote snapshot) | ~38,821 ops/sec (25.76 µs/op) |
 | buildPayoutWebhooks (batch of 12 PAID tasks) | ~6,406 ops/sec (156.11 µs/op) |
 | expiredTasks (12 mixed-state tasks) | ~282,312 ops/sec (3.54 µs/op) |
 | stuckTasks (40 mixed tasks, 10 stuck) | ~55,715 ops/sec (17.95 µs/op) |
@@ -4812,7 +4851,9 @@ was measured on a 2026-11-20 run; the remainingOwed row was measured on a
 2026-11-30 run; the stuckTasks row was measured on
 a 2026-11-28 run; the verifyPayoutWebhookStrict row was measured on
 a 2026-11-29 run; the maxConcurrency rows were measured on a
-2026-12-01 run; the rest of the table is the
+2026-12-01 run; the dispatchArbitration approve/reject,
+createQuorum + approveSigned, and quorum signed-snapshot rows
+were measured on a 2026-12-02 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.

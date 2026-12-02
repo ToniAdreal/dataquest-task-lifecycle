@@ -1,7 +1,7 @@
 /**
  * Local micro-benchmark for the dataquest-task-lifecycle state machine.
  *
- * Measures real, locally-observed throughput for the seventy-eight hot-path
+ * Measures real, locally-observed throughput for the eighty-one hot-path
  * groups a watchdog / reconciliation deployment actually hammers:
  *
  *   1. dispatch — one full DRAFT -> PAID lifecycle (8 dispatches, each
@@ -1710,6 +1710,80 @@
  *      bounded pool's parallelism dividend. No elapsed wall-clock
  *      duration is asserted.
  *
+ *  79. arbitration dispatch — `dispatchArbitration(task, quorum,
+ *      "approve" | "reject")` over a fixed DISPUTED task (BENCH-ARB-001,
+ *      driven PUBLISH -> ACCEPT -> START_CAPTURE -> SUBMIT ->
+ *      BEGIN_REVIEW -> REJECT -> DISPUTE under fixed timestamps) and a
+ *      fixed 5-of-5 plain quorum: two rows, one per outcome. Because
+ *      the dispatch mutates the task, every iteration rebuilds both
+ *      sides first — the rebuild cost is inside the timed region, so
+ *      the reported number is a conservative lower bound on the
+ *      dispatch-only throughput, the same accounting the other
+ *      mutating dispatch rows use. Each per-iteration self-check pins
+ *      the returned verdict, the task's state, the exactly-one-entry
+ *      history growth, and the ruling entry's event / from / to /
+ *      timestamp / actor / evidence — written from the documented
+ *      gate semantics in `src/arbitration.ts`, never derived by
+ *      calling `dispatchArbitration` itself. Outside the timed loop,
+ *      a below-threshold quorum is pinned to throw the exact
+ *      `arbitration requires quorum: 1/5 approvals` error with the
+ *      task untouched. Divergence from the escrow twin (backlog
+ *      #1540): this port writes no quorum note onto the audit entry
+ *      (`opts` carries no `note` field), so the rows pin the
+ *      caller-supplied evidence instead of a quorum note. This is
+ *      the ruling cost a moderator flow pays per arbitration — the
+ *      gate re-count plus one hash-chained audit append — and it
+ *      previously had unit tests only, no throughput baseline.
+ *
+ *  80. quorum threshold formation — `createQuorum` +
+ *      `approveSigned` collecting five pre-signed Ed25519 votes to a
+ *      5-of-5 threshold: one row. The five keypairs are generated
+ *      once at module load and the five signatures are minted once,
+ *      over the canonical `approvalStatement` for each signer, so
+ *      the timed region pays only the quorum build plus five
+ *      signature verifications — never key generation or signing.
+ *      The quorum runs on the fixed bench clock, so every approval
+ *      carries the same pinned timestamp. The per-iteration
+ *      self-check pins `hasQuorum()` true, `approvalCount()` and
+ *      `verifiedApprovalCount()` both 5, and `approvals()` in vote
+ *      order. Outside the timed loop, a four-vote quorum is pinned
+ *      below threshold, and a signature minted under a different
+ *      statement context is pinned to throw the exact
+ *      verification-failed error and record nothing. This is the
+ *      vote-collection cost a signed arbitration pays before the
+ *      dispatch row above ever runs — and it previously had unit
+ *      tests only, no throughput baseline.
+ *
+ *  81. quorum signed snapshot — `exportSignedQuorumSnapshot` /
+ *      `restoreSignedQuorumSnapshot` / `diffQuorumSnapshots` over
+ *      the fixed 5-vote signed quorum from group 80: three rows.
+ *      The envelope is exported under a fixed bench-only secret
+ *      with a fixed `expiresAt` (BASE + 24h), and restored under
+ *      the fixed bench clock (inside the window) after a JSON
+ *      round-trip — the persisted form a process reloads at
+ *      startup. The export row re-exports from the same live
+ *      quorum on every iteration (the export is pure) and its
+ *      per-iteration self-check pins the envelope byte-identical
+ *      to the pinned envelope (the export is deterministic: same
+ *      quorum, same secret, same expiry — same envelope); the
+ *      restore row's per-iteration self-check pins the restored
+ *      threshold, signer list, approval count, verified count,
+ *      and approvals in vote order; the diff row compares the
+ *      fixed 4-vote snapshot against the fixed 5-vote snapshot
+ *      and pins exactly one added approval (mod-5, verified, at
+ *      the pinned timestamp) with `approvalsChanged` true.
+ *      Outside the timed loop, a tampered envelope (one `verified`
+ *      flag flipped under the original MAC) and a wrong secret are
+ *      pinned to be rejected with the MAC-mismatch error, an
+ *      expired envelope is pinned to be rejected with the expiry
+ *      error, an identical diff pair is pinned to report no
+ *      change, and a threshold move is pinned to report
+ *      `thresholdChanged`. This is the restart cost an arbitration
+ *      service pays for tamper-evident vote persistence — the
+ *      canonical-JSON + HMAC overhead over the unsigned snapshot
+ *      rows — and it previously had unit tests only, no
+ *      throughput baseline.
+ *
  * Fixtures are fully deterministic: fixed task id, actors, timestamps
  * (a fixed base instant plus per-step offsets), webhook secret, payload
  * timestamp and eventId. Nothing here reads the network, a random
@@ -1719,21 +1793,31 @@
  *
  * Run: `npm run bench`
  */
-import { createHmac } from "node:crypto";
+import {
+  createHmac,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from "node:crypto";
 import { cpus } from "node:os";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   actOnStaleTasks,
   allowedEvents,
+  approvalStatement,
   buildPayoutWebhook,
   buildPayoutWebhooks,
+  createQuorum,
   deliverPayoutWebhook,
   deliverPayoutWebhookToMany,
+  diffQuorumSnapshots,
   diffTaskSnapshots,
   diffTaskSettlementsSummaries,
+  dispatchArbitration,
   expiredTasks,
   expireOverdueTasks,
+  exportSignedQuorumSnapshot,
   formatMinorUnits,
   fromMinorUnits,
   GENESIS_PREV_HASH,
@@ -1763,6 +1847,7 @@ import {
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
   replay,
+  restoreSignedQuorumSnapshot,
   retryPayoutWebhookOutbox,
   staleTasks,
   stateAtFromHistory,
@@ -1795,6 +1880,11 @@ import {
   type PayoutWebhookFetchImpl,
   type PayoutWebhookOutboxSignedSnapshotEnvelope,
   type PayoutWebhookOutboxSnapshot,
+  type Quorum,
+  type QuorumConfig,
+  type QuorumSignedSnapshotEnvelope,
+  type QuorumSnapshot,
+  type QuorumSnapshotDiff,
   type RolePolicy,
   type SubscribeOptions,
   type TaskEvent,
@@ -8666,6 +8756,463 @@ checkOutboxSignedSnapshotRestore("fixture restore");
   }
 }
 
+// Arbitration + quorum signed-snapshot fixture (backlog #1544): the
+// ruling cost a moderator flow pays per arbitration, the
+// vote-collection cost before it, and the restart cost of
+// tamper-evident vote persistence — mirroring the escrow
+// dispatchArbitration rows (backlog #23 plain, #1540 verified-only
+// gate) and the three signed-snapshot rows above (backlog #1041),
+// ported to this repo's arbitration shape. A fixed DISPUTED task
+// (BENCH-ARB-001, driven PUBLISH -> ACCEPT -> START_CAPTURE ->
+// SUBMIT -> BEGIN_REVIEW -> REJECT -> DISPUTE under fixed
+// timestamps, the ACCEPT carrying the 125 quote) and a fixed 5-of-5
+// quorum (mod-1..mod-5, fixed bench clock, so every approval is
+// stamped at the base instant). The five Ed25519 keypairs are
+// generated once at module load and the five signatures are minted
+// once over each signer's canonical `approvalStatement` — the timed
+// region never pays key generation or signing, only the quorum
+// build plus five verifications. The signed envelope is exported
+// under a fixed bench-only secret with a fixed `expiresAt`
+// (BASE + 24h) and restored under the fixed bench clock (inside
+// the window) after a JSON round-trip.
+const ARBITRATION_TASK_ID = "BENCH-ARB-001";
+const ARBITRATION_AT = new Date(BASE_MS + 7000).toISOString();
+const ARBITRATION_ACTOR = "senior-moderator";
+const ARBITRATION_EVIDENCE = "review-notes#42";
+const QUORUM_THRESHOLD = 5;
+const QUORUM_SIGNERS: readonly string[] = [
+  "mod-1",
+  "mod-2",
+  "mod-3",
+  "mod-4",
+  "mod-5",
+];
+const QUORUM_AT = new Date(BASE_MS).toISOString();
+const QUORUM_SIGNED_SECRET = "bench-quorum-signed-snapshot-secret";
+const QUORUM_SIGNED_WRONG_SECRET =
+  "bench-quorum-signed-snapshot-wrong-secret";
+const QUORUM_SIGNED_EXPIRES_AT = new Date(
+  BASE_MS + 24 * 60 * 60_000,
+).toISOString();
+const QUORUM_SIGNATURE_ERROR =
+  'quorum signature verification failed for signer "mod-1"';
+const QUORUM_KEY_PAIRS = QUORUM_SIGNERS.map(() =>
+  generateKeyPairSync("ed25519"),
+);
+const QUORUM_PUBLIC_KEYS: Record<string, KeyObject> = {};
+const QUORUM_PRIVATE_KEYS: Record<string, KeyObject> = {};
+for (const [i, signerId] of QUORUM_SIGNERS.entries()) {
+  QUORUM_PUBLIC_KEYS[signerId] = QUORUM_KEY_PAIRS[i]!.publicKey;
+  QUORUM_PRIVATE_KEYS[signerId] = QUORUM_KEY_PAIRS[i]!.privateKey;
+}
+const QUORUM_SIGNATURES: Buffer[] = QUORUM_SIGNERS.map((signerId) =>
+  sign(
+    null,
+    approvalStatement(signerId),
+    QUORUM_PRIVATE_KEYS[signerId]!,
+  ),
+);
+function quorumConfig(): QuorumConfig {
+  return {
+    threshold: QUORUM_THRESHOLD,
+    signers: [...QUORUM_SIGNERS],
+    signerPublicKeys: QUORUM_PUBLIC_KEYS,
+    now: () => BASE_MS,
+  };
+}
+const ARBITRATION_STEPS: Array<{
+  event: TaskEvent;
+  actor: string;
+  extra?: { quotedAmount?: number };
+}> = [
+  { event: "PUBLISH", actor: "researcher" },
+  { event: "ACCEPT", actor: "contributor", extra: { quotedAmount: 125 } },
+  { event: "START_CAPTURE", actor: "contributor" },
+  { event: "SUBMIT", actor: "contributor" },
+  { event: "BEGIN_REVIEW", actor: "reviewer" },
+  { event: "REJECT", actor: "reviewer" },
+  { event: "DISPUTE", actor: "contributor" },
+];
+/** One deterministic DRAFT -> DISPUTED task on a fresh instance. */
+function runDisputedTask(): TaskLifecycle {
+  const task = new TaskLifecycle(ARBITRATION_TASK_ID);
+  ARBITRATION_STEPS.forEach(({ event, actor, extra }, i) => {
+    task.dispatch(event, {
+      actor,
+      at: new Date(BASE_MS + i * 1000).toISOString(),
+      ...extra,
+    });
+  });
+  return task;
+}
+/** One deterministic 5-of-5 quorum of plain `approve()` claims. */
+function runPlainQuorumToThreshold(): Quorum {
+  const quorum = createQuorum({
+    threshold: QUORUM_THRESHOLD,
+    signers: [...QUORUM_SIGNERS],
+    now: () => BASE_MS,
+  });
+  for (const signerId of QUORUM_SIGNERS) quorum.approve(signerId);
+  return quorum;
+}
+/** One deterministic quorum with `count` pre-signed Ed25519 votes. */
+function runSignedQuorumWithVotes(count: number): Quorum {
+  const quorum = createQuorum(quorumConfig());
+  for (let i = 0; i < count; i++) {
+    quorum.approveSigned(QUORUM_SIGNERS[i]!, QUORUM_SIGNATURES[i]!);
+  }
+  return quorum;
+}
+/** One deterministic 5-of-5 quorum of verified `approveSigned()` votes. */
+function runSignedQuorumToThreshold(): Quorum {
+  return runSignedQuorumWithVotes(QUORUM_THRESHOLD);
+}
+function checkDispatchArbitration(
+  outcome: "approve" | "reject",
+  where: string,
+): void {
+  const task = runDisputedTask();
+  const quorum = runPlainQuorumToThreshold();
+  const historyBefore = task.history.length;
+  const expectedState = outcome === "approve" ? "APPROVED" : "REJECTED";
+  const expectedEvent =
+    outcome === "approve" ? "ARBITRATE_APPROVE" : "ARBITRATE_REJECT";
+  const state = dispatchArbitration(task, quorum, outcome, {
+    at: ARBITRATION_AT,
+    actor: ARBITRATION_ACTOR,
+    evidence: ARBITRATION_EVIDENCE,
+  });
+  const last = task.history[task.history.length - 1]!;
+  // Hand-pinned expectations, written from the documented gate
+  // semantics in `src/arbitration.ts` — never derived by calling
+  // `dispatchArbitration` itself. Divergence from the escrow twin:
+  // this port writes no quorum note onto the audit entry (`opts`
+  // carries no `note` field), so the ruling entry is pinned on the
+  // caller-supplied actor / evidence instead of a quorum note.
+  if (
+    state !== expectedState ||
+    task.state !== expectedState ||
+    historyBefore !== ARBITRATION_STEPS.length ||
+    task.history.length !== historyBefore + 1 ||
+    last.seq !== historyBefore + 1 ||
+    last.event !== expectedEvent ||
+    last.from !== "DISPUTED" ||
+    last.to !== expectedState ||
+    last.at !== ARBITRATION_AT ||
+    last.actor !== ARBITRATION_ACTOR ||
+    last.evidence !== ARBITRATION_EVIDENCE
+  ) {
+    throw new Error(
+      `benchmark self-check failed: dispatchArbitration ${outcome} ${where}`,
+    );
+  }
+}
+function checkSignedQuorumToThreshold(where: string): void {
+  const quorum = runSignedQuorumToThreshold();
+  if (
+    quorum.threshold !== QUORUM_THRESHOLD ||
+    !quorum.hasQuorum() ||
+    quorum.approvalCount() !== QUORUM_THRESHOLD ||
+    quorum.verifiedApprovalCount() !== QUORUM_THRESHOLD ||
+    quorum.approvals().length !== QUORUM_THRESHOLD ||
+    !quorum.approvals().every((id, i) => id === QUORUM_SIGNERS[i])
+  ) {
+    throw new Error(
+      `benchmark self-check failed: createQuorum + approveSigned ${where}`,
+    );
+  }
+}
+// One-time validation (outside the timed loop): both rulings land on
+// the hand-pinned outcomes, and a below-threshold quorum is refused
+// with the exact error while the task stays DISPUTED with its
+// 7-entry history untouched.
+checkDispatchArbitration("approve", "fixture approve");
+checkDispatchArbitration("reject", "fixture reject");
+{
+  const task = runDisputedTask();
+  const quorum = createQuorum({
+    threshold: QUORUM_THRESHOLD,
+    signers: [...QUORUM_SIGNERS],
+    now: () => BASE_MS,
+  });
+  quorum.approve("mod-1");
+  let threw: unknown = null;
+  try {
+    dispatchArbitration(task, quorum, "approve", { at: ARBITRATION_AT });
+  } catch (error) {
+    threw = error;
+  }
+  if (
+    !(threw instanceof Error) ||
+    threw.message !== "arbitration requires quorum: 1/5 approvals"
+  ) {
+    throw new Error(
+      "benchmark fixture failed: dispatchArbitration short quorum was accepted",
+    );
+  }
+  if (
+    task.state !== "DISPUTED" ||
+    task.history.length !== ARBITRATION_STEPS.length
+  ) {
+    throw new Error(
+      "benchmark fixture failed: dispatchArbitration short quorum mutated the task",
+    );
+  }
+}
+// One-time validation (outside the timed loop): the signed quorum
+// reaches threshold on verified votes only; a four-vote quorum
+// stays below threshold; and a signature minted under a different
+// statement context is refused with the exact verification error
+// and records nothing.
+checkSignedQuorumToThreshold("fixture");
+{
+  const short = runSignedQuorumWithVotes(QUORUM_THRESHOLD - 1);
+  if (
+    short.hasQuorum() ||
+    short.approvalCount() !== QUORUM_THRESHOLD - 1 ||
+    short.verifiedApprovalCount() !== QUORUM_THRESHOLD - 1
+  ) {
+    throw new Error(
+      "benchmark fixture failed: signed quorum short of threshold counted as reached",
+    );
+  }
+  const quorum = createQuorum(quorumConfig());
+  const forged = sign(
+    null,
+    approvalStatement("mod-1", "task-other:approve"),
+    QUORUM_PRIVATE_KEYS["mod-1"]!,
+  );
+  let threw: unknown = null;
+  try {
+    quorum.approveSigned("mod-1", forged);
+  } catch (error) {
+    threw = error;
+  }
+  if (
+    !(threw instanceof Error) ||
+    threw.message !== QUORUM_SIGNATURE_ERROR
+  ) {
+    throw new Error(
+      "benchmark fixture failed: approveSigned accepted a foreign-context signature",
+    );
+  }
+  if (quorum.approvalCount() !== 0) {
+    throw new Error(
+      "benchmark fixture failed: approveSigned recorded a rejected vote",
+    );
+  }
+}
+// The signed envelope over the fixed 5-vote quorum, and the fixed
+// before/after snapshots for the diff row (4 votes vs 5 votes).
+const signedQuorum = runSignedQuorumToThreshold();
+const quorumSignedSnapshotEnvelope = exportSignedQuorumSnapshot(
+  signedQuorum,
+  QUORUM_SIGNED_SECRET,
+  { expiresAt: QUORUM_SIGNED_EXPIRES_AT },
+);
+const quorumSnapshotBefore = runSignedQuorumWithVotes(
+  QUORUM_THRESHOLD - 1,
+).snapshot();
+const quorumSnapshotAfter = signedQuorum.snapshot();
+function checkQuorumSignedSnapshotExport(
+  envelope: QuorumSignedSnapshotEnvelope,
+  where: string,
+): void {
+  // The export is deterministic — same quorum, same secret, same
+  // expiry — so the envelope is pinned byte-identical to the pinned
+  // envelope, not just shape-checked: a drift in the snapshot
+  // composition or the MAC fails the bench itself.
+  if (
+    envelope.v !== 1 ||
+    !SIGNED_SNAPSHOT_MAC_RE.test(envelope.mac) ||
+    envelope.expiresAt !== QUORUM_SIGNED_EXPIRES_AT ||
+    JSON.stringify(envelope) !==
+      JSON.stringify(quorumSignedSnapshotEnvelope)
+  ) {
+    throw new Error(
+      `benchmark self-check failed: Quorum exportSignedQuorumSnapshot ${where}`,
+    );
+  }
+}
+function checkQuorumSignedSnapshotRestore(where: string): void {
+  const restored = restoreSignedQuorumSnapshot(
+    quorumConfig(),
+    JSON.parse(JSON.stringify(quorumSignedSnapshotEnvelope)),
+    QUORUM_SIGNED_SECRET,
+    { now: BASE_MS },
+  );
+  if (
+    restored.threshold !== QUORUM_THRESHOLD ||
+    !restored.hasQuorum() ||
+    restored.approvalCount() !== QUORUM_THRESHOLD ||
+    restored.verifiedApprovalCount() !== QUORUM_THRESHOLD ||
+    restored.approvals().length !== QUORUM_THRESHOLD ||
+    !restored.approvals().every((id, i) => id === QUORUM_SIGNERS[i])
+  ) {
+    throw new Error(
+      `benchmark self-check failed: Quorum restoreSignedQuorumSnapshot ${where}`,
+    );
+  }
+}
+function checkQuorumSnapshotDiff(where: string): void {
+  const diff = diffQuorumSnapshots(
+    quorumSnapshotBefore,
+    quorumSnapshotAfter,
+  );
+  const added = diff.approvalsAdded ?? [];
+  if (
+    diff.approvalsChanged !== true ||
+    added.length !== 1 ||
+    added[0]!.signerId !== "mod-5" ||
+    added[0]!.at !== QUORUM_AT ||
+    added[0]!.verified !== true ||
+    diff.approvalsRemoved !== undefined ||
+    diff.approvalsModified !== undefined ||
+    diff.thresholdChanged !== undefined ||
+    diff.signersChanged !== undefined ||
+    diff.maxApprovalAgeMsChanged !== undefined
+  ) {
+    throw new Error(
+      `benchmark self-check failed: diffQuorumSnapshots ${where}`,
+    );
+  }
+}
+// One-time validation (outside the timed loop): the envelope's
+// snapshot is byte-identical to the unsigned snapshot (the envelope
+// wraps, never rewrites); the export / restore / diff self-checks
+// pass on the pinned fixtures; a tampered envelope (one `verified`
+// flag flipped under the original MAC) and a wrong secret are
+// rejected with the MAC-mismatch error, and an expired envelope is
+// rejected with the expiry error — while a previously restored
+// quorum keeps its state after the rejected restores.
+if (
+  JSON.stringify(quorumSignedSnapshotEnvelope.snapshot) !==
+  JSON.stringify(signedQuorum.snapshot())
+) {
+  throw new Error(
+    "benchmark fixture failed: quorum signed envelope snapshot differs from the unsigned snapshot",
+  );
+}
+checkQuorumSignedSnapshotExport(
+  quorumSignedSnapshotEnvelope,
+  "fixture export",
+);
+checkQuorumSignedSnapshotRestore("fixture restore");
+checkQuorumSnapshotDiff("fixture diff");
+{
+  const quorumSignedGood = restoreSignedQuorumSnapshot(
+    quorumConfig(),
+    JSON.parse(JSON.stringify(quorumSignedSnapshotEnvelope)),
+    QUORUM_SIGNED_SECRET,
+    { now: BASE_MS },
+  );
+  const tamperedQuorum = JSON.parse(
+    JSON.stringify(quorumSignedSnapshotEnvelope),
+  );
+  tamperedQuorum.snapshot.approvals[1].verified = false;
+  let tamperedThrew = false;
+  try {
+    restoreSignedQuorumSnapshot(quorumConfig(), tamperedQuorum, QUORUM_SIGNED_SECRET, {
+      now: BASE_MS,
+    });
+  } catch (error) {
+    tamperedThrew =
+      error instanceof Error && error.message.includes("MAC mismatch");
+  }
+  if (!tamperedThrew) {
+    throw new Error(
+      "benchmark fixture failed: tampered quorum signed snapshot was accepted",
+    );
+  }
+  let wrongSecretThrew = false;
+  try {
+    restoreSignedQuorumSnapshot(
+      quorumConfig(),
+      JSON.parse(JSON.stringify(quorumSignedSnapshotEnvelope)),
+      QUORUM_SIGNED_WRONG_SECRET,
+      { now: BASE_MS },
+    );
+  } catch (error) {
+    wrongSecretThrew =
+      error instanceof Error && error.message.includes("MAC mismatch");
+  }
+  if (!wrongSecretThrew) {
+    throw new Error(
+      "benchmark fixture failed: quorum signed snapshot under a wrong secret was accepted",
+    );
+  }
+  let expiredThrew = false;
+  try {
+    restoreSignedQuorumSnapshot(
+      quorumConfig(),
+      JSON.parse(JSON.stringify(quorumSignedSnapshotEnvelope)),
+      QUORUM_SIGNED_SECRET,
+      { now: Date.parse(QUORUM_SIGNED_EXPIRES_AT) + 1 },
+    );
+  } catch (error) {
+    expiredThrew =
+      error instanceof Error && error.message.includes("expired at");
+  }
+  if (!expiredThrew) {
+    throw new Error(
+      "benchmark fixture failed: expired quorum signed snapshot was accepted",
+    );
+  }
+  if (
+    quorumSignedGood.threshold !== QUORUM_THRESHOLD ||
+    !quorumSignedGood.hasQuorum() ||
+    quorumSignedGood.approvalCount() !== QUORUM_THRESHOLD
+  ) {
+    throw new Error(
+      "benchmark fixture failed: restored quorum changed after rejected signed restores",
+    );
+  }
+  const identicalDiff = diffQuorumSnapshots(
+    quorumSnapshotAfter,
+    JSON.parse(JSON.stringify(quorumSnapshotAfter)),
+  );
+  if (
+    identicalDiff.approvalsChanged !== false ||
+    identicalDiff.approvalsAdded !== undefined ||
+    identicalDiff.approvalsRemoved !== undefined ||
+    identicalDiff.approvalsModified !== undefined ||
+    identicalDiff.thresholdChanged !== undefined ||
+    identicalDiff.signersChanged !== undefined ||
+    identicalDiff.maxApprovalAgeMsChanged !== undefined
+  ) {
+    throw new Error(
+      "benchmark fixture failed: diffQuorumSnapshots reported a change for an identical pair",
+    );
+  }
+  // A threshold-4 quorum carrying the same five signed votes, so
+  // only the threshold differs from the 5-of-5 snapshot.
+  const thresholdMovedQuorum = createQuorum({
+    threshold: QUORUM_THRESHOLD - 1,
+    signers: [...QUORUM_SIGNERS],
+    signerPublicKeys: QUORUM_PUBLIC_KEYS,
+    now: () => BASE_MS,
+  });
+  for (let i = 0; i < QUORUM_SIGNERS.length; i++) {
+    thresholdMovedQuorum.approveSigned(
+      QUORUM_SIGNERS[i]!,
+      QUORUM_SIGNATURES[i]!,
+    );
+  }
+  const thresholdDiff = diffQuorumSnapshots(
+    quorumSnapshotAfter,
+    thresholdMovedQuorum.snapshot(),
+  );
+  if (
+    thresholdDiff.thresholdChanged?.from !== QUORUM_THRESHOLD ||
+    thresholdDiff.thresholdChanged?.to !== QUORUM_THRESHOLD - 1 ||
+    thresholdDiff.approvalsChanged !== false
+  ) {
+    throw new Error(
+      "benchmark fixture failed: diffQuorumSnapshots missed a threshold move",
+    );
+  }
+}
+
 // Acknowledge fixture: one pair at 2 failures, built fresh on every
 // timed iteration (see `checkOutboxAcknowledge` below) — the
 // reported numbers include the rebuild cost, the same accounting
@@ -14079,6 +14626,65 @@ function benchPayoutWebhookOutboxRestoreSignedSnapshot(): number {
   }, ITERATIONS);
 }
 
+function benchDispatchArbitrationApprove(): number {
+  return measure(() => {
+    // Fresh task and quorum per iteration: the dispatch rules the
+    // task to APPROVED, so no fixture can serve two iterations.
+    // The rebuild cost is inside the timed region. Per-iteration
+    // self-check: the verdict, the task's state, the exactly-one-entry
+    // history growth, and the ruling entry's pinned fields (see the
+    // arbitration fixture above).
+    checkDispatchArbitration("approve", "dispatchArbitration approve");
+  }, ITERATIONS);
+}
+
+function benchDispatchArbitrationReject(): number {
+  return measure(() => {
+    checkDispatchArbitration("reject", "dispatchArbitration reject");
+  }, ITERATIONS);
+}
+
+function benchCreateQuorumApproveSigned(): number {
+  return measure(() => {
+    // Fresh quorum per iteration: the five votes are collected
+    // anew each pass (the keys and signatures are the fixed
+    // module-load fixtures). Per-iteration self-check: the
+    // threshold is reached on verified votes only, in vote order
+    // (see the quorum fixture above).
+    checkSignedQuorumToThreshold("createQuorum + approveSigned");
+  }, ITERATIONS);
+}
+
+function benchExportSignedQuorumSnapshot(): number {
+  return measure(() => {
+    // Per-iteration self-check: the export is byte-identical to
+    // the pinned envelope (deterministic under the fixed secret
+    // and expiry). `exportSignedQuorumSnapshot` is pure, so the
+    // same live quorum is re-exported on every iteration.
+    checkQuorumSignedSnapshotExport(
+      exportSignedQuorumSnapshot(signedQuorum, QUORUM_SIGNED_SECRET, {
+        expiresAt: QUORUM_SIGNED_EXPIRES_AT,
+      }),
+      "exportSignedQuorumSnapshot",
+    );
+  }, ITERATIONS);
+}
+
+function benchRestoreSignedQuorumSnapshot(): number {
+  return measure(() => {
+    checkQuorumSignedSnapshotRestore("self-check");
+  }, ITERATIONS);
+}
+
+function benchDiffQuorumSnapshots(): number {
+  return measure(() => {
+    // Pure function over the two fixed snapshots — no fixture
+    // rebuild. Per-iteration self-check: exactly the fifth vote
+    // added (see the quorum fixture above).
+    checkQuorumSnapshotDiff("diffQuorumSnapshots");
+  }, ITERATIONS);
+}
+
 function benchBuildPayoutWebhooks(): number {
   return measure(() => {
     runBatchBuild();
@@ -15935,7 +16541,7 @@ console.log("dataquest-task-lifecycle benchmark");
 console.log(`Node: ${process.version} on ${process.platform}/${process.arch}`);
 console.log(`CPU: ${cpus()[0]?.model ?? "unknown"}`);
 console.log(
-  "Fixture: one task, full DRAFT -> PAID lifecycle (8 hash-chained audit entries); payout webhook HMAC-SHA256 with fixed secret/timestamp/eventId; NDJSON text exported from the same 8-entry history; reconciliation screening and totalPaidOut summary over a fixed batch of 12 PAID tasks (4 exact+ref, 4 mismatched+ref, 2 exact without ref, 2 mismatched without ref); totalQuoted summary over a fixed mixed batch of 10 tasks (6 PAID with quotes, 2 PAID without a quote, 2 non-PAID carrying quotes that contribute 0); payout webhook fan-out to 4 endpoints through an injected fake fetch (immediate 200, no network); payout webhook single-target delivery (deliverPayoutWebhook to 1 fixed endpoint through an injected fake fetch — immediate 200, no network, backoffMs 0 with an injected no-op sleep — checked for result {ok: true, attempts: 1, status: 200}, exactly one captured call, and a captured body byte-identical to the signed body whose X-Hub-Signature-256 equals the buildPayoutWebhook signature and verifies over the captured body on every iteration, with the persistent-500 reported exhaustion shape {ok: false, attempts: 3, status: 500, error: \"server responded with status 500\"} pinned once outside the timed loop); payout event dedupe duplicate hits cycling over 1,000 pre-recorded eventIds under a fixed injected clock; payout event dedupe read-only probe (PayoutEventDedupe.has) over a fixed capacity-3 dedupe with 2 pre-recorded ids under a fixed injected clock (60-second TTL), one measured op probing one of the three states in rotation — a live hit, an unseen id, and an id read exactly one TTL after its first sighting — self-checked per iteration for the verdict, with the probe's non-consumption and unmoved stats pinned outside the timed loop; payout event dedupe restore from a 1,000-entry JSON-round-tripped snapshot under the same fixed clock (all entries live at load, default TTL and capacity, observability counters restarting at zero); payout event dedupe snapshot export (PayoutEventDedupe.exportSnapshot) over a fixed 6-id dedupe under an injectable clock that advances only during fixture construction (60-second TTL, the first id expired at export time and 5 live ids with staggered first-seen times), self-checked on every iteration for the hand-pinned live entries in recorded order with the expired id absent, with a detached-copy mutation check and an empty-dedupe export check outside the timed loop; payout event dedupe clear (PayoutEventDedupe.clear) over a fresh 1,000-id dedupe rebuilt on every iteration under a fixed injected clock (1,000 first sightings plus 1 duplicate hit before the clear, so the reported numbers include the fixture-rebuild cost — prefill plus clear), self-checked on every iteration for an all-zero size and stats right after the clear and the first id recording as a new event again, with an empty-dedupe clear no-op check outside the timed loop; payout event dedupe stats (PayoutEventDedupe.stats) over a fixed 7-record dedupe under an injectable clock that advances only during fixture construction (60-second TTL, capacity 6 — one id LRU-evicted during construction and one id expired at the stats instant, 5 live ids), self-checked on every iteration for the hand-pinned snapshot {size: 5, hits: 1, misses: 7, evictions: 1} where size counts only the live ids, with a detached-copy mutation check and an empty-dedupe all-zero check outside the timed loop; payout event dedupe checkAndRecord miss/evict (PayoutEventDedupe.checkAndRecord) over a fresh capacity-100 dedupe rebuilt on every iteration under a fixed injected clock, recording a deterministic sequence of 250 brand-new ids on every pass (every call a first sighting, the 150 records beyond capacity forcing LRU evictions of the oldest surviving ids), self-checked on every iteration for the hand-pinned stats {size: 100, hits: 0, misses: 250, evictions: 150} with size pinned at capacity, with an oldest-surviving-id hit probe and an evicted-id-as-new-event probe outside the timed loop; batch payout webhook building over a fixed batch of 12 PAID tasks (settled as quoted, each with a payoutRef) under one shared timestamp with deterministic per-task eventIds from an injected factory; watchdog screening (expiredTasks / staleTasks) over a fixed batch of 12 mixed-state tasks (4 hand-counted expired, 4 hand-counted stale) under one injected fixed now with per-state dwell budgets, plus stuckTasks over a fixed batch of 40 mixed tasks (10 hand-counted stuck) under the same injected fixed now; watchdog execution (expireOverdueTasks / actOnStaleTasks with the default ABANDON action) over the same batch, rebuilt fresh on every iteration because the executors mutate their inputs (3 of 4 expire — the fourth is classified unexpirable with no error, backlog #1440 — 1 of 4 stale actions succeed, the rest fail in isolation); watchdog notify-only execution (actOnStaleTasks with a notify-only action) over the same batch, rebuilt fresh on every iteration for parity with the other executor rows even though the action dispatches nothing (self-checked per iteration for 4 notifications in batch order, every outcome acted with no audit entry, and byte-identical states and histories across the whole batch); watchdog subscribe execution (actOnStaleTasks with the default ABANDON action over the same batch, rebuilt fresh on every iteration, with a collecting listener subscribed to every task before the run — self-checked per iteration for exactly 1 notification, the WD-04 ABANDON ACCEPTED -> ABANDONED carrying its audit entry, because only WD-04 can be abandoned and the three failed attempts notify nobody; outside the timed loop, a notify-only action notifies nobody and an unsubscribed batch stays silent while WD-04 is still abandoned); watchdog subscribe expiry execution (expireOverdueTasks over the same batch, rebuilt fresh on every iteration, with a collecting listener subscribed to every task before the run — self-checked per iteration for exactly 3 notifications, the WD-01 / WD-10 / WD-12 EXPIREs each carrying its audit entry, because only those three can expire and the unexpirable WD-06 attempt notifies nobody; outside the timed loop, a failure-isolated batch notifies nobody for its stuck task while the rest still expires, and an unsubscribed batch stays silent while the executor still expires) payout Retry-After parsing (parsePayoutRetryAfter) over a fixed 11-value corpus (delay-seconds, future/past HTTP-dates, signed and garbage values, and absent values) under an injected fixed nowMs; payout mismatch judgement (payoutMismatch) over a fixed set of 5 tasks (settled exactly as quoted, settled for a different amount, missing quote, missing settled amount, and one non-PAID task) with fixed dispatch timestamps; allowed-events query (allowedEvents) over all 14 states with hand-written per-state expectations (terminal states PAID / SPLIT_SETTLED / ABANDONED / EXPIRED returning an empty list); standalone history parsing (parseHistory) over the same fixed 8-entry chained history (full validation — unknown-field fail-closed, gapless seq, from/to chain and hash-chain re-verification — without per-line JSON parsing, with a detached tampered copy rejected outside the timed loop); terminal-state judgement (isTerminal) over all 14 states with hand-written per-state truth values (only PAID / SPLIT_SETTLED / ABANDONED / EXPIRED returning true); transition-table JSON export (transitionTableJson) with no arguments, serialized as canonical JSON in declaration order, parsed back on every iteration to exactly the 23 snapshot-pinned edges with the first, payout, and last edges in place; state diagram generation (stateDiagram) with no arguments, rendered as a Mermaid stateDiagram-v2 block on every iteration to exactly the 28 hand-pinned lines with all 14 states present and the 23 snapshot-pinned edges in place; README diagram sync check (readmeDiagramInSync) with no arguments, reading only this repo's README.md on every iteration and returning true, the in-sync state pinned by the test suite; SLA overdue judgement (isOverdue) over a fixed corpus of 4 ACCEPTED tasks (already overdue, exactly at the deadline, not yet overdue, and no SLA deadline) under one injected fixed now, with hand-written per-task expectations pinning the inclusive deadline boundary; dispatch subscription notification (subscribe) with 1 fixed collecting listener over the same full 8-dispatch lifecycle on a fresh task per iteration, self-checked per iteration against the hand-written (event, from, to) sequence and the task's own history entry for entry, with unsubscribe and throwing-listener isolation checks outside the timed loop; JSON snapshot round-trip (toJSON + TaskLifecycle.fromJSON) over the same task's fixed 8-entry snapshot envelope (v 1, empty SLA deadlines, unlimited budgets so no budget fields in the envelope), self-checked per iteration against the hand-written expectations (restored state and history entry for entry, hashes included, history-derived used RESUBMIT / DISPUTE counts at 0 on both sides, re-export fixed point at the same serialized byte length), with a JSON text (stringify / parse) round-trip check outside the timed loop and two detached tampered copies (v rewritten to 2, one extra top-level field) rejected with their hand-pinned envelope errors outside the timed loop; event-sourced rebuild (TaskLifecycle.fromHistory) over the same fixed 8-entry history, self-checked per iteration for the rebuilt id and state and the full history entry for entry (hashes included, compared field-wise and through the canonical NDJSON serializer, because rehydration normalizes entry key order), with a detached tampered copy (PAYOUT_COMPLETE payoutAmount altered from 125 to 126) rejected with the hash-chain error outside the timed loop; hash-chain verification (verifyHistoryChain) over the same fixed 8-entry history, self-checked per iteration for the genesis link (the first entry's prevHash is GENESIS_PREV_HASH) and every successor link (each entry's prevHash equals its predecessor's hash), with a detached tampered copy (the middle SUBMIT entry gaining a payoutAmount of 999) returning false outside the timed loop; SLA deadline read (getSlaDeadline) over all 14 states on one fixed ACCEPTED task carrying deadlines for exactly two states (OPEN 2026-02-01T09:00:00.000Z and ACCEPTED 2026-03-01T09:00:00.000Z, the other twelve states returning undefined, and the no-argument form returning the current ACCEPTED state's deadline), self-checked per iteration against the hand-written per-state expectations, with an overwrite readback check on a separate probe task outside the timed loop; dispatch note length guard (MAX_NOTE_LENGTH) over a fixed 2-case corpus (a note of exactly 32768 characters accepted on a fresh task — OPEN with 1 history entry whose stored note length is 32768 — and a note of 32769 characters rejected with the hand-pinned length error, leaving a fresh task in DRAFT with 0 history entries), self-checked per iteration against the hand-written expectations cross-checked against the actor/note hardening tests, with the notes presented only by length and never printed; SLA deadline write (setSlaDeadline + clearSlaDeadline) as one write cycle on a shared fixed OPEN task (set the current state's deadline from a Date, overwrite it from an ISO string, then clear it — the clear restores the fixture's initial no-deadline state so the same task serves every iteration), self-checked per iteration against the hand-written read-backs (the set and overwritten deadlines read back exactly, the cleared state reads back undefined, and the task stays in OPEN with its single PUBLISH entry throughout), with per-state / clear-all, normalized-storage, unparseable-rejection, and terminal-state checks on separate probe tasks outside the timed loop; single-step transition dispatch (benchTransition restoring the fixed OPEN snapshot \u2014 1 PUBLISH entry at the base instant \u2014 and dispatching one ACCEPT step pinned at BASE + 1s with quotedAmount 125, checked on every iteration for the one-step state advance OPEN -> ACCEPTED, exactly one appended entry, and a gap-free seq continuation, with an exhaustive pure-transition check over all 14 states x 16 events \u2014 23 legal edges returning their hand-pinned targets, every other pair throwing the exact invalid-transition message, including the illegal PAYOUT_COMPLETE dispatch from OPEN \u2014 asserted once outside the timed loop; transition-table pure object construction (transitionTable) with no arguments, checked on every iteration against the hand-pinned 23 edges written out in full in declaration order (every edge key order from, event, to; spot-checked against the transitionTableJson edge set via the shared pinned first, payout (index 16), and last edges), with the full edge set compared to the parsed JSON edge set edge for edge and a hand-pinned non-existent edge (DRAFT / PAYOUT_COMPLETE / PAID) confirmed absent from both once outside the timed loop; subscribe onError error routing (subscribe with 1 fixed throwing listener and a collecting onError hook) over the same full 8-dispatch lifecycle on a fresh task per iteration, self-checked per iteration that every dispatch succeeded, the history count and the onError report count both equal the dispatch count (8), every report carries the pinned listener message, and the first report's context is the hand-pinned PUBLISH DRAFT -> OPEN, with a throwing-onError swallowing probe and the exact non-function onError rejection (invalid subscribe: onError must be a function, got string, registering nothing) asserted once outside the timed loop; keyed hash-chain verification (verifyHistoryChain with auditSecret) over a fixed 8-entry HMAC-chained history under a pinned audit secret (the same lifecycle steps and fixed timestamps as the unkeyed fixture, chained in keyed mode), self-checked on every iteration for exactly true with the genesis and successor links pinned, with a wrong secret returning false, a detached tampered copy (the middle SUBMIT entry gaining a payoutAmount of 999) returning false, and the same keyed history verified without a secret returning false (fail-closed), each asserted once outside the timed loop; dispatch idempotency dedupe (dispatch with idempotencyKey) over a fresh task per iteration (one keyed PUBLISH under a pinned key appends exactly one entry and consumes the key, and the same event under the same key returns the current state and appends nothing — self-checked per iteration for both returns, the exactly-one-entry history with a gap-free seq, the consumed-key snapshot holding exactly the pinned key, and exactly one listener notification), with cross-event dedupe, a stale retry answering with the current state after the task moved on, a failed dispatch consuming no key (the corrected retry under the same key executes), and two keyless dispatches appending two entries, each asserted once outside the timed loop; payout webhook secret-rotation verification (verifyPayoutWebhook with { secrets: [new, old] } over the old-signed fixed webhook \u2014 the matching candidate is second, so every iteration pays one failed HMAC trial before the match \u2014 checked exactly true on every iteration, with an all-mismatch candidate pair pinned to false and an empty secrets array pinned to its exact configuration error, both once outside the timed loop); payout webhook Retry-After cap delivery (deliverPayoutWebhook through an injected fake fetch answering 429 with a pinned Retry-After: 30 hint then 200, with backoffMs 100, an injected recording sleep, and maxRetryDelayMs 5000 — checked on every iteration for result {ok: true, attempts: 2, status: 200}, exactly two captured calls with byte-identical signed bodies, and the recording sleep receiving exactly the clamped 5000 ms, with a no-hint 429 falling back to the 100 ms backoff base, a below-cap Retry-After: 2 hint honored exactly at 2000 ms, and a 500 carrying a Retry-After header ignored as a hint, each pinned once outside the timed loop); payout webhook jitterMs backoff delivery (deliverPayoutWebhook through an injected fake fetch answering 500 twice then 200, with backoffMs 100, maxAttempts 3, and an injected recording sleep — checked on every iteration for result {ok: true, attempts: 3, status: 200}, exactly three captured calls, the two jittered sleeps (jitterMs 1000) landing inside [100, 1100] and [200, 1200], and the zero-jitter delivery sleeping exactly [100, 200], with the exact jittered sleeps [100, 700] under a stubbed Math.random sequence [0, 0.5] pinned once outside the timed loop); dispatch requirePayoutRef enforcement (dispatch PAYOUT_COMPLETE with the pinned payoutRef on a fresh task constructed with { requirePayoutRef: true } and driven to PAYOUT_PENDING under fixed timestamps on every iteration — the rebuild cost is inside the timed region because the dispatch settles the task — checked on every iteration for the PAID return, the exactly-8-entry history, and the last entry's pinned seq / event / timestamp / payoutRef, with a ref-less dispatch on an enforced task pinned to the exact payout-reference-required error and untouched state and history, and a default task pinned to still settle without a reference, each once outside the timed loop); dispatch requireActor attribution enforcement (dispatch PAYOUT_COMPLETE with the pinned actor on a fresh task constructed with { requireActor: true } and driven to PAYOUT_PENDING under fixed timestamps on every iteration — the rebuild cost is inside the timed region because the dispatch settles the task — checked on every iteration for the PAID return, the exactly-8-entry history, and the last entry's pinned seq / event / timestamp / actor, with an actor-less dispatch on an enforced task pinned to the exact actor-required error and untouched state and history, and a default task pinned to still settle without an actor, each once outside the timed loop); dispatch expectedSeq optimistic-concurrency guard (dispatch START_CAPTURE with expectedSeq 2 on a fresh task driven under fixed timestamps to a pinned 2-entry ACCEPTED history on every iteration — the rebuild cost is inside the timed region because the guarded dispatch mutates the task — checked on every iteration for the CAPTURING return, the exactly-3-entry history, and the last entry's pinned seq / event / timestamp / actor, with a stale expectedSeq pinned to the exact dispatch-conflict error and byte-identical state and history, expectedSeq 0 on an empty history pinned to advance, illegal values -1 and 1.5 pinned to their exact configuration errors, and dispatch without expectedSeq pinned to behave unchanged, each once outside the timed loop); payout webhook AbortSignal pre-abort delivery (deliverPayoutWebhook through an injected counting fake fetch — immediate 200 if ever called, no network — with a pre-aborted external signal, checked on every iteration for the reported result {ok: false, attempts: 0, error: \"payout webhook delivery aborted\"} with no status and exactly zero fetch calls, with a non-AbortSignal signal value pinned to its exact configuration error and an unaborted signal pinned to the unchanged normal delivery, each once outside the timed loop); payout webhook maxAgeMs freshness-window verification (verifyPayoutWebhook with { maxAgeMs: 300000, now: at + 60s } over the fixed signed webhook — checked exactly true on every iteration, with a payload 1 ms past the window pinned to false, a payload exactly at the inclusive boundary pinned to true, and an illegal -1 maxAgeMs pinned to its exact configuration error, each once outside the timed loop); payout webhook maxFutureSkewMs future-skew verification (verifyPayoutWebhook with { maxFutureSkewMs: 300000, now: at \u2212 60s } over the fixed signed webhook \u2014 checked exactly true on every iteration, with a payload 1 ms beyond the window pinned to false, a payload exactly at the inclusive boundary pinned to true, the two-sided window with maxAgeMs pinned on all three sides (inside both bounds true, beyond the future bound false, beyond the age bound false), and an illegal -1 maxFutureSkewMs pinned to its exact configuration error, each once outside the timed loop); payout webhook strict verification (verifyPayoutWebhookStrict over the fixed signed webhook at the fixed signing clock — the recommended receiver path with all three gates on by default, the 5-minute maxAgeMs, the 60-second maxFutureSkewMs, and requireEventId, so the row measures the three default-value parses plus the gates on top of the signature-only verify — checked exactly true on every iteration, with a payload 1 ms past the strict 5-minute window pinned to false once outside the timed loop); dispatch maxDisputes dispute budget (dispatch DISPUTE with the pinned budget maxDisputes 1 on a fresh task driven under fixed timestamps to a pinned 6-entry REJECTED history on every iteration — the rebuild cost is inside the timed region because the dispatch spends the single budget unit — checked on every iteration for the DISPUTED return, the exactly-7-entry history, and the last entry's pinned seq / event / timestamp / actor, with a second DISPUTE after one full appeal round pinned to the exact dispute-budget-exhausted error and byte-identical state and history, a budget of 0 pinned to make the first DISPUTE throw at once, a task built without the option pinned to run repeated appeal rounds, a snapshot round-trip pinned to keep the budget exhausted, and illegal budgets -1 and 1.5 pinned to their exact invalid-option errors plus an illegal snapshot budget pinned to its exact invalid-snapshot error, each once outside the timed loop); dispatch maxResubmits retry budget (dispatch RESUBMIT with the pinned budget maxResubmits 2 on a fresh task driven under fixed timestamps to a pinned 6-entry REJECTED history on every iteration — the rebuild cost is inside the timed region because the dispatch spends one budget unit and advances the task to CAPTURING — checked on every iteration for the CAPTURING return, the exactly-7-entry history, and the last entry's pinned seq / event / timestamp / actor, with a third RESUBMIT after two full resubmit rounds pinned to the exact resubmit-budget-exhausted error and byte-identical state and history, a budget of 0 pinned to make the first RESUBMIT throw at once, a task built without the option pinned to run repeated resubmit rounds, and illegal budgets -1 and 1.5 pinned to their exact invalid-option errors plus an illegal snapshot budget pinned to its exact invalid-snapshot error, each once outside the timed loop); dispatch maxVisitsByState visit budget (dispatch RESUBMIT with the pinned budget maxVisitsByState { CAPTURING: 2 } on a fresh task driven under fixed timestamps to a pinned 6-entry REJECTED history on every iteration — the rebuild cost is inside the timed region because the dispatch spends the second CAPTURING visit and advances the task to CAPTURING — checked on every iteration for the CAPTURING return, the exactly-7-entry history, and the last entry's pinned seq / event / timestamp / actor, with a second RESUBMIT after one full resubmit round pinned to the exact state-visit-budget-exhausted error and byte-identical state and history, a budget of 1 pinned to make the first RESUBMIT throw at once because the first pass already spent the visit, a task built without the option pinned to run repeated resubmit rounds, and illegal budgets 0, -1 and 1.5 plus an unknown state and a non-object map pinned to their exact invalid-option errors plus an illegal snapshot budget pinned to its exact invalid-snapshot error, each once outside the timed loop); dispatch rolePolicy authorization (dispatch ACCEPT with the pinned allowlist \`ACCEPT: [\"reviewer\"]\` on a fresh task driven under fixed timestamps to a pinned 1-entry OPEN history on every iteration — the rebuild cost is inside the timed region because the authorized dispatch advances the task to ACCEPTED — checked on every iteration for the ACCEPTED return, the exactly-2-entry history, and the last entry's pinned seq / event / timestamp / actor, with an unauthorized actor (\"viewer\") pinned to the exact \`actor not authorized for ACCEPT: \"viewer\" is not in [reviewer]\` error and byte-identical state and history, a missing actor pinned to the exact \`actor not authorized for ACCEPT: policy requires an actor in [reviewer]\` error with the same untouched state and history, and a task built without a policy pinned to advance the same actorless ACCEPT unchanged (the pre-RBAC default), each once outside the timed loop); payout webhook timeoutMs timeout delivery (deliverPayoutWebhook through an injected hanging fake fetch \u2014 it never answers on its own and only settles when the per-attempt abort fires, no network \u2014 with timeoutMs pinned at 10 and maxAttempts 1, checked on every iteration for the reported result {ok: false, attempts: 1, error: \"webhook delivery timed out after 10ms\"} with no status and exactly one fetch call, with an illegal timeoutMs of 0 pinned to its exact configuration error (cannot deliver payout webhook: timeoutMs must be a positive number, got 0) with zero fetch calls and a generous timeoutMs of 5000 pinned to the unchanged immediate-200 delivery {ok: true, attempts: 1, status: 200}, each once outside the timed loop; honest limit: the timeout wait itself is the object under test, at its pinned short length of 10 ms, and no elapsed duration is asserted); policy snapshot round-trip (toJSON + JSON text + TaskLifecycle.fromJSON) over a fixed task (BENCH-522) driven under fixed timestamps to a pinned 10-entry REJECTED history while carrying a pinned rolePolicy (DISPUTE: [\"contributor\"], RESUBMIT: [\"contributor\"]) and finite budgets (maxResubmits 1 with 1 of 1 used, maxDisputes 2 with 0 used) — checked on every iteration for the restored state and history entry for entry, the history-derived used counts, the envelope's byte-identical rolePolicy and budget fields, and the re-export fixed point at the same byte length, with an unauthorized actor (\"intruder\") on the policy-covered DISPUTE pinned to the exact actor-not-authorized error and an authorized RESUBMIT pinned to the exact resubmit-budget-exhausted error (the budget is history-derived, so persistence does not reset it), each once outside the timed loop; dispatch explicit timestamp (dispatch START_CAPTURE with a pinned canonical ISO-8601 at injected verbatim into the history entry) on a fresh task driven under fixed timestamps to a pinned 2-entry ACCEPTED history on every iteration — the rebuild cost is inside the timed region because the timestamped dispatch advances the task to CAPTURING — checked on every iteration for the CAPTURING return, the exactly-3-entry history, and the last entry's pinned seq / event / timestamp (byte-identical to the injected BASE + 2s value) / actor, with a non-canonical at pinned to the exact invalid-dispatch-options error and byte-identical state and history once outside the timed loop; history getter defensive copy (one get history() call per iteration) on a fixed task (BENCH-HG) with a pinned 64-entry hash-chained history (PUBLISH / ACCEPT / START_CAPTURE / SUBMIT / BEGIN_REVIEW / REJECT, then 14 RESUBMIT rounds of RESUBMIT / SUBMIT / BEGIN_REVIEW / REJECT, then a final RESUBMIT / SUBMIT, ending in SUBMITTED) under fixed timestamps — the O(n) copy + per-entry Object.freeze tax the audit-immutability guarantee costs on every read, previously invisible inside the subscribe / replay / snapshot rows, which never isolated the getter itself — checked on every iteration for exactly 64 entries, the frozen array and frozen entries, content byte-identical to the fixture baseline, and consecutive calls never sharing entry references, with one-off push / splice / entry-field-write probes pinned to throw and to leave the internal history untouched once outside the timed loop (the same assertions the historyFreeze unit tests pin); SLA approaching-deadline screening (tasksApproachingDeadline) over a fixed batch of 6 tasks (in-window, upper-bound-inclusive, lower-bound-exclusive, overdue, no-deadline, and terminal-PAID) under one injected fixed now with a 24-hour window, self-checked on every iteration for the hand-pinned [AP-01, AP-02] selection with the overdue contrast [AP-03, AP-04] pinned once outside the timed loop; state-filter listing (tasksByState) over the fixed 12-task watchdog batch — the OPEN slice [WD-01, WD-02, WD-08, WD-12] in input order holding the same task objects, with the terminal-PAID contrast [WD-03] and the unknown-state fail-fast pinned once outside the timed loop; actor-filter listing (tasksByActor) over a fixed 6-task mixed-actor batch — the moderator slice [BENCH-ACTOR-01, BENCH-ACTOR-02, BENCH-ACTOR-04] in input order holding the same task objects, with the twice-touched task matching once, the anonymous and no-history tasks excluded, and the contributor contrast and empty-actor fail-fast pinned once outside the timed loop; minor-unit display formatting (formatMinorUnits) over the fixed 12-vector demo corpus — positive, zero, negative, -0 without a minus sign, large, and MAX_SAFE_INTEGER, plus the finance-pass total — self-checked per iteration against the demo's pinned strings, with a fractional input pinned to its exact fail-fast error once outside the timed loop; minor-unit conversion (toMinorUnits/fromMinorUnits) over the fixed 4-vector corpus — the finance-pass total 16349 major units ↔ 1634900 minor units, zero, a negative amount, and the 0.33 round-trip — plus the 0.333 nearest-cent rounding vector, self-checked per iteration in both directions, with a fractional minor input pinned to its exact fail-fast error once outside the timed loop; payout webhook delivery-header verification (deliverPayoutWebhook to a loopback server answering 500 then 200, backoffMs 0, no-op sleep, default fetch — checked on every iteration for result {ok: true, attempts: 2, status: 200}, exactly two captured requests, every attempt's Idempotency-Key and X-Event-Id both equal to the body eventId, and both bodies byte-identical to the signed body, with the captured X-Hub-Signature-256 pinned equal to the build-time signature and verifying over the captured body once outside the timed loop, pinning both headers outside signature coverage; honest limit: the row is local-HTTP-bound, not a measure of delivery logic overhead); payout webhook fan-out jitterMs backoff delivery (deliverPayoutWebhookToMany to 4 fixed endpoints, every endpoint answering 500 twice then 200, backoffMs 100, maxAttempts 3, jitterMs 1000 at the call level — checked on every iteration for every endpoint reporting {ok: true, attempts: 3, status: 200} with exactly 3 fetch calls and per-endpoint sleeps inside [100, 1100] and [200, 1200], and the zero-jitter control fan-out sleeping exactly [100, 200] per endpoint, with every endpoint's final call body carrying the shared eventId and verifying under its own secret pinned once outside the timed loop; honest limit: the exact jitter spread is pinned by the single-endpoint row, not here, because concurrent endpoints share the global Math.random and draw order is nondeterministic); next-task-deadline scheduling (nextTaskDeadline) over a fixed 8-task batch (the earliest future deadline anywhere in any task's SLA map wins — including deadlines on states the task has not reached yet — the 6-hour ACCEPTED deadline on BENCH-NTD-03 wins over the 12-hour tie that keeps input order, the at-now and overdue deadlines are not next, a terminal-state deadline on a live task never counts, a terminal task never qualifies, and a departed-state deadline counts but loses on lateness; the winner task also carries budgets, so the batch is mixed deadline/budget configuration), self-checked per iteration for the hand-pinned winner task, state, and deadline ISO string, with the all-excluded sub-batch pinned to undefined, the departed-state-only sub-batch pinned to its departed-state winner, and the tie-only sub-batch pinned to input order outside the timed loop; budget-usage reads (resubmitCount / disputeCount / visitCount(\"CAPTURING\")) on one fixed REJECTED task (12-entry history: one resubmit round and one appeal round under budgets maxResubmits 2 / maxDisputes 1 / maxVisitsByState { CAPTURING: 2 }), self-checked per iteration for the hand-pinned counts 1 / 1 / 2, with a further DISPUTE pinned to the exact budget-exhausted error and byte-identical state and history, and a fresh task pinned to 0 / 0 with the initial DRAFT visit already counted, outside the timed loop; ",
+  "Fixture: one task, full DRAFT -> PAID lifecycle (8 hash-chained audit entries); payout webhook HMAC-SHA256 with fixed secret/timestamp/eventId; NDJSON text exported from the same 8-entry history; reconciliation screening and totalPaidOut summary over a fixed batch of 12 PAID tasks (4 exact+ref, 4 mismatched+ref, 2 exact without ref, 2 mismatched without ref); totalQuoted summary over a fixed mixed batch of 10 tasks (6 PAID with quotes, 2 PAID without a quote, 2 non-PAID carrying quotes that contribute 0); payout webhook fan-out to 4 endpoints through an injected fake fetch (immediate 200, no network); payout webhook single-target delivery (deliverPayoutWebhook to 1 fixed endpoint through an injected fake fetch — immediate 200, no network, backoffMs 0 with an injected no-op sleep — checked for result {ok: true, attempts: 1, status: 200}, exactly one captured call, and a captured body byte-identical to the signed body whose X-Hub-Signature-256 equals the buildPayoutWebhook signature and verifies over the captured body on every iteration, with the persistent-500 reported exhaustion shape {ok: false, attempts: 3, status: 500, error: \"server responded with status 500\"} pinned once outside the timed loop); payout event dedupe duplicate hits cycling over 1,000 pre-recorded eventIds under a fixed injected clock; payout event dedupe read-only probe (PayoutEventDedupe.has) over a fixed capacity-3 dedupe with 2 pre-recorded ids under a fixed injected clock (60-second TTL), one measured op probing one of the three states in rotation — a live hit, an unseen id, and an id read exactly one TTL after its first sighting — self-checked per iteration for the verdict, with the probe's non-consumption and unmoved stats pinned outside the timed loop; payout event dedupe restore from a 1,000-entry JSON-round-tripped snapshot under the same fixed clock (all entries live at load, default TTL and capacity, observability counters restarting at zero); payout event dedupe snapshot export (PayoutEventDedupe.exportSnapshot) over a fixed 6-id dedupe under an injectable clock that advances only during fixture construction (60-second TTL, the first id expired at export time and 5 live ids with staggered first-seen times), self-checked on every iteration for the hand-pinned live entries in recorded order with the expired id absent, with a detached-copy mutation check and an empty-dedupe export check outside the timed loop; payout event dedupe clear (PayoutEventDedupe.clear) over a fresh 1,000-id dedupe rebuilt on every iteration under a fixed injected clock (1,000 first sightings plus 1 duplicate hit before the clear, so the reported numbers include the fixture-rebuild cost — prefill plus clear), self-checked on every iteration for an all-zero size and stats right after the clear and the first id recording as a new event again, with an empty-dedupe clear no-op check outside the timed loop; payout event dedupe stats (PayoutEventDedupe.stats) over a fixed 7-record dedupe under an injectable clock that advances only during fixture construction (60-second TTL, capacity 6 — one id LRU-evicted during construction and one id expired at the stats instant, 5 live ids), self-checked on every iteration for the hand-pinned snapshot {size: 5, hits: 1, misses: 7, evictions: 1} where size counts only the live ids, with a detached-copy mutation check and an empty-dedupe all-zero check outside the timed loop; payout event dedupe checkAndRecord miss/evict (PayoutEventDedupe.checkAndRecord) over a fresh capacity-100 dedupe rebuilt on every iteration under a fixed injected clock, recording a deterministic sequence of 250 brand-new ids on every pass (every call a first sighting, the 150 records beyond capacity forcing LRU evictions of the oldest surviving ids), self-checked on every iteration for the hand-pinned stats {size: 100, hits: 0, misses: 250, evictions: 150} with size pinned at capacity, with an oldest-surviving-id hit probe and an evicted-id-as-new-event probe outside the timed loop; batch payout webhook building over a fixed batch of 12 PAID tasks (settled as quoted, each with a payoutRef) under one shared timestamp with deterministic per-task eventIds from an injected factory; watchdog screening (expiredTasks / staleTasks) over a fixed batch of 12 mixed-state tasks (4 hand-counted expired, 4 hand-counted stale) under one injected fixed now with per-state dwell budgets, plus stuckTasks over a fixed batch of 40 mixed tasks (10 hand-counted stuck) under the same injected fixed now; watchdog execution (expireOverdueTasks / actOnStaleTasks with the default ABANDON action) over the same batch, rebuilt fresh on every iteration because the executors mutate their inputs (3 of 4 expire — the fourth is classified unexpirable with no error, backlog #1440 — 1 of 4 stale actions succeed, the rest fail in isolation); watchdog notify-only execution (actOnStaleTasks with a notify-only action) over the same batch, rebuilt fresh on every iteration for parity with the other executor rows even though the action dispatches nothing (self-checked per iteration for 4 notifications in batch order, every outcome acted with no audit entry, and byte-identical states and histories across the whole batch); watchdog subscribe execution (actOnStaleTasks with the default ABANDON action over the same batch, rebuilt fresh on every iteration, with a collecting listener subscribed to every task before the run — self-checked per iteration for exactly 1 notification, the WD-04 ABANDON ACCEPTED -> ABANDONED carrying its audit entry, because only WD-04 can be abandoned and the three failed attempts notify nobody; outside the timed loop, a notify-only action notifies nobody and an unsubscribed batch stays silent while WD-04 is still abandoned); watchdog subscribe expiry execution (expireOverdueTasks over the same batch, rebuilt fresh on every iteration, with a collecting listener subscribed to every task before the run — self-checked per iteration for exactly 3 notifications, the WD-01 / WD-10 / WD-12 EXPIREs each carrying its audit entry, because only those three can expire and the unexpirable WD-06 attempt notifies nobody; outside the timed loop, a failure-isolated batch notifies nobody for its stuck task while the rest still expires, and an unsubscribed batch stays silent while the executor still expires) payout Retry-After parsing (parsePayoutRetryAfter) over a fixed 11-value corpus (delay-seconds, future/past HTTP-dates, signed and garbage values, and absent values) under an injected fixed nowMs; payout mismatch judgement (payoutMismatch) over a fixed set of 5 tasks (settled exactly as quoted, settled for a different amount, missing quote, missing settled amount, and one non-PAID task) with fixed dispatch timestamps; allowed-events query (allowedEvents) over all 14 states with hand-written per-state expectations (terminal states PAID / SPLIT_SETTLED / ABANDONED / EXPIRED returning an empty list); standalone history parsing (parseHistory) over the same fixed 8-entry chained history (full validation — unknown-field fail-closed, gapless seq, from/to chain and hash-chain re-verification — without per-line JSON parsing, with a detached tampered copy rejected outside the timed loop); terminal-state judgement (isTerminal) over all 14 states with hand-written per-state truth values (only PAID / SPLIT_SETTLED / ABANDONED / EXPIRED returning true); transition-table JSON export (transitionTableJson) with no arguments, serialized as canonical JSON in declaration order, parsed back on every iteration to exactly the 23 snapshot-pinned edges with the first, payout, and last edges in place; state diagram generation (stateDiagram) with no arguments, rendered as a Mermaid stateDiagram-v2 block on every iteration to exactly the 28 hand-pinned lines with all 14 states present and the 23 snapshot-pinned edges in place; README diagram sync check (readmeDiagramInSync) with no arguments, reading only this repo's README.md on every iteration and returning true, the in-sync state pinned by the test suite; SLA overdue judgement (isOverdue) over a fixed corpus of 4 ACCEPTED tasks (already overdue, exactly at the deadline, not yet overdue, and no SLA deadline) under one injected fixed now, with hand-written per-task expectations pinning the inclusive deadline boundary; dispatch subscription notification (subscribe) with 1 fixed collecting listener over the same full 8-dispatch lifecycle on a fresh task per iteration, self-checked per iteration against the hand-written (event, from, to) sequence and the task's own history entry for entry, with unsubscribe and throwing-listener isolation checks outside the timed loop; JSON snapshot round-trip (toJSON + TaskLifecycle.fromJSON) over the same task's fixed 8-entry snapshot envelope (v 1, empty SLA deadlines, unlimited budgets so no budget fields in the envelope), self-checked per iteration against the hand-written expectations (restored state and history entry for entry, hashes included, history-derived used RESUBMIT / DISPUTE counts at 0 on both sides, re-export fixed point at the same serialized byte length), with a JSON text (stringify / parse) round-trip check outside the timed loop and two detached tampered copies (v rewritten to 2, one extra top-level field) rejected with their hand-pinned envelope errors outside the timed loop; event-sourced rebuild (TaskLifecycle.fromHistory) over the same fixed 8-entry history, self-checked per iteration for the rebuilt id and state and the full history entry for entry (hashes included, compared field-wise and through the canonical NDJSON serializer, because rehydration normalizes entry key order), with a detached tampered copy (PAYOUT_COMPLETE payoutAmount altered from 125 to 126) rejected with the hash-chain error outside the timed loop; hash-chain verification (verifyHistoryChain) over the same fixed 8-entry history, self-checked per iteration for the genesis link (the first entry's prevHash is GENESIS_PREV_HASH) and every successor link (each entry's prevHash equals its predecessor's hash), with a detached tampered copy (the middle SUBMIT entry gaining a payoutAmount of 999) returning false outside the timed loop; SLA deadline read (getSlaDeadline) over all 14 states on one fixed ACCEPTED task carrying deadlines for exactly two states (OPEN 2026-02-01T09:00:00.000Z and ACCEPTED 2026-03-01T09:00:00.000Z, the other twelve states returning undefined, and the no-argument form returning the current ACCEPTED state's deadline), self-checked per iteration against the hand-written per-state expectations, with an overwrite readback check on a separate probe task outside the timed loop; dispatch note length guard (MAX_NOTE_LENGTH) over a fixed 2-case corpus (a note of exactly 32768 characters accepted on a fresh task — OPEN with 1 history entry whose stored note length is 32768 — and a note of 32769 characters rejected with the hand-pinned length error, leaving a fresh task in DRAFT with 0 history entries), self-checked per iteration against the hand-written expectations cross-checked against the actor/note hardening tests, with the notes presented only by length and never printed; SLA deadline write (setSlaDeadline + clearSlaDeadline) as one write cycle on a shared fixed OPEN task (set the current state's deadline from a Date, overwrite it from an ISO string, then clear it — the clear restores the fixture's initial no-deadline state so the same task serves every iteration), self-checked per iteration against the hand-written read-backs (the set and overwritten deadlines read back exactly, the cleared state reads back undefined, and the task stays in OPEN with its single PUBLISH entry throughout), with per-state / clear-all, normalized-storage, unparseable-rejection, and terminal-state checks on separate probe tasks outside the timed loop; single-step transition dispatch (benchTransition restoring the fixed OPEN snapshot \u2014 1 PUBLISH entry at the base instant \u2014 and dispatching one ACCEPT step pinned at BASE + 1s with quotedAmount 125, checked on every iteration for the one-step state advance OPEN -> ACCEPTED, exactly one appended entry, and a gap-free seq continuation, with an exhaustive pure-transition check over all 14 states x 16 events \u2014 23 legal edges returning their hand-pinned targets, every other pair throwing the exact invalid-transition message, including the illegal PAYOUT_COMPLETE dispatch from OPEN \u2014 asserted once outside the timed loop; transition-table pure object construction (transitionTable) with no arguments, checked on every iteration against the hand-pinned 23 edges written out in full in declaration order (every edge key order from, event, to; spot-checked against the transitionTableJson edge set via the shared pinned first, payout (index 16), and last edges), with the full edge set compared to the parsed JSON edge set edge for edge and a hand-pinned non-existent edge (DRAFT / PAYOUT_COMPLETE / PAID) confirmed absent from both once outside the timed loop; subscribe onError error routing (subscribe with 1 fixed throwing listener and a collecting onError hook) over the same full 8-dispatch lifecycle on a fresh task per iteration, self-checked per iteration that every dispatch succeeded, the history count and the onError report count both equal the dispatch count (8), every report carries the pinned listener message, and the first report's context is the hand-pinned PUBLISH DRAFT -> OPEN, with a throwing-onError swallowing probe and the exact non-function onError rejection (invalid subscribe: onError must be a function, got string, registering nothing) asserted once outside the timed loop; keyed hash-chain verification (verifyHistoryChain with auditSecret) over a fixed 8-entry HMAC-chained history under a pinned audit secret (the same lifecycle steps and fixed timestamps as the unkeyed fixture, chained in keyed mode), self-checked on every iteration for exactly true with the genesis and successor links pinned, with a wrong secret returning false, a detached tampered copy (the middle SUBMIT entry gaining a payoutAmount of 999) returning false, and the same keyed history verified without a secret returning false (fail-closed), each asserted once outside the timed loop; dispatch idempotency dedupe (dispatch with idempotencyKey) over a fresh task per iteration (one keyed PUBLISH under a pinned key appends exactly one entry and consumes the key, and the same event under the same key returns the current state and appends nothing — self-checked per iteration for both returns, the exactly-one-entry history with a gap-free seq, the consumed-key snapshot holding exactly the pinned key, and exactly one listener notification), with cross-event dedupe, a stale retry answering with the current state after the task moved on, a failed dispatch consuming no key (the corrected retry under the same key executes), and two keyless dispatches appending two entries, each asserted once outside the timed loop; payout webhook secret-rotation verification (verifyPayoutWebhook with { secrets: [new, old] } over the old-signed fixed webhook \u2014 the matching candidate is second, so every iteration pays one failed HMAC trial before the match \u2014 checked exactly true on every iteration, with an all-mismatch candidate pair pinned to false and an empty secrets array pinned to its exact configuration error, both once outside the timed loop); payout webhook Retry-After cap delivery (deliverPayoutWebhook through an injected fake fetch answering 429 with a pinned Retry-After: 30 hint then 200, with backoffMs 100, an injected recording sleep, and maxRetryDelayMs 5000 — checked on every iteration for result {ok: true, attempts: 2, status: 200}, exactly two captured calls with byte-identical signed bodies, and the recording sleep receiving exactly the clamped 5000 ms, with a no-hint 429 falling back to the 100 ms backoff base, a below-cap Retry-After: 2 hint honored exactly at 2000 ms, and a 500 carrying a Retry-After header ignored as a hint, each pinned once outside the timed loop); payout webhook jitterMs backoff delivery (deliverPayoutWebhook through an injected fake fetch answering 500 twice then 200, with backoffMs 100, maxAttempts 3, and an injected recording sleep — checked on every iteration for result {ok: true, attempts: 3, status: 200}, exactly three captured calls, the two jittered sleeps (jitterMs 1000) landing inside [100, 1100] and [200, 1200], and the zero-jitter delivery sleeping exactly [100, 200], with the exact jittered sleeps [100, 700] under a stubbed Math.random sequence [0, 0.5] pinned once outside the timed loop); dispatch requirePayoutRef enforcement (dispatch PAYOUT_COMPLETE with the pinned payoutRef on a fresh task constructed with { requirePayoutRef: true } and driven to PAYOUT_PENDING under fixed timestamps on every iteration — the rebuild cost is inside the timed region because the dispatch settles the task — checked on every iteration for the PAID return, the exactly-8-entry history, and the last entry's pinned seq / event / timestamp / payoutRef, with a ref-less dispatch on an enforced task pinned to the exact payout-reference-required error and untouched state and history, and a default task pinned to still settle without a reference, each once outside the timed loop); dispatch requireActor attribution enforcement (dispatch PAYOUT_COMPLETE with the pinned actor on a fresh task constructed with { requireActor: true } and driven to PAYOUT_PENDING under fixed timestamps on every iteration — the rebuild cost is inside the timed region because the dispatch settles the task — checked on every iteration for the PAID return, the exactly-8-entry history, and the last entry's pinned seq / event / timestamp / actor, with an actor-less dispatch on an enforced task pinned to the exact actor-required error and untouched state and history, and a default task pinned to still settle without an actor, each once outside the timed loop); dispatch expectedSeq optimistic-concurrency guard (dispatch START_CAPTURE with expectedSeq 2 on a fresh task driven under fixed timestamps to a pinned 2-entry ACCEPTED history on every iteration — the rebuild cost is inside the timed region because the guarded dispatch mutates the task — checked on every iteration for the CAPTURING return, the exactly-3-entry history, and the last entry's pinned seq / event / timestamp / actor, with a stale expectedSeq pinned to the exact dispatch-conflict error and byte-identical state and history, expectedSeq 0 on an empty history pinned to advance, illegal values -1 and 1.5 pinned to their exact configuration errors, and dispatch without expectedSeq pinned to behave unchanged, each once outside the timed loop); payout webhook AbortSignal pre-abort delivery (deliverPayoutWebhook through an injected counting fake fetch — immediate 200 if ever called, no network — with a pre-aborted external signal, checked on every iteration for the reported result {ok: false, attempts: 0, error: \"payout webhook delivery aborted\"} with no status and exactly zero fetch calls, with a non-AbortSignal signal value pinned to its exact configuration error and an unaborted signal pinned to the unchanged normal delivery, each once outside the timed loop); payout webhook maxAgeMs freshness-window verification (verifyPayoutWebhook with { maxAgeMs: 300000, now: at + 60s } over the fixed signed webhook — checked exactly true on every iteration, with a payload 1 ms past the window pinned to false, a payload exactly at the inclusive boundary pinned to true, and an illegal -1 maxAgeMs pinned to its exact configuration error, each once outside the timed loop); payout webhook maxFutureSkewMs future-skew verification (verifyPayoutWebhook with { maxFutureSkewMs: 300000, now: at \u2212 60s } over the fixed signed webhook \u2014 checked exactly true on every iteration, with a payload 1 ms beyond the window pinned to false, a payload exactly at the inclusive boundary pinned to true, the two-sided window with maxAgeMs pinned on all three sides (inside both bounds true, beyond the future bound false, beyond the age bound false), and an illegal -1 maxFutureSkewMs pinned to its exact configuration error, each once outside the timed loop); payout webhook strict verification (verifyPayoutWebhookStrict over the fixed signed webhook at the fixed signing clock — the recommended receiver path with all three gates on by default, the 5-minute maxAgeMs, the 60-second maxFutureSkewMs, and requireEventId, so the row measures the three default-value parses plus the gates on top of the signature-only verify — checked exactly true on every iteration, with a payload 1 ms past the strict 5-minute window pinned to false once outside the timed loop); dispatch maxDisputes dispute budget (dispatch DISPUTE with the pinned budget maxDisputes 1 on a fresh task driven under fixed timestamps to a pinned 6-entry REJECTED history on every iteration — the rebuild cost is inside the timed region because the dispatch spends the single budget unit — checked on every iteration for the DISPUTED return, the exactly-7-entry history, and the last entry's pinned seq / event / timestamp / actor, with a second DISPUTE after one full appeal round pinned to the exact dispute-budget-exhausted error and byte-identical state and history, a budget of 0 pinned to make the first DISPUTE throw at once, a task built without the option pinned to run repeated appeal rounds, a snapshot round-trip pinned to keep the budget exhausted, and illegal budgets -1 and 1.5 pinned to their exact invalid-option errors plus an illegal snapshot budget pinned to its exact invalid-snapshot error, each once outside the timed loop); dispatch maxResubmits retry budget (dispatch RESUBMIT with the pinned budget maxResubmits 2 on a fresh task driven under fixed timestamps to a pinned 6-entry REJECTED history on every iteration — the rebuild cost is inside the timed region because the dispatch spends one budget unit and advances the task to CAPTURING — checked on every iteration for the CAPTURING return, the exactly-7-entry history, and the last entry's pinned seq / event / timestamp / actor, with a third RESUBMIT after two full resubmit rounds pinned to the exact resubmit-budget-exhausted error and byte-identical state and history, a budget of 0 pinned to make the first RESUBMIT throw at once, a task built without the option pinned to run repeated resubmit rounds, and illegal budgets -1 and 1.5 pinned to their exact invalid-option errors plus an illegal snapshot budget pinned to its exact invalid-snapshot error, each once outside the timed loop); dispatch maxVisitsByState visit budget (dispatch RESUBMIT with the pinned budget maxVisitsByState { CAPTURING: 2 } on a fresh task driven under fixed timestamps to a pinned 6-entry REJECTED history on every iteration — the rebuild cost is inside the timed region because the dispatch spends the second CAPTURING visit and advances the task to CAPTURING — checked on every iteration for the CAPTURING return, the exactly-7-entry history, and the last entry's pinned seq / event / timestamp / actor, with a second RESUBMIT after one full resubmit round pinned to the exact state-visit-budget-exhausted error and byte-identical state and history, a budget of 1 pinned to make the first RESUBMIT throw at once because the first pass already spent the visit, a task built without the option pinned to run repeated resubmit rounds, and illegal budgets 0, -1 and 1.5 plus an unknown state and a non-object map pinned to their exact invalid-option errors plus an illegal snapshot budget pinned to its exact invalid-snapshot error, each once outside the timed loop); dispatch rolePolicy authorization (dispatch ACCEPT with the pinned allowlist \`ACCEPT: [\"reviewer\"]\` on a fresh task driven under fixed timestamps to a pinned 1-entry OPEN history on every iteration — the rebuild cost is inside the timed region because the authorized dispatch advances the task to ACCEPTED — checked on every iteration for the ACCEPTED return, the exactly-2-entry history, and the last entry's pinned seq / event / timestamp / actor, with an unauthorized actor (\"viewer\") pinned to the exact \`actor not authorized for ACCEPT: \"viewer\" is not in [reviewer]\` error and byte-identical state and history, a missing actor pinned to the exact \`actor not authorized for ACCEPT: policy requires an actor in [reviewer]\` error with the same untouched state and history, and a task built without a policy pinned to advance the same actorless ACCEPT unchanged (the pre-RBAC default), each once outside the timed loop); payout webhook timeoutMs timeout delivery (deliverPayoutWebhook through an injected hanging fake fetch \u2014 it never answers on its own and only settles when the per-attempt abort fires, no network \u2014 with timeoutMs pinned at 10 and maxAttempts 1, checked on every iteration for the reported result {ok: false, attempts: 1, error: \"webhook delivery timed out after 10ms\"} with no status and exactly one fetch call, with an illegal timeoutMs of 0 pinned to its exact configuration error (cannot deliver payout webhook: timeoutMs must be a positive number, got 0) with zero fetch calls and a generous timeoutMs of 5000 pinned to the unchanged immediate-200 delivery {ok: true, attempts: 1, status: 200}, each once outside the timed loop; honest limit: the timeout wait itself is the object under test, at its pinned short length of 10 ms, and no elapsed duration is asserted); policy snapshot round-trip (toJSON + JSON text + TaskLifecycle.fromJSON) over a fixed task (BENCH-522) driven under fixed timestamps to a pinned 10-entry REJECTED history while carrying a pinned rolePolicy (DISPUTE: [\"contributor\"], RESUBMIT: [\"contributor\"]) and finite budgets (maxResubmits 1 with 1 of 1 used, maxDisputes 2 with 0 used) — checked on every iteration for the restored state and history entry for entry, the history-derived used counts, the envelope's byte-identical rolePolicy and budget fields, and the re-export fixed point at the same byte length, with an unauthorized actor (\"intruder\") on the policy-covered DISPUTE pinned to the exact actor-not-authorized error and an authorized RESUBMIT pinned to the exact resubmit-budget-exhausted error (the budget is history-derived, so persistence does not reset it), each once outside the timed loop; dispatch explicit timestamp (dispatch START_CAPTURE with a pinned canonical ISO-8601 at injected verbatim into the history entry) on a fresh task driven under fixed timestamps to a pinned 2-entry ACCEPTED history on every iteration — the rebuild cost is inside the timed region because the timestamped dispatch advances the task to CAPTURING — checked on every iteration for the CAPTURING return, the exactly-3-entry history, and the last entry's pinned seq / event / timestamp (byte-identical to the injected BASE + 2s value) / actor, with a non-canonical at pinned to the exact invalid-dispatch-options error and byte-identical state and history once outside the timed loop; history getter defensive copy (one get history() call per iteration) on a fixed task (BENCH-HG) with a pinned 64-entry hash-chained history (PUBLISH / ACCEPT / START_CAPTURE / SUBMIT / BEGIN_REVIEW / REJECT, then 14 RESUBMIT rounds of RESUBMIT / SUBMIT / BEGIN_REVIEW / REJECT, then a final RESUBMIT / SUBMIT, ending in SUBMITTED) under fixed timestamps — the O(n) copy + per-entry Object.freeze tax the audit-immutability guarantee costs on every read, previously invisible inside the subscribe / replay / snapshot rows, which never isolated the getter itself — checked on every iteration for exactly 64 entries, the frozen array and frozen entries, content byte-identical to the fixture baseline, and consecutive calls never sharing entry references, with one-off push / splice / entry-field-write probes pinned to throw and to leave the internal history untouched once outside the timed loop (the same assertions the historyFreeze unit tests pin); SLA approaching-deadline screening (tasksApproachingDeadline) over a fixed batch of 6 tasks (in-window, upper-bound-inclusive, lower-bound-exclusive, overdue, no-deadline, and terminal-PAID) under one injected fixed now with a 24-hour window, self-checked on every iteration for the hand-pinned [AP-01, AP-02] selection with the overdue contrast [AP-03, AP-04] pinned once outside the timed loop; state-filter listing (tasksByState) over the fixed 12-task watchdog batch — the OPEN slice [WD-01, WD-02, WD-08, WD-12] in input order holding the same task objects, with the terminal-PAID contrast [WD-03] and the unknown-state fail-fast pinned once outside the timed loop; actor-filter listing (tasksByActor) over a fixed 6-task mixed-actor batch — the moderator slice [BENCH-ACTOR-01, BENCH-ACTOR-02, BENCH-ACTOR-04] in input order holding the same task objects, with the twice-touched task matching once, the anonymous and no-history tasks excluded, and the contributor contrast and empty-actor fail-fast pinned once outside the timed loop; minor-unit display formatting (formatMinorUnits) over the fixed 12-vector demo corpus — positive, zero, negative, -0 without a minus sign, large, and MAX_SAFE_INTEGER, plus the finance-pass total — self-checked per iteration against the demo's pinned strings, with a fractional input pinned to its exact fail-fast error once outside the timed loop; minor-unit conversion (toMinorUnits/fromMinorUnits) over the fixed 4-vector corpus — the finance-pass total 16349 major units ↔ 1634900 minor units, zero, a negative amount, and the 0.33 round-trip — plus the 0.333 nearest-cent rounding vector, self-checked per iteration in both directions, with a fractional minor input pinned to its exact fail-fast error once outside the timed loop; payout webhook delivery-header verification (deliverPayoutWebhook to a loopback server answering 500 then 200, backoffMs 0, no-op sleep, default fetch — checked on every iteration for result {ok: true, attempts: 2, status: 200}, exactly two captured requests, every attempt's Idempotency-Key and X-Event-Id both equal to the body eventId, and both bodies byte-identical to the signed body, with the captured X-Hub-Signature-256 pinned equal to the build-time signature and verifying over the captured body once outside the timed loop, pinning both headers outside signature coverage; honest limit: the row is local-HTTP-bound, not a measure of delivery logic overhead); payout webhook fan-out jitterMs backoff delivery (deliverPayoutWebhookToMany to 4 fixed endpoints, every endpoint answering 500 twice then 200, backoffMs 100, maxAttempts 3, jitterMs 1000 at the call level — checked on every iteration for every endpoint reporting {ok: true, attempts: 3, status: 200} with exactly 3 fetch calls and per-endpoint sleeps inside [100, 1100] and [200, 1200], and the zero-jitter control fan-out sleeping exactly [100, 200] per endpoint, with every endpoint's final call body carrying the shared eventId and verifying under its own secret pinned once outside the timed loop; honest limit: the exact jitter spread is pinned by the single-endpoint row, not here, because concurrent endpoints share the global Math.random and draw order is nondeterministic); next-task-deadline scheduling (nextTaskDeadline) over a fixed 8-task batch (the earliest future deadline anywhere in any task's SLA map wins — including deadlines on states the task has not reached yet — the 6-hour ACCEPTED deadline on BENCH-NTD-03 wins over the 12-hour tie that keeps input order, the at-now and overdue deadlines are not next, a terminal-state deadline on a live task never counts, a terminal task never qualifies, and a departed-state deadline counts but loses on lateness; the winner task also carries budgets, so the batch is mixed deadline/budget configuration), self-checked per iteration for the hand-pinned winner task, state, and deadline ISO string, with the all-excluded sub-batch pinned to undefined, the departed-state-only sub-batch pinned to its departed-state winner, and the tie-only sub-batch pinned to input order outside the timed loop; budget-usage reads (resubmitCount / disputeCount / visitCount(\"CAPTURING\")) on one fixed REJECTED task (12-entry history: one resubmit round and one appeal round under budgets maxResubmits 2 / maxDisputes 1 / maxVisitsByState { CAPTURING: 2 }), self-checked per iteration for the hand-pinned counts 1 / 1 / 2, with a further DISPUTE pinned to the exact budget-exhausted error and byte-identical state and history, and a fresh task pinned to 0 / 0 with the initial DRAFT visit already counted, outside the timed loop; arbitration dispatch (dispatchArbitration approve/reject over a fixed DISPUTED task BENCH-ARB-001 + fixed 5-of-5 plain quorum, rebuilt per iteration, self-checked for the verdict and the ruling entry's event/from/to/timestamp/actor/evidence, with a below-threshold refusal pinned outside the timed loop); quorum threshold formation (createQuorum + approveSigned collecting five pre-signed Ed25519 votes to a 5-of-5 threshold under a fixed clock, self-checked for the verified count and vote order, with a short quorum and a foreign-context signature pinned outside the timed loop); quorum signed snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot / diffQuorumSnapshots over the fixed 5-vote signed quorum under a fixed secret with a fixed expiry — export pinned byte-identical to the pinned envelope, restore pinned through the JSON round-trip, diff pinned to exactly the fifth vote added — with a tampered envelope, a wrong secret, and an expired envelope pinned to their errors outside the timed loop); ",
 );
 console.log(`Iterations per op: ${ITERATIONS} (after ${WARMUP} warmup)`);
 console.log("");
@@ -15951,6 +16557,8 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "dispatch maxVisitsByState (visit budget, 2 CAPTURING visits)", ops: benchDispatchMaxVisitsByState() },
   { path: "dispatch rolePolicy (authorized ACCEPT dispatch)", ops: benchDispatchRolePolicy() },
   { path: "dispatch {at} (explicit timestamp)", ops: benchDispatchAt() },
+  { path: "dispatchArbitration approve (DISPUTED, 5/5 plain quorum, rebuilt fixture)", ops: benchDispatchArbitrationApprove() },
+  { path: "dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture)", ops: benchDispatchArbitrationReject() },
   { path: "replay (8-entry history)", ops: benchReplay() },
   { path: "fromHistory (8-entry history)", ops: benchFromHistory() },
   { path: "stateAt (3-entry history, 3 time-travel queries)", ops: benchStateAt() },
@@ -16021,6 +16629,10 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "TaskLifecycle restoreSignedSnapshot (8-entry history, JSON round-trip)", ops: benchTaskLifecycleRestoreSignedSnapshot() },
   { path: "PayoutWebhookOutbox exportSignedSnapshot (1,000-pair ledger)", ops: benchPayoutWebhookOutboxExportSignedSnapshot() },
   { path: "PayoutWebhookOutbox restoreSignedSnapshot (1,000-pair snapshot, JSON round-trip)", ops: benchPayoutWebhookOutboxRestoreSignedSnapshot() },
+  { path: "createQuorum + approveSigned (5 signed votes to threshold)", ops: benchCreateQuorumApproveSigned() },
+  { path: "Quorum exportSignedQuorumSnapshot (5-vote snapshot, fixed expiry)", ops: benchExportSignedQuorumSnapshot() },
+  { path: "Quorum restoreSignedQuorumSnapshot (5-vote envelope, JSON round-trip)", ops: benchRestoreSignedQuorumSnapshot() },
+  { path: "diffQuorumSnapshots (4-vote vs 5-vote snapshot)", ops: benchDiffQuorumSnapshots() },
   { path: "buildPayoutWebhooks (batch of 12 PAID tasks)", ops: benchBuildPayoutWebhooks() },
   { path: "expiredTasks (12 mixed-state tasks)", ops: benchExpiredTasks() },
   { path: "stuckTasks (40 mixed tasks, 10 stuck)", ops: benchStuckTasks() },
