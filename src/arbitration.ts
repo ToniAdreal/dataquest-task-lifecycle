@@ -9,10 +9,14 @@
  *
  * Honesty note: by default the quorum records caller-trust approvals
  * (plain `approve()` performs no signature verification — see README
- * FAQ); a signature-verified variant is a listed follow-up, not part
- * of this module. Either way there is no key management and no DAO
- * governance. This module wires the *count* to the *dispatch*; it does
- * not make plain approvals cryptographic.
+ * FAQ); `approveSigned()` verifies Ed25519 signatures when the caller
+ * registers public keys in `QuorumConfig.signerPublicKeys`, and the
+ * opt-in `opts.requireVerifiedApprovals` (backlog #1536) gates the
+ * dispatch on verified votes only. Either way there is no key
+ * management and no DAO governance, and a verified vote proves only
+ * that the signer held the key — signature authenticity, not
+ * arbitration fairness. This module wires the *count* to the
+ * dispatch; it does not make plain approvals cryptographic.
  */
 
 import {
@@ -54,17 +58,47 @@ export type ArbitrationOutcome = "approve" | "reject";
  *   mutation, no key consumed). The dispatch re-checks the same guard
  *   after the gate, so a seq that moved between the two checks still
  *   fails loudly instead of advancing a state the caller never saw.
+ * - `requireVerifiedApprovals`: gate on signature-verified votes only
+ *   (backlog #1536, mirroring escrow-state-machine-ts #1525). When
+ *   `true`, the quorum gate re-counts using the quorum's verified-only
+ *   view (`verifiedApprovalCount()` / `verifiedApprovals()` — same
+ *   expiry semantics as `hasQuorum()`) instead of `hasQuorum()` /
+ *   `approvalCount()` / `approvals()`: a below-threshold verified count
+ *   throws `arbitration requires quorum: <verified>/<threshold>
+ *   verified approvals` and the task is left untouched, and a
+ *   below-threshold rejection never consumes the `idempotencyKey`
+ *   (same as the plain gate). `hasQuorum()` / `approvalCount()` /
+ *   `approvals()` keep reporting the full count — the option changes
+ *   only what the gate requires, never what the quorum reports. A
+ *   duck-typed quorum without `verifiedApprovalCount()` /
+ *   `verifiedApprovals()` fails closed under this option instead of
+ *   being trusted on its plain count. Default `false` / omitted: the
+ *   historical behavior — verified and unverified approvals count
+ *   identically. The flag is consumed here and never forwarded to the
+ *   task dispatch (the dispatch rejects unknown option keys).
+ *   Verified means the signer held the key: it is signature
+ *   authenticity, not arbitration fairness, and it says nothing about
+ *   whether the outcome is just. Unlike escrow, this port's unsigned
+ *   restore keeps `verified: true` flags exactly as recorded, so a
+ *   restored quorum reads the restored verified count — the flag is
+ *   only as trustworthy as the snapshot itself (see
+ *   {@link QuorumSnapshot}).
  *
  * Validation is the dispatch's own: an invalid `at`/`actor`/
  * `evidence`/`idempotencyKey`/`expectedSeq` throws before anything is
  * appended. Note the guard ordering documented above — the quorum check
  * itself always runs before option validation, except for the
- * `expectedSeq` pre-check, which runs first by design.
+ * `expectedSeq` pre-check, which runs first by design, and the
+ * `requireVerifiedApprovals` type check, which runs before either gate
+ * (a non-boolean value reports its own error whatever the quorum
+ * state, because the value decides which gate runs at all).
  */
 export type ArbitrationDispatchOptions = Pick<
   DispatchOptions,
   "at" | "actor" | "evidence" | "idempotencyKey" | "expectedSeq"
->;
+> & {
+  requireVerifiedApprovals?: boolean;
+};
 
 const OUTCOME_EVENTS = {
   approve: "ARBITRATE_APPROVE",
@@ -98,6 +132,15 @@ const OUTCOME_EVENTS = {
  *   `arbitration requires quorum: <approvals>/<threshold> approvals` and
  *   the task's state and history are left unchanged — the failed gating
  *   never touches the audit log, and never consumes an idempotency key.
+ *   With `opts.requireVerifiedApprovals: true` the same shape is
+ *   re-counted on verified votes only (`verifiedApprovalCount()` /
+ *   `verifiedApprovals()`): a below-threshold verified count throws
+ *   `arbitration requires quorum: <verified>/<threshold> verified
+ *   approvals` instead. This module writes no quorum note onto the
+ *   audit entry (unlike escrow-state-machine-ts, which appends one):
+ *   `opts` carries no `note` field, so there is no note in which a
+ *   plain signer could be listed — the gate, not a note, is what
+ *   distinguishes verified from plain votes here.
  * - On success, dispatches `ARBITRATE_APPROVE` / `ARBITRATE_REJECT`
  *   and returns the new state.
  * - `opts` optionally forwards retry-safety metadata to that dispatch
@@ -110,7 +153,8 @@ const OUTCOME_EVENTS = {
  *   successful dispatch — the quorum gate below runs first, so a
  *   below-threshold rejection never "uses up" the key and the caller
  *   can gather approvals and retry with the same key. Omitting `opts`
- *   keeps the exact historical behavior.
+ *   keeps the exact historical behavior. `requireVerifiedApprovals`
+ *   is consumed by the gate and never forwarded to the dispatch.
  *
  * The task's own transition rules still apply: calling from a state
  * other than DISPUTED fails with the usual `invalid transition` error —
@@ -144,6 +188,20 @@ export function dispatchArbitration(
       `invalid dispatchArbitration: quorum must be a Quorum, got ${quorum === null ? "null" : typeof quorum}`,
     );
   }
+  // Verified-only gate (backlog #1536): the option decides which gate
+  // runs, so a non-boolean value is validated fail-fast before either
+  // gate — a below-threshold quorum with a bad value reports the value
+  // error, not the quorum error. The check sits after the shape guard
+  // above and before the expectedSeq pre-check below.
+  const requireVerified = opts?.requireVerifiedApprovals;
+  if (
+    requireVerified !== undefined &&
+    typeof requireVerified !== "boolean"
+  ) {
+    throw new Error(
+      `invalid dispatchArbitration: requireVerifiedApprovals must be a boolean, got ${typeof requireVerified}`,
+    );
+  }
   // expectedSeq pre-check (backlog #1509): the optimistic-concurrency
   // guard runs before the quorum gate, so a caller that pinned the seq
   // it read learns the task moved on instead of being told it lacks
@@ -168,10 +226,41 @@ export function dispatchArbitration(
       );
     }
   }
-  if (!quorum.hasQuorum()) {
+  if (requireVerified === true) {
+    // Verified-only gate: the threshold is re-counted on
+    // signature-verified votes only, with the same expiry semantics as
+    // hasQuorum() (the quorum's own verified views share the counted
+    // set) — the plain gate is skipped entirely, so a below-threshold
+    // verified count reports the verified error even when the plain
+    // count would also fail. A duck-typed quorum without those views
+    // fails closed here instead of being trusted on its plain count.
+    if (
+      typeof quorum.verifiedApprovalCount !== "function" ||
+      typeof quorum.verifiedApprovals !== "function"
+    ) {
+      throw new Error(
+        "invalid dispatchArbitration: quorum must provide verifiedApprovalCount() and verifiedApprovals() when requireVerifiedApprovals is set",
+      );
+    }
+    const verifiedCount = quorum.verifiedApprovalCount();
+    if (verifiedCount < quorum.threshold) {
+      throw new Error(
+        `arbitration requires quorum: ${verifiedCount}/${quorum.threshold} verified approvals`,
+      );
+    }
+  } else if (!quorum.hasQuorum()) {
     throw new Error(
       `arbitration requires quorum: ${quorum.approvalCount()}/${quorum.threshold} approvals`,
     );
   }
-  return task.dispatch(event, opts);
+  // `requireVerifiedApprovals` is consumed by the gate above and never
+  // forwarded: the dispatch rejects unknown option keys, so strip it
+  // before forwarding the rest. An empty remainder forwards as
+  // `undefined` to preserve the exact no-opts call shape.
+  const { requireVerifiedApprovals: _requireVerifiedApprovals, ...forwardOpts } =
+    opts ?? {};
+  return task.dispatch(
+    event,
+    Object.keys(forwardOpts).length === 0 ? undefined : forwardOpts,
+  );
 }

@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2413 tests, all local
+npm test   # 2425 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2937,7 +2937,22 @@ consumes an idempotency key, so the caller can gather approvals and
 retry with the same key. The task's own rules still apply: ruling
 from a state other than DISPUTED throws `invalid transition`, and a
 task built with `requireArbitrationEvidence: true` still refuses an
-unevidenced ruling through this entry point.
+unevidenced ruling through this entry point. The opt-in
+`opts.requireVerifiedApprovals: true` re-counts the gate on
+signature-verified votes only — `verifiedApprovalCount()` /
+`verifiedApprovals()`, the verified-only views of the counted set
+with the same expiry semantics as `hasQuorum()` — and a
+below-threshold verified count throws `arbitration requires quorum:
+<v>/<threshold> verified approvals` with the task untouched and the
+key unconsumed; a non-boolean value fails fast, and a duck-typed
+quorum without the verified views fails closed instead of being
+trusted on its plain count. The flag is consumed by the gate and
+never forwarded to the dispatch. Unlike escrow-state-machine-ts,
+this port's unsigned restore keeps `verified: true` flags exactly as
+recorded, so a restored quorum reads the restored verified count —
+the flag is only as trustworthy as the snapshot itself. A verified
+vote is signature authenticity, not arbitration fairness (see the
+honest caveat below).
 
 Signature-verified approvals are opt-in: register Ed25519 public
 keys in `signerPublicKeys` and collect votes with
@@ -3175,7 +3190,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2413 tests covering the happy path, reject→resubmit
+`npm test` runs 2425 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

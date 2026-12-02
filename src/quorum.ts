@@ -335,6 +335,35 @@ export interface Quorum {
    */
   approvals(): readonly string[];
   /**
+   * Number of distinct counted approvals whose latest entry is
+   * signature-verified (`verified: true`) — the verified-only view of
+   * {@link approvalCount}, with the same expiry semantics: an expired
+   * verified approval stops counting exactly when it stops counting
+   * for {@link approvalCount}. A plain `approve()` claim never counts
+   * here; an in-place upgrade via `approveSigned()` (same signer,
+   * still counting) moves the signer into this view without a fresh
+   * timestamp. Pure read: no new snapshot field, so `snapshot()` /
+   * {@link restoreQuorum} preserve it automatically — and, unlike
+   * escrow-state-machine-ts (whose unsigned restore drops the flags),
+   * this port's unsigned restore keeps `verified: true` flags exactly
+   * as recorded, so a restored quorum reads the restored verified
+   * count here: the flag is only as trustworthy as the snapshot
+   * itself, so restore only snapshots you trust, or use the signed
+   * envelope. Read by `dispatchArbitration` when its
+   * `requireVerifiedApprovals` option is on; `hasQuorum()` /
+   * {@link approvalCount} still report the full count, verified and
+   * unverified alike.
+   */
+  verifiedApprovalCount(): number;
+  /**
+   * Signer ids whose approvals currently count *and* are
+   * signature-verified, ordered by each signer's latest approval.
+   * The verified-only view of {@link approvals} — same ordering,
+   * same expiry exclusion, same restore caveat as
+   * {@link verifiedApprovalCount}.
+   */
+  verifiedApprovals(): readonly string[];
+  /**
    * Approval audit trail: who approved and when, in record order.
    * Returns a detached copy — mutating it cannot alter the quorum.
    * Unlike the counting views, the log never expires: expired approvals
@@ -697,6 +726,14 @@ function buildQuorum(
     },
     approvals(): readonly string[] {
       return countedApprovals().map((e) => e.signerId);
+    },
+    verifiedApprovalCount(): number {
+      return countedApprovals().filter((e) => e.verified === true).length;
+    },
+    verifiedApprovals(): readonly string[] {
+      return countedApprovals()
+        .filter((e) => e.verified === true)
+        .map((e) => e.signerId);
     },
     approvalLog(): ReadonlyArray<ApprovalLogEntry> {
       return log.map((e) => ({

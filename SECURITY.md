@@ -108,7 +108,20 @@ webhook signatures (`src/settlementWebhook.ts`).
   file fails closed; an optional `expiresAt` / `maxAgeMs` bounds
   the envelope's life (covered by the MAC, checked after it).
   `diffQuorumSnapshots(a, b)` compares two snapshots field by
-  field for audit review.
+  field for audit review. `dispatchArbitration` accepts the opt-in
+  `requireVerifiedApprovals: true` (backlog #1536), which re-counts
+  the gate on signature-verified votes only
+  (`verifiedApprovalCount()` / `verifiedApprovals()`, same expiry
+  semantics as `hasQuorum()`) — a below-threshold verified count
+  refuses with `arbitration requires quorum: <v>/<threshold> verified
+  approvals` and leaves the task untouched. The gate changes what is
+  *required*, not what a verified vote *means*: it is still signature
+  authenticity, not arbitration fairness, and a duck-typed quorum
+  without the verified views fails closed under the option instead of
+  being trusted on its plain count. Unlike escrow-state-machine-ts,
+  this port's unsigned restore keeps `verified: true` flags exactly as
+  recorded, so a restored quorum reads the restored verified count —
+  the flag is only as trustworthy as the snapshot itself.
 
 ### Enforced by the library (verifiable in `src/`)
 
