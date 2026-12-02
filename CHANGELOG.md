@@ -11,6 +11,24 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Payout-amount cap demo segment (2026-12-02, backlog #1530): the
+  `maxPayoutAmount` dispatch gate (#1512) now has a demo segment
+  between the exact-payout gate and the arbitration evidence gate.
+  DEMO-115 carries `maxPayoutAmount: 5000` and settles 4000 below
+  the cap into PAID; DEMO-116 carries the same cap, has its 6000
+  settlement refused with the verbatim cap error
+  (`payout amount exceeds maxPayoutAmount: PAYOUT_COMPLETE
+  payoutAmount 6000 exceeds maxPayoutAmount 5000`, state
+  PAYOUT_PENDING and history untouched at 7 entries), then settles
+  exactly 5000 — the boundary is inclusive. Both tasks are driven
+  to PAYOUT_PENDING under fixed literal timestamps (2026-04-04),
+  the segment asserts the hand-pinned contract in-process, and
+  `DemoResult` gains the payout-cap fields. The golden demo output
+  grows by 5 lines (1174 to 1179). `test/demo.test.ts` adds 2 cases
+  (2407 tests total), including an independent re-drive of the same
+  cap; mutation check: breaking the expected cap wording in an
+  isolated copy fails exactly the payout-cap case.
+
 - Quorum signed snapshot envelope + diff (2026-12-01, backlog #1527):
   `exportSignedQuorumSnapshot(quorum, secret, opts?)` /
   `restoreSignedQuorumSnapshot(config, envelope, secret, opts?)` /

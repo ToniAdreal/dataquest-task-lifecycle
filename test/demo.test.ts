@@ -50,6 +50,13 @@ import {
   DEMO_IDEMPOTENCY_HEADER_EVENT_ID,
   DEMO_IDEMPOTENCY_HEADER_NOW,
   DEMO_IDEMPOTENCY_HEADER_TASK_ID,
+  DEMO_PAYOUT_CAP,
+  DEMO_PAYOUT_CAP_BELOW,
+  DEMO_PAYOUT_CAP_OVER,
+  DEMO_PAYOUT_CAP_REJECT_REF,
+  DEMO_PAYOUT_CAP_REJECT_TASK_ID,
+  DEMO_PAYOUT_CAP_REF,
+  DEMO_PAYOUT_CAP_TASK_ID,
   DEMO_ROLE_POLICY,
   DEMO_ROTATION_NEW_SECRET,
   DEMO_ROTATION_OLD_SECRET,
@@ -1342,6 +1349,11 @@ Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, a
   DEMO-112 (requireExactPayout unset — the advisory default): the same underpayment (quoted 6000, paid 5900) lands in PAID; remainingOwed -> quoted 600000, paid 590000, remaining 10000 minor units (100.00 still owed)
   DEMO-112: isSettlementComplete -> true, but with { exact: true } -> false (the default reading only needs a recorded amount; the strict reading compares it to the quote)
 
+Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dispatch, exactly at the cap settles):
+  DEMO-115 (constructed with maxPayoutAmount: 5000): PAYOUT_COMPLETE payoutAmount 4000 -> PAID; history entries: 8 (below the cap — the settlement lands as an ordinary PAYOUT_COMPLETE)
+  DEMO-116 (constructed with maxPayoutAmount: 5000): PAYOUT_COMPLETE payoutAmount 6000 -> rejected: "payout amount exceeds maxPayoutAmount: PAYOUT_COMPLETE payoutAmount 6000 exceeds maxPayoutAmount 5000"; state after rejection: PAYOUT_PENDING, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
+  DEMO-116: PAYOUT_COMPLETE payoutAmount 5000 -> PAID; history entries: 8 (exactly at the cap settles — the boundary is inclusive)
+
 Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):
   DEMO-113 (constructed with requireArbitrationEvidence: true): ARBITRATE_APPROVE with no evidence -> rejected: "arbitration evidence required: dispatch("ARBITRATE_APPROVE") requires a non-empty evidence reference when requireArbitrationEvidence is enabled"; state after rejection: DISPUTED, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
   DEMO-113: ARBITRATE_APPROVE with evidence "review-notes#42" -> APPROVED; audit entry evidence -> "review-notes#42" (recorded verbatim on the ruling's history entry)
@@ -1349,7 +1361,7 @@ Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is 
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1174);
+  assert.equal(lines.length, 1179);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5208,7 +5220,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1174);
+  assert.equal(out.trimEnd().split("\n").length, 1179);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -13097,9 +13109,9 @@ test("demo exact-payout gate segment is deterministic: two runs print byte-ident
         "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
       ),
       // The slice ends before the blank line that opens the
-      // arbitration evidence gate segment that now closes the demo.
+      // payout-amount cap segment that now follows it.
       ls.indexOf(
-        "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
+        "Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dispatch, exactly at the cap settles):",
       ) - 1,
     );
   const a = await runDemo();
@@ -13120,6 +13132,151 @@ test("demo exact-payout gate segment is deterministic: two runs print byte-ident
   assert.equal(
     a.exactPayoutDefaultCompleteExact,
     b.exactPayoutDefaultCompleteExact,
+  );
+});
+
+test("demo shows the payout-amount cap segment in-process: a below-cap settlement lands, an over-cap settlement is refused with no trace, and exactly at the cap settles", async () => {
+  const {
+    payoutCapTask,
+    payoutCap,
+    payoutCapBelowAmount,
+    payoutCapRejectTask,
+    payoutCapRejectError,
+    payoutCapStateAfterReject,
+    payoutCapHistoryLengthAfterReject,
+    payoutCapBoundaryAmount,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // The below-cap task: constructed with the 5000 cap, settles
+  // 4000 into PAID (8 history entries — 7 to PAYOUT_PENDING
+  // plus the PAYOUT_COMPLETE).
+  assert.equal(payoutCap, DEMO_PAYOUT_CAP);
+  assert.equal(payoutCapBelowAmount, DEMO_PAYOUT_CAP_BELOW);
+  assert.equal(payoutCapTask.id, DEMO_PAYOUT_CAP_TASK_ID);
+  assert.equal(payoutCapTask.state, "PAID");
+  assert.equal(payoutCapTask.history.length, 8);
+  // Independent re-read through the library (not the demo's own
+  // fields): the only PAYOUT_COMPLETE entry carries 4000 with
+  // the pinned ref.
+  const belowCompletions = payoutCapTask.history.filter(
+    (entry) => entry.event === "PAYOUT_COMPLETE",
+  );
+  assert.equal(belowCompletions.length, 1);
+  assert.equal(belowCompletions[0]?.payoutAmount, DEMO_PAYOUT_CAP_BELOW);
+  assert.equal(belowCompletions[0]?.payoutRef, DEMO_PAYOUT_CAP_REF);
+
+  // The cap-reject task: the over-cap 6000 settlement is refused
+  // with the verbatim cap error (built here from the pinned
+  // constants and the gate's documented wording, never read off
+  // the demo's own field), state and history untouched; the
+  // at-cap 5000 settlement then lands in PAID.
+  assert.equal(payoutCapRejectTask.id, DEMO_PAYOUT_CAP_REJECT_TASK_ID);
+  assert.equal(
+    payoutCapRejectError,
+    `payout amount exceeds maxPayoutAmount: PAYOUT_COMPLETE payoutAmount ${DEMO_PAYOUT_CAP_OVER} exceeds maxPayoutAmount ${DEMO_PAYOUT_CAP}`,
+  );
+  assert.equal(payoutCapStateAfterReject, "PAYOUT_PENDING");
+  assert.equal(payoutCapHistoryLengthAfterReject, 7);
+  assert.equal(payoutCapBoundaryAmount, DEMO_PAYOUT_CAP);
+  assert.equal(payoutCapRejectTask.state, "PAID");
+  assert.equal(payoutCapRejectTask.history.length, 8);
+  const capCompletions = payoutCapRejectTask.history.filter(
+    (entry) => entry.event === "PAYOUT_COMPLETE",
+  );
+  assert.equal(capCompletions.length, 1);
+  assert.equal(capCompletions[0]?.payoutAmount, DEMO_PAYOUT_CAP);
+  assert.equal(capCompletions[0]?.payoutRef, DEMO_PAYOUT_CAP_REJECT_REF);
+  // An independent re-drive of the same cap reproduces the
+  // rejection — the demo segment is not self-certifying.
+  const crossCheck = new TaskLifecycle("cross-check", {
+    maxPayoutAmount: DEMO_PAYOUT_CAP,
+  });
+  for (const event of [
+    "PUBLISH",
+    "ACCEPT",
+    "START_CAPTURE",
+    "SUBMIT",
+    "BEGIN_REVIEW",
+    "APPROVE",
+    "REQUEST_PAYOUT",
+  ] as const) {
+    crossCheck.dispatch(event);
+  }
+  assert.equal(crossCheck.state, "PAYOUT_PENDING");
+  assert.equal(crossCheck.history.length, 7);
+  assert.throws(
+    () =>
+      crossCheck.dispatch("PAYOUT_COMPLETE", {
+        payoutAmount: DEMO_PAYOUT_CAP_OVER,
+      }),
+    (err: unknown) =>
+      err instanceof Error && err.message === payoutCapRejectError,
+    "the same cap rejects the same over-cap settlement outside the demo",
+  );
+  assert.equal(crossCheck.state, "PAYOUT_PENDING");
+  assert.equal(crossCheck.history.length, 7);
+  crossCheck.dispatch("PAYOUT_COMPLETE", {
+    payoutAmount: DEMO_PAYOUT_CAP,
+  });
+  assert.equal(crossCheck.state, "PAID");
+
+  // The segment follows the exact-payout gate segment (the
+  // arbitration evidence gate segment now closes the demo
+  // after it); its printed lines are pinned literals (every
+  // value is a fixed task id, amount, or verbatim error, so no
+  // normalization is needed).
+  const header =
+    "Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dispatch, exactly at the cap settles):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
+      ),
+    "payout-amount cap segment must follow the exact-payout gate segment",
+  );
+  assert.ok(
+    text.indexOf(
+      "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
+    ) > headerAt,
+    "arbitration evidence gate segment must follow the payout-amount cap segment",
+  );
+  for (const line of [
+    `  ${DEMO_PAYOUT_CAP_TASK_ID} (constructed with maxPayoutAmount: ${DEMO_PAYOUT_CAP}): PAYOUT_COMPLETE payoutAmount ${DEMO_PAYOUT_CAP_BELOW} -> ${payoutCapTask.state}; history entries: ${payoutCapTask.history.length} (below the cap — the settlement lands as an ordinary PAYOUT_COMPLETE)`,
+    `  ${DEMO_PAYOUT_CAP_REJECT_TASK_ID} (constructed with maxPayoutAmount: ${DEMO_PAYOUT_CAP}): PAYOUT_COMPLETE payoutAmount ${DEMO_PAYOUT_CAP_OVER} -> rejected: "${payoutCapRejectError}"; state after rejection: ${payoutCapStateAfterReject}, history entries: ${payoutCapHistoryLengthAfterReject} (nothing was appended — the gate is fail-fast, checked before the audit entry is written)`,
+    `  ${DEMO_PAYOUT_CAP_REJECT_TASK_ID}: PAYOUT_COMPLETE payoutAmount ${DEMO_PAYOUT_CAP} -> ${payoutCapRejectTask.state}; history entries: ${payoutCapRejectTask.history.length} (exactly at the cap settles — the boundary is inclusive)`,
+  ]) {
+    assert.ok(text.includes(line), `missing payout-amount cap line: ${line}`);
+  }
+});
+
+test("demo payout-amount cap segment is deterministic: two runs print byte-identical payout-cap lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dispatch, exactly at the cap settles):",
+      ),
+      // The slice ends before the blank line that opens the
+      // arbitration evidence gate segment that now closes the demo.
+      ls.indexOf(
+        "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
+      ) - 1,
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + below-cap landing + over-cap rejection + at-cap
+  // landing; every value is a pinned literal, so no
+  // normalization is needed.
+  assert.equal(segA.length, 4);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.equal(a.payoutCapRejectError, b.payoutCapRejectError);
+  assert.equal(a.payoutCapStateAfterReject, b.payoutCapStateAfterReject);
+  assert.equal(
+    a.payoutCapHistoryLengthAfterReject,
+    b.payoutCapHistoryLengthAfterReject,
   );
 });
 
@@ -13187,7 +13344,7 @@ test("demo shows the arbitration evidence gate segment in-process: an unevidence
   assert.equal(arbitrationEvidenceOtherEventTask.state, "DRAFT");
   assert.equal(arbitrationEvidenceOtherEventTask.history.length, 0);
 
-  // The segment closes the demo, after the exact-payout gate
+  // The segment closes the demo, after the payout-amount cap
   // segment; its printed lines are pinned literals (every value
   // is a fixed task id, evidence reference, or verbatim error,
   // so no normalization is needed).
