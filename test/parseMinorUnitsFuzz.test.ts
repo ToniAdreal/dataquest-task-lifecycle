@@ -286,7 +286,7 @@ function generateBadStrings(): string[] {
     "+12.34",
   ];
   for (let i = 0; i < 30; i++) {
-    bad.push(junk[Math.floor(rand() * junk.length)]);
+    bad.push(junk[Math.floor(rand() * junk.length)]!);
   }
   return bad;
 }

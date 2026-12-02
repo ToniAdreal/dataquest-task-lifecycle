@@ -53,15 +53,15 @@ describe("expireOverdueTasks at", () => {
       new Date("2026-05-15T12:00:00.000Z"),
     );
     assert.equal(results.length, 1);
-    assert.equal(results[0].expired, true);
-    assert.equal(results[0].error, undefined);
+    assert.equal(results[0]!.expired, true);
+    assert.equal(results[0]!.error, undefined);
     assert.equal(t.state, "EXPIRED");
     const last = t.history.at(-1)!;
     assert.deepEqual(
       [last.event, last.to, last.actor, last.at],
       ["EXPIRE", "EXPIRED", "system", "2026-05-15T12:00:00.000Z"],
     );
-    assert.equal(results[0].entry?.at, "2026-05-15T12:00:00.000Z");
+    assert.equal(results[0]!.entry?.at, "2026-05-15T12:00:00.000Z");
   });
 
   it("pins the EXPIRE audit timestamp from a canonical ISO string", () => {
@@ -69,7 +69,7 @@ describe("expireOverdueTasks at", () => {
     t.setSlaDeadline(PAST);
 
     const results = expireOverdueTasks([t], NOW, "2026-05-20T08:30:00.000Z");
-    assert.equal(results[0].expired, true);
+    assert.equal(results[0]!.expired, true);
     assert.equal(t.history.at(-1)!.at, "2026-05-20T08:30:00.000Z");
   });
 
@@ -78,13 +78,13 @@ describe("expireOverdueTasks at", () => {
     t.setSlaDeadline(PAST);
 
     const results = expireOverdueTasks([t], NOW);
-    assert.equal(results[0].expired, true);
+    assert.equal(results[0]!.expired, true);
     const last = t.history.at(-1)!;
     // The audit timestamp is the screening instant, verbatim —
     // never the wall clock, and never the pinned value a caller
     // would pass as an explicit `at`.
     assert.equal(last.at, NOW.toISOString());
-    assert.equal(results[0].entry?.at, NOW.toISOString());
+    assert.equal(results[0]!.entry?.at, NOW.toISOString());
     assert.notEqual(last.at, "2026-05-15T12:00:00.000Z");
   });
 
@@ -124,7 +124,7 @@ describe("expireOverdueTasks at", () => {
     t.setSlaDeadline(PAST);
 
     const results = expireOverdueTasks([t], NOW, "2026-05-01T09:00:00.000Z");
-    assert.equal(results[0].expired, true);
+    assert.equal(results[0]!.expired, true);
     assert.equal(t.history.at(-1)!.at, "2026-05-01T09:00:00.000Z");
   });
 
@@ -172,14 +172,14 @@ describe("actOnStaleTasks at", () => {
       new Date("2026-03-22T09:00:00.000Z"),
     );
     assert.equal(results.length, 1);
-    assert.equal(results[0].acted, true);
+    assert.equal(results[0]!.acted, true);
     assert.equal(t.state, "ABANDONED");
     const last = t.history.at(-1)!;
     assert.deepEqual(
       [last.event, last.to, last.actor, last.at],
       ["ABANDON", "ABANDONED", "system", "2026-03-22T09:00:00.000Z"],
     );
-    assert.equal(results[0].entry?.at, "2026-03-22T09:00:00.000Z");
+    assert.equal(results[0]!.entry?.at, "2026-03-22T09:00:00.000Z");
   });
 
   it("pins the default ABANDON audit timestamp from a canonical ISO string", () => {
@@ -192,7 +192,7 @@ describe("actOnStaleTasks at", () => {
       STALE_NOW,
       "2026-03-21T10:00:00.000Z",
     );
-    assert.equal(results[0].acted, true);
+    assert.equal(results[0]!.acted, true);
     assert.equal(t.history.at(-1)!.at, "2026-03-21T10:00:00.000Z");
   });
 
@@ -268,7 +268,7 @@ describe("actOnStaleTasks at", () => {
       STALE_NOW,
       "2026-03-01T00:00:00.000Z",
     );
-    assert.equal(results[0].acted, true);
+    assert.equal(results[0]!.acted, true);
     // The executor's at never leaks into a dispatch it does not make:
     // the entry carries the custom action's own timestamp and actor.
     const last = t.history.at(-1)!;
@@ -288,7 +288,7 @@ describe("actOnStaleTasks at", () => {
       STALE_NOW,
       "2026-03-05T09:00:00.000Z",
     );
-    assert.equal(results[0].acted, true);
+    assert.equal(results[0]!.acted, true);
     assert.equal(t.history.at(-1)!.at, "2026-03-05T09:00:00.000Z");
   });
 });

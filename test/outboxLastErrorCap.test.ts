@@ -38,7 +38,7 @@ test("overlong error is truncated to the cap with a marker", () => {
   const outbox = failedOutbox();
   const long = "x".repeat(MAX_OUTBOX_ERROR_LENGTH + 500);
   outbox.recordAttempt({ endpoint: ENDPOINT, eventId: EVENT, ok: false, error: long });
-  const [entry] = outbox.pending();
+  const entry = outbox.pending()[0]!;
   assert.equal(entry.lastError?.length, MAX_OUTBOX_ERROR_LENGTH);
   assert.equal(
     entry.lastError,
@@ -52,13 +52,13 @@ test("error one character over the cap is truncated, at the cap is not", () => {
   const outbox = failedOutbox();
   const over = "y".repeat(MAX_OUTBOX_ERROR_LENGTH + 1);
   outbox.recordAttempt({ endpoint: ENDPOINT, eventId: EVENT, ok: false, error: over });
-  const [entry] = outbox.pending();
+  const entry = outbox.pending()[0]!;
   assert.equal(entry.lastError?.length, MAX_OUTBOX_ERROR_LENGTH);
   assert.ok(entry.lastError?.endsWith(MARKER));
 
   const atCap = "z".repeat(MAX_OUTBOX_ERROR_LENGTH);
   outbox.recordAttempt({ endpoint: ENDPOINT, eventId: EVENT, ok: false, error: atCap });
-  const [refreshed] = outbox.pending();
+  const refreshed = outbox.pending()[0]!;
   assert.equal(refreshed.lastError, atCap);
   assert.ok(!refreshed.lastError?.endsWith(MARKER));
 });
@@ -71,7 +71,7 @@ test("short error is stored verbatim", () => {
     ok: false,
     error: "server responded with status 500",
   });
-  const [entry] = outbox.pending();
+  const entry = outbox.pending()[0]!;
   assert.equal(entry.lastError, "server responded with status 500");
 });
 
@@ -94,7 +94,7 @@ test("truncated lastError survives an unsigned snapshot round-trip", () => {
     JSON.parse(JSON.stringify(outbox.exportSnapshot())) as never,
     { maxAttempts: 3, now: () => 0 },
   );
-  const [entry] = restored.pending();
+  const entry = restored.pending()[0]!;
   assert.equal(entry.lastError, expected);
   assert.equal(entry.lastError?.length, MAX_OUTBOX_ERROR_LENGTH);
   assert.equal(entry.attempts, 1);
@@ -111,7 +111,7 @@ test("truncated lastError survives a signed snapshot round-trip", () => {
     "outbox-snapshot-secret",
     { maxAttempts: 3, now: () => 0 },
   );
-  const [entry] = restored.pending();
+  const entry = restored.pending()[0]!;
   assert.equal(entry.lastError, expected);
 });
 
@@ -126,7 +126,7 @@ test("truncation does not affect attempts counting or the dead-letter boundary",
     });
   }
   assert.equal(outbox.pending().length, 0);
-  const [dead] = outbox.deadLetter();
+  const dead = outbox.deadLetter()[0]!;
   assert.equal(dead.attempts, 3);
   assert.equal(dead.lastError?.length, MAX_OUTBOX_ERROR_LENGTH);
   assert.ok(dead.lastError?.endsWith(MARKER));
@@ -136,9 +136,9 @@ test("truncation does not affect attempts counting or the dead-letter boundary",
 test("a later short failure refreshes lastError without marker residue", () => {
   const outbox = failedOutbox();
   outbox.recordAttempt({ endpoint: ENDPOINT, eventId: EVENT, ok: false, error: "h".repeat(2000) });
-  assert.ok(outbox.pending()[0].lastError?.endsWith(MARKER));
+  assert.ok(outbox.pending()[0]!.lastError?.endsWith(MARKER));
   outbox.recordAttempt({ endpoint: ENDPOINT, eventId: EVENT, ok: false, error: "now a short one" });
-  const [entry] = outbox.pending();
+  const entry = outbox.pending()[0]!;
   assert.equal(entry.lastError, "now a short one");
   assert.equal(entry.attempts, 2);
 });

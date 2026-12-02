@@ -46,7 +46,7 @@ function rejectedTask(id: string): TaskLifecycle {
 
 function lastEntry(task: TaskLifecycle) {
   const history = task.history;
-  return history[history.length - 1];
+  return history[history.length - 1]!;
 }
 
 describe("expireOverdueTasks system-actor attribution (#550)", () => {
@@ -54,7 +54,7 @@ describe("expireOverdueTasks system-actor attribution (#550)", () => {
     const t = openTask("signed");
     t.setSlaDeadline(PAST);
 
-    const [result] = expireOverdueTasks([t], NOW);
+    const result = expireOverdueTasks([t], NOW)[0]!;
     assert.equal(result.expired, true);
     assert.ok(result.entry, "expected entry on success");
 
@@ -71,7 +71,7 @@ describe("expireOverdueTasks system-actor attribution (#550)", () => {
     stuck.setSlaDeadline(PAST);
     const before = JSON.stringify(stuck.history);
 
-    const [result] = expireOverdueTasks([stuck], NOW);
+    const result = expireOverdueTasks([stuck], NOW)[0]!;
     assert.equal(result.expired, false);
     assert.equal(result.unexpirable, true);
     assert.equal("error" in result, false);
@@ -104,7 +104,7 @@ describe("expireOverdueTasks system-actor attribution (#550)", () => {
     t.setSlaDeadline(PAST);
 
     const now = new Date(Date.now() + 1000);
-    const [abandoned] = actOnStaleTasks([t], undefined, { ACCEPTED: 0 }, now);
+    const abandoned = actOnStaleTasks([t], undefined, { ACCEPTED: 0 }, now)[0]!;
     assert.equal(abandoned.acted, true);
     assert.equal(lastEntry(t).event, "ABANDON");
     assert.equal(lastEntry(t).actor, "system");
@@ -113,7 +113,7 @@ describe("expireOverdueTasks system-actor attribution (#550)", () => {
     const twin = openTask("cross-check-expiry");
     twin.dispatch("ACCEPT", { actor: "contributor", at: ACCEPT_AT });
     twin.setSlaDeadline(PAST);
-    const [expired] = expireOverdueTasks([twin], now);
+    const expired = expireOverdueTasks([twin], now)[0]!;
     assert.equal(expired.expired, true);
     assert.equal(lastEntry(twin).event, "EXPIRE");
     assert.equal(lastEntry(twin).actor, "system");

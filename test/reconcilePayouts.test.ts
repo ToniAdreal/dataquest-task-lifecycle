@@ -68,10 +68,10 @@ test("reconcilePayouts: all five groups in one mixed batch, in input order", () 
     ["xfer-ledger-only"],
   );
   assert.equal(result.amountMismatch.length, 1);
-  assert.equal(result.amountMismatch[0].task, mismatchTask);
-  assert.equal(result.amountMismatch[0].ledger, ledger[1]);
-  assert.equal(result.amountMismatch[0].taskAmount, 90);
-  assert.equal(result.amountMismatch[0].ledgerAmount, 100);
+  assert.equal(result.amountMismatch[0]!.task, mismatchTask);
+  assert.equal(result.amountMismatch[0]!.ledger, ledger[1]);
+  assert.equal(result.amountMismatch[0]!.taskAmount, 90);
+  assert.equal(result.amountMismatch[0]!.ledgerAmount, 100);
   assert.deepEqual(
     result.unreconciled.map((t) => t.id),
     ["t-noref"],
@@ -146,14 +146,14 @@ test("reconcilePayouts: a shared reference is compared as a group, not per task"
   ]);
   assert.deepEqual(result.matched, []);
   assert.equal(result.amountMismatch.length, 2);
-  assert.equal(result.amountMismatch[0].task, ok);
-  assert.equal(result.amountMismatch[0].taskAmount, 30);
-  assert.equal(result.amountMismatch[0].ledgerAmount, 30);
-  assert.equal(result.amountMismatch[0].groupAmount, 61);
-  assert.equal(result.amountMismatch[1].task, bad);
-  assert.equal(result.amountMismatch[1].taskAmount, 31);
-  assert.equal(result.amountMismatch[1].ledgerAmount, 30);
-  assert.equal(result.amountMismatch[1].groupAmount, 61);
+  assert.equal(result.amountMismatch[0]!.task, ok);
+  assert.equal(result.amountMismatch[0]!.taskAmount, 30);
+  assert.equal(result.amountMismatch[0]!.ledgerAmount, 30);
+  assert.equal(result.amountMismatch[0]!.groupAmount, 61);
+  assert.equal(result.amountMismatch[1]!.task, bad);
+  assert.equal(result.amountMismatch[1]!.taskAmount, 31);
+  assert.equal(result.amountMismatch[1]!.ledgerAmount, 30);
+  assert.equal(result.amountMismatch[1]!.groupAmount, 61);
   assert.deepEqual(result.ledgerOnly, []);
 });
 

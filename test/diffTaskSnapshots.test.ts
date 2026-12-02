@@ -53,7 +53,7 @@ test("diffTaskSnapshots: one dispatch reports state change and the appended entr
   assert.equal(diff.historyAppended?.fromSeq, 1);
   assert.equal(diff.historyAppended?.toSeq, 1);
   assert.equal(diff.historyAppended?.entries.length, 1);
-  assert.equal(diff.historyAppended?.entries[0].event, "PUBLISH");
+  assert.equal(diff.historyAppended?.entries[0]!.event, "PUBLISH");
   assert.equal(diff.historyAppended?.entries[0].seq, 1);
   assert.equal(diff.payoutChanged, undefined);
   assert.equal(diff.slaChanged, undefined);
@@ -90,7 +90,7 @@ test("diffTaskSnapshots: payout completion reports payout change from undefined"
     to: "PAID",
   });
   assert.deepEqual(diff.payoutChanged, { from: undefined, to: 250 });
-  assert.equal(diff.historyAppended?.entries[0].event, "PAYOUT_COMPLETE");
+  assert.equal(diff.historyAppended?.entries[0]!.event, "PAYOUT_COMPLETE");
 });
 
 test("diffTaskSnapshots: a PAYOUT_COMPLETE without an amount leaves payout undefined", () => {
@@ -161,7 +161,7 @@ test("diffTaskSnapshots: a rewritten history entry throws a divergence error", (
   const task = toApproved("t-rewrite");
   const before = task.toJSON();
   const after = cloneSnapshot(task.toJSON());
-  after.history[0].note = "rewritten after the fact";
+  after.history[0]!.note = "rewritten after the fact";
   assert.throws(
     () => diffTaskSnapshots(before, after),
     /snapshot diff failed: history of task "t-rewrite" diverged at entry 1/,
@@ -184,7 +184,7 @@ test("diffTaskSnapshots: an appended entry that breaks seq continuity throws", (
   task.dispatch("PUBLISH", { actor: "researcher" });
   const before = task.toJSON();
   const after = cloneSnapshot(task.toJSON());
-  const last = after.history[after.history.length - 1];
+  const last = after.history[after.history.length - 1]!;
   after.history.push({ ...last, seq: last.seq + 2 });
   assert.throws(
     () => diffTaskSnapshots(before, after),
@@ -211,11 +211,11 @@ test("diffTaskSnapshots: pure — inputs untouched and returned entries are copi
   const diff = diffTaskSnapshots(before, after);
   assert.equal(JSON.stringify(before), beforeJson);
   assert.equal(JSON.stringify(after), afterJson);
-  const entry = diff.historyAppended!.entries[0];
+  const entry = diff.historyAppended!.entries[0]!;
   entry.note = "mutated by the caller";
-  assert.equal(after.history[0].note, undefined);
+  assert.equal(after.history[0]!.note, undefined);
   assert.deepEqual(
-    diffTaskSnapshots(before, after).historyAppended?.entries[0].note,
+    diffTaskSnapshots(before, after).historyAppended?.entries[0]!.note,
     undefined,
   );
 });

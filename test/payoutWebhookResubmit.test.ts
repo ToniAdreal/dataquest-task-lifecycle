@@ -254,7 +254,7 @@ describe("payout webhook x resubmit", () => {
     const result = await deliverPayoutWebhook(URL, webhook, { fetchImpl });
     assert.deepEqual(result, { ok: true, attempts: 1, status: 200 });
     assert.equal(calls.length, 1);
-    const [call] = calls;
+    const call = calls[0]!;
     assert.equal(bodyOf(call), JSON.stringify(webhook.payload));
     assert.equal(
       String(new Headers(call.init.headers).get("x-event-id")),

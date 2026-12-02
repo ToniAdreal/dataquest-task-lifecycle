@@ -73,7 +73,7 @@ function routerFetch(scripts: Record<string, Response[]>): {
     assert.ok(script, `unexpected fetch to ${url}`);
     const n = seen.get(url) ?? 0;
     seen.set(url, n + 1);
-    const step = script[Math.min(n, script.length - 1)];
+    const step = script[Math.min(n, script.length - 1)]!;
     // Fresh Response per call: a Response body can only be consumed once.
     return new Response(step.body, { status: step.status, headers: step.headers });
   };
@@ -134,11 +134,11 @@ test("fan-out 429 Retry-After: 30 is clamped to the call-level maxRetryDelayMs; 
   assert.deepEqual(delays, [5000]);
   // Same logical event across the fan-out.
   assert.equal(
-    JSON.parse(String(callsTo(URL_A)[0].init.body)).eventId,
+    JSON.parse(String(callsTo(URL_A)[0]!.init.body)).eventId,
     "evt-fanout-retrycap-1",
   );
   assert.equal(
-    JSON.parse(String(callsTo(URL_B)[0].init.body)).eventId,
+    JSON.parse(String(callsTo(URL_B)[0]!.init.body)).eventId,
     "evt-fanout-retrycap-1",
   );
 });

@@ -83,14 +83,14 @@ test("expireOverdueSubscribe: successful expiry notifies exactly once with the a
   t.setSlaDeadline(PAST);
   const { calls } = collect(t);
 
-  const [result] = expireOverdueTasks([t], NOW);
+  const result = expireOverdueTasks([t], NOW)[0]!;
 
   assert.equal(result.expired, true);
   assert.equal(result.error, undefined);
   assert.equal(t.state, "EXPIRED");
   assert.equal(t.history.length, 2);
   assert.equal(calls.length, 1);
-  const [event, from, to, entry] = calls[0];
+  const [event, from, to, entry] = calls[0]!;
   assert.equal(event, "EXPIRE");
   assert.equal(from, "OPEN");
   assert.equal(to, "EXPIRED");
@@ -132,11 +132,11 @@ test("expireOverdueSubscribe: batch notifies only the attempted tasks, each once
   assert.equal(results.length, 2);
   assert.ok(results.every((r) => r.expired));
   assert.equal(a.calls.length, 1);
-  assert.equal(a.calls[0][0], "EXPIRE");
-  assert.equal(a.calls[0][2], "EXPIRED");
+  assert.equal(a.calls[0]![0], "EXPIRE");
+  assert.equal(a.calls[0]![2], "EXPIRED");
   assert.equal(b.calls.length, 1);
-  assert.equal(b.calls[0][0], "EXPIRE");
-  assert.equal(b.calls[0][2], "EXPIRED");
+  assert.equal(b.calls[0]![0], "EXPIRE");
+  assert.equal(b.calls[0]![2], "EXPIRED");
   // Untouched tasks produce no result entry and no notification.
   assert.equal(c.calls.length, 0);
   assert.equal(d.calls.length, 0);
@@ -171,8 +171,8 @@ test("expireOverdueSubscribe: failure-isolated task notifies nobody and the batc
   assert.equal(byId(results, "t-after-stuck").expired, true);
   assert.equal(expirable.state, "EXPIRED");
   assert.equal(a.calls.length, 1);
-  assert.equal(a.calls[0][0], "EXPIRE");
-  assert.equal(a.calls[0][3].actor, "system");
+  assert.equal(a.calls[0]![0], "EXPIRE");
+  assert.equal(a.calls[0]![3].actor, "system");
 });
 
 test("expireOverdueSubscribe: unsubscribed listener stays silent while the executor still expires", () => {
@@ -184,7 +184,7 @@ test("expireOverdueSubscribe: unsubscribed listener stays silent while the execu
   unsub();
   assert.equal(t.listenerCount, 0);
 
-  const [result] = expireOverdueTasks([t], NOW);
+  const result = expireOverdueTasks([t], NOW)[0]!;
 
   assert.equal(result.expired, true);
   assert.equal(t.state, "EXPIRED");
@@ -200,12 +200,12 @@ test("expireOverdueSubscribe: a throwing listener does not break the executor ac
   });
   const peer = collect(t);
 
-  const [result] = expireOverdueTasks([t], NOW);
+  const result = expireOverdueTasks([t], NOW)[0]!;
 
   assert.equal(result.expired, true);
   assert.equal(t.state, "EXPIRED");
   assert.equal(t.history.length, 2);
   assert.equal(peer.calls.length, 1);
-  assert.equal(peer.calls[0][0], "EXPIRE");
-  assert.equal(peer.calls[0][2], "EXPIRED");
+  assert.equal(peer.calls[0]![0], "EXPIRE");
+  assert.equal(peer.calls[0]![2], "EXPIRED");
 });

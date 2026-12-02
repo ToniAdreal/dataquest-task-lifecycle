@@ -113,9 +113,9 @@ test("a dead-lettered pair stays capped at maxAttempts but refreshes last failur
 
   const dead = outbox.deadLetter();
   assert.equal(dead.length, 1);
-  assert.equal(dead[0].attempts, 3);
-  assert.equal(dead[0].lastError, "still down");
-  assert.equal(dead[0].lastAt, 1_005_000);
+  assert.equal(dead[0]!.attempts, 3);
+  assert.equal(dead[0]!.lastError, "still down");
+  assert.equal(dead[0]!.lastAt, 1_005_000);
   assert.equal(outbox.size, 1);
 });
 
@@ -354,23 +354,23 @@ test("explicit at wins over the clock; returned entries are detached copies", ()
     error: "boom",
     at: 42,
   });
-  assert.equal(outbox.pending()[0].lastAt, 42);
+  assert.equal(outbox.pending()[0]!.lastAt, 42);
 
   const listed = outbox.pending();
-  listed[0].attempts = 99;
-  listed[0].lastError = "tampered";
-  assert.equal(outbox.pending()[0].attempts, 1);
-  assert.equal(outbox.pending()[0].lastError, "boom");
+  listed[0]!.attempts = 99;
+  listed[0]!.lastError = "tampered";
+  assert.equal(outbox.pending()[0]!.attempts, 1);
+  assert.equal(outbox.pending()[0]!.lastError, "boom");
 
   const snapshot = outbox.exportSnapshot();
-  snapshot.entries[0].attempts = 99;
-  assert.equal(outbox.pending()[0].attempts, 1);
+  snapshot.entries[0]!.attempts = 99;
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("a failure without error or status records with no lastError", () => {
   const outbox = new PayoutWebhookOutbox();
   outbox.recordAttempt({ endpoint: A, eventId: EVT_1, ok: false });
-  const [entry] = outbox.pending();
+  const entry = outbox.pending()[0]!;
   assert.equal(entry.attempts, 1);
   assert.equal(entry.lastError, undefined);
   assert.equal(typeof entry.lastAt, "number");

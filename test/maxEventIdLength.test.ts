@@ -226,29 +226,29 @@ test("batch: an overlong factory eventId fails only that task", () => {
   const factoryValues = ["evt-batch-1", overlongId, "evt-batch-3"];
   let i = 0;
   const results = buildPayoutWebhooks(tasks, SECRET, {
-    eventIdFactory: () => factoryValues[i++],
+    eventIdFactory: () => factoryValues[i++]!,
   });
   assert.equal(results.length, 3);
-  assert.equal(results[0].webhook?.payload.eventId, "evt-batch-1");
+  assert.equal(results[0]!.webhook?.payload.eventId, "evt-batch-1");
   assert.match(
-    results[1].error ?? "",
+    results[1]!.error ?? "",
     /cannot build payout webhook: 'eventId' must be at most 256 characters, got 257 for task evcap-11b/,
   );
-  assert.equal(results[1].webhook, undefined);
-  assert.equal(results[2].webhook?.payload.eventId, "evt-batch-3");
+  assert.equal(results[1]!.webhook, undefined);
+  assert.equal(results[2]!.webhook?.payload.eventId, "evt-batch-3");
   // The surviving webhooks are real signed payloads, not stubs.
   assert.equal(
     verifyPayoutWebhook(
-      results[0].webhook!.payload,
-      results[0].webhook!.signature,
+      results[0]!.webhook!.payload,
+      results[0]!.webhook!.signature,
       SECRET,
     ),
     true,
   );
   assert.equal(
     verifyPayoutWebhook(
-      results[2].webhook!.payload,
-      results[2].webhook!.signature,
+      results[2]!.webhook!.payload,
+      results[2]!.webhook!.signature,
       SECRET,
     ),
     true,

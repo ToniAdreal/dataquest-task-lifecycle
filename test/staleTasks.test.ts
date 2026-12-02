@@ -218,7 +218,7 @@ test("staleTasks: now parameter and default real clock", () => {
   // 10 days old: stale at the pinned NOW...
   assert.equal(staleTasks([task], budget, NOW).length, 1);
   // ...but not stale when viewed from a week after creation.
-  const earlier = new Date(task.history[0].at);
+  const earlier = new Date(task.history[0]!.at);
   assert.equal(
     staleTasks([task], budget, new Date(earlier.getTime() + 2 * DAY)).length,
     0,

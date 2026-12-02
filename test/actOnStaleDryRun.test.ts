@@ -124,8 +124,8 @@ describe("actOnStaleTasks dry run", () => {
       results.map((r) => [r.task.id, r.acted, r.wouldAct]),
       [["stale", false, true]],
     );
-    assert.equal("error" in results[0], false);
-    assert.equal("entry" in results[0], false);
+    assert.equal("error" in results[0]!, false);
+    assert.equal("entry" in results[0]!, false);
     assert.equal(stale.state, beforeState);
     assert.deepEqual(stale.history, beforeHistory);
   });
@@ -363,7 +363,7 @@ describe("actOnStaleTasks dry run", () => {
       results.map((r) => [r.task.id, r.acted, r.wouldAct]),
       [["submitted", false, true]],
     );
-    assert.equal("error" in results[0], false);
+    assert.equal("error" in results[0]!, false);
     assert.equal(submitted.state, "SUBMITTED");
     assert.equal(submitted.history.length, 4);
   });
@@ -414,8 +414,8 @@ describe("actOnStaleTasks dry run", () => {
       { dryRun: false },
     );
     assert.deepEqual(seen, ["stale"]);
-    assert.equal(results[0].acted, true);
-    assert.equal("wouldAct" in results[0], false);
+    assert.equal(results[0]!.acted, true);
+    assert.equal("wouldAct" in results[0]!, false);
   });
 
   it("{} opts behaves exactly like the live run", () => {
@@ -432,8 +432,8 @@ describe("actOnStaleTasks dry run", () => {
       {},
     );
     assert.deepEqual(seen, ["stale"]);
-    assert.equal(results[0].acted, true);
-    assert.equal("wouldAct" in results[0], false);
+    assert.equal(results[0]!.acted, true);
+    assert.equal("wouldAct" in results[0]!, false);
   });
 
   it("dry run sends zero subscription notifications; the live run notifies", () => {
@@ -450,10 +450,10 @@ describe("actOnStaleTasks dry run", () => {
       undefined,
       { dryRun: true },
     );
-    assert.equal(dry[0].wouldAct, true);
+    assert.equal(dry[0]!.wouldAct, true);
     assert.deepEqual(notified, []);
     const live = actOnStaleTasks([stale], undefined, BUDGET, NOW);
-    assert.equal(live[0].acted, true);
+    assert.equal(live[0]!.acted, true);
     assert.deepEqual(notified, ["ABANDON"]);
   });
 });

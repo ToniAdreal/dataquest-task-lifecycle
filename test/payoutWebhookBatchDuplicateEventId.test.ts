@@ -64,21 +64,21 @@ test("a fixed-value factory signs only the first entry; the second is a per-entr
     { now: NOW, eventIdFactory: () => "evt-fixed" },
   );
   assert.equal(results.length, 2);
-  assert.equal(results[0].taskId, "task-1");
-  assert.ok(results[0].webhook);
-  assert.equal(results[0].webhook.payload.eventId, "evt-fixed");
+  assert.equal(results[0]!.taskId, "task-1");
+  assert.ok(results[0]!.webhook);
+  assert.equal(results[0]!.webhook.payload.eventId, "evt-fixed");
   assert.equal(
     verifyPayoutWebhook(
-      results[0].webhook.payload,
-      results[0].webhook.signature,
+      results[0]!.webhook.payload,
+      results[0]!.webhook.signature,
       SECRET,
     ),
     true,
   );
   // The duplicate is never signed: no webhook, only the error.
-  assert.equal(results[1].taskId, "task-2");
-  assert.equal(results[1].webhook, undefined);
-  assert.equal(results[1].error, DUPLICATE_ERROR);
+  assert.equal(results[1]!.taskId, "task-2");
+  assert.equal(results[1]!.webhook, undefined);
+  assert.equal(results[1]!.error, DUPLICATE_ERROR);
 });
 
 test("later entries are still attempted after a duplicate", () => {
@@ -96,14 +96,14 @@ test("later entries are still attempted after a duplicate", () => {
   );
   assert.equal(factoryCalls, 3);
   assert.equal(results.length, 3);
-  assert.ok(results[0].webhook);
-  assert.equal(results[1].error, DUPLICATE_ERROR);
-  assert.ok(results[2].webhook);
-  assert.equal(results[2].webhook.payload.eventId, "evt-third");
+  assert.ok(results[0]!.webhook);
+  assert.equal(results[1]!.error, DUPLICATE_ERROR);
+  assert.ok(results[2]!.webhook);
+  assert.equal(results[2]!.webhook.payload.eventId, "evt-third");
   assert.equal(
     verifyPayoutWebhook(
-      results[2].webhook.payload,
-      results[2].webhook.signature,
+      results[2]!.webhook.payload,
+      results[2]!.webhook.signature,
       SECRET,
     ),
     true,
@@ -118,21 +118,21 @@ test("a failed build never claims its eventId, so a later task may reuse it", ()
   );
   assert.equal(results.length, 2);
   // The OPEN task fails on its own state, not on the eventId.
-  assert.equal(results[0].taskId, "task-open");
-  assert.equal(results[0].webhook, undefined);
+  assert.equal(results[0]!.taskId, "task-open");
+  assert.equal(results[0]!.webhook, undefined);
   assert.match(
-    results[0].error ?? "",
+    results[0]!.error ?? "",
     /cannot build payout webhook: task task-open is in state OPEN/,
   );
-  assert.doesNotMatch(results[0].error ?? "", /duplicate eventId/);
+  assert.doesNotMatch(results[0]!.error ?? "", /duplicate eventId/);
   // The id was never claimed, so the PAID task builds under it.
-  assert.equal(results[1].taskId, "task-paid");
-  assert.ok(results[1].webhook);
-  assert.equal(results[1].webhook.payload.eventId, "evt-reused");
+  assert.equal(results[1]!.taskId, "task-paid");
+  assert.ok(results[1]!.webhook);
+  assert.equal(results[1]!.webhook.payload.eventId, "evt-reused");
   assert.equal(
     verifyPayoutWebhook(
-      results[1].webhook.payload,
-      results[1].webhook.signature,
+      results[1]!.webhook.payload,
+      results[1]!.webhook.signature,
       SECRET,
     ),
     true,
@@ -172,7 +172,7 @@ test("the duplicate error names the repeated id verbatim", () => {
     { now: NOW, eventIdFactory: () => "evt-9f3a" },
   );
   assert.equal(
-    results[1].error,
+    results[1]!.error,
     'duplicate eventId "evt-9f3a" in batch: eventIds must be unique within a batch',
   );
 });

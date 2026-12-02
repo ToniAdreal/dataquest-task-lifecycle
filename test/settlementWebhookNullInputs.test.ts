@@ -301,11 +301,11 @@ test("batch: a null task is a per-task error with clear text, rest still builds"
     now: FIXED_NOW,
   });
   assert.equal(results.length, 2);
-  assert.equal(results[0].taskId, "unknown");
-  assert.equal(results[0].error, BUILD_TASK);
-  assert.ok(!results[0].error.includes("Cannot read properties"));
-  assert.equal(results[1].taskId, task.id);
-  assert.ok(results[1].webhook !== undefined);
+  assert.equal(results[0]!.taskId, "unknown");
+  assert.equal(results[0]!.error, BUILD_TASK);
+  assert.ok(!results[0]!.error.includes("Cannot read properties"));
+  assert.equal(results[1]!.taskId, task.id);
+  assert.ok(results[1]!.webhook !== undefined);
 });
 
 test("retry: null / string opts throw a config error, deliverOne never runs", async () => {

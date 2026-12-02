@@ -102,7 +102,7 @@ function withMutatedLastLine(
   mutate: (entry: Record<string, unknown>) => void,
 ): string {
   const lines = text.trim().split("\n");
-  const last = JSON.parse(lines[lines.length - 1]) as Record<string, unknown>;
+  const last = JSON.parse(lines[lines.length - 1]!) as Record<string, unknown>;
   mutate(last);
   lines[lines.length - 1] = JSON.stringify(last);
   return lines.join("\n") + "\n";
@@ -146,7 +146,7 @@ describe("payout webhook x NDJSON restore", () => {
       assert.equal("payoutRef" in entry, false);
       assert.equal("payoutAmount" in entry, false);
     }
-    const lastLine = JSON.parse(lines[lines.length - 1]) as Record<
+    const lastLine = JSON.parse(lines[lines.length - 1]!) as Record<
       string,
       unknown
     >;
@@ -156,7 +156,7 @@ describe("payout webhook x NDJSON restore", () => {
     const restored = restoreThroughNdjson(task);
     assert.equal(restored.state, "PAID");
     assert.deepEqual([...restored.history], [...task.history]);
-    const last = restored.history[restored.history.length - 1];
+    const last = restored.history[restored.history.length - 1]!;
     assert.equal(last.event, "PAYOUT_COMPLETE");
     assert.equal(last.payoutRef, "xfer-ndjson-restore-1");
     assert.equal(last.payoutAmount, 4200);

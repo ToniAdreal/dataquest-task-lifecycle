@@ -56,8 +56,8 @@ test("actOnStaleTasks: omitted at stamps the screening now, not the wall clock",
   const task = acceptedStale("t-omitted-at");
   const results = actOnStaleTasks([task], undefined, BUDGET, NOW);
   assert.equal(results.length, 1);
-  assert.equal(results[0].acted, true);
-  assert.equal(results[0].entry?.at, NOW.toISOString());
+  assert.equal(results[0]!.acted, true);
+  assert.equal(results[0]!.entry?.at, NOW.toISOString());
   // The probe that motivated this fix: the screening instant is
   // 2026-10-06 while the wall clock runs 2026-11-25 — a wall-clock
   // stamp would be ~50 days later than the screening decision.
@@ -68,8 +68,8 @@ test("actOnStaleTasks: an explicit at pin still wins over the screening now", ()
   const task = acceptedStale("t-explicit-at");
   const results = actOnStaleTasks([task], undefined, BUDGET, NOW, pin);
   assert.equal(results.length, 1);
-  assert.equal(results[0].acted, true);
-  assert.equal(results[0].entry?.at, pin);
+  assert.equal(results[0]!.acted, true);
+  assert.equal(results[0]!.entry?.at, pin);
 });
 
 test("actOnStaleTasks: an explicit at as a Date still wins over the screening now", () => {
@@ -77,8 +77,8 @@ test("actOnStaleTasks: an explicit at as a Date still wins over the screening no
   const task = acceptedStale("t-explicit-date-at");
   const results = actOnStaleTasks([task], undefined, BUDGET, NOW, pin);
   assert.equal(results.length, 1);
-  assert.equal(results[0].acted, true);
-  assert.equal(results[0].entry?.at, pin.toISOString());
+  assert.equal(results[0]!.acted, true);
+  assert.equal(results[0]!.entry?.at, pin.toISOString());
 });
 
 test("actOnStaleTasks: omitted at stamps every batch entry with the same screening now", () => {
@@ -86,8 +86,8 @@ test("actOnStaleTasks: omitted at stamps every batch entry with the same screeni
   const second = acceptedStale("t-batch-2");
   const results = actOnStaleTasks([first, second], undefined, BUDGET, NOW);
   assert.equal(results.length, 2);
-  assert.equal(results[0].entry?.at, NOW.toISOString());
-  assert.equal(results[1].entry?.at, NOW.toISOString());
+  assert.equal(results[0]!.entry?.at, NOW.toISOString());
+  assert.equal(results[1]!.entry?.at, NOW.toISOString());
 });
 
 test("actOnStaleTasks: omitted at and omitted now stamp the single call-time clock read", () => {
@@ -100,8 +100,8 @@ test("actOnStaleTasks: omitted at and omitted now stamp the single call-time clo
   const results = actOnStaleTasks([task], undefined, BUDGET);
   const after = new Date().toISOString();
   assert.equal(results.length, 1);
-  assert.equal(results[0].acted, true);
-  const stamped = results[0].entry?.at ?? "";
+  assert.equal(results[0]!.acted, true);
+  const stamped = results[0]!.entry?.at ?? "";
   assert.ok(stamped >= before && stamped <= after, `entry.at ${stamped} outside [${before}, ${after}]`);
 });
 
@@ -109,8 +109,8 @@ test("actOnStaleTasks: omitted at is deterministic — identical batches produce
   const run = (id: string): string => {
     const task = acceptedStale(id);
     const results = actOnStaleTasks([task], undefined, BUDGET, NOW);
-    assert.equal(results[0].acted, true);
-    return JSON.stringify(results[0].entry);
+    assert.equal(results[0]!.acted, true);
+    return JSON.stringify(results[0]!.entry);
   };
   assert.equal(run("t-det-1"), run("t-det-2"));
 });
@@ -148,8 +148,8 @@ test("actOnStaleTasks: a custom action still ignores at, but a bad pin still fai
     NOW,
   );
   assert.equal(results.length, 1);
-  assert.equal(results[0].acted, true);
-  assert.equal(results[0].entry, undefined);
+  assert.equal(results[0]!.acted, true);
+  assert.equal(results[0]!.entry, undefined);
   assert.deepEqual(notified, ["t-custom-at"]);
   assert.equal(task.state, "ACCEPTED");
   assert.equal(task.history.length, 2);

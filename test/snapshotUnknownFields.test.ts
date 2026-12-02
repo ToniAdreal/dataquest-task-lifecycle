@@ -121,7 +121,7 @@ test("unknown fields: typo'd top-level field (deadlline) is rejected instead of 
 test("unknown fields: history entry unknown field is rejected with its index and name", () => {
   const snap = wireSnapshot();
   const history = snap.history as Array<Record<string, unknown>>;
-  history[1].payoutAmout = 125.5; // typo of payoutAmount
+  history[1]!.payoutAmout = 125.5; // typo of payoutAmount
   assert.throws(
     () => TaskLifecycle.fromJSON(snap),
     /invalid history: entry\[1\]: unknown field "payoutAmout"/,
@@ -132,7 +132,7 @@ test("unknown fields: parseHistory rejects an unknown entry field directly", () 
   const history = JSON.parse(
     JSON.stringify(fullyLoadedTask().history),
   ) as Array<Record<string, unknown>>;
-  history[0].bogus = 1;
+  history[0]!.bogus = 1;
   assert.throws(
     () => parseHistory(history),
     /invalid history: entry\[0\]: unknown field "bogus"/,
@@ -147,7 +147,7 @@ test("unknown fields: parseHistory rejects an unknown entry field directly", () 
 test("unknown fields: NDJSON import rejects an unknown entry field, attributed to its line", () => {
   const text = historyToNdjson(fullyLoadedTask());
   const lines = text.trimEnd().split("\n");
-  const first = JSON.parse(lines[0]) as Record<string, unknown>;
+  const first = JSON.parse(lines[0]!) as Record<string, unknown>;
   first.amout = 10;
   lines[0] = JSON.stringify(first);
   assert.throws(

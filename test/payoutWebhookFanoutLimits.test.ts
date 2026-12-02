@@ -204,13 +204,13 @@ test("deadline expiry stops the hanging endpoint and marks it with the deadline 
     },
   );
   assert.deepEqual(out.results[0], { ok: true, attempts: 1, status: 200 });
-  assert.equal(out.results[1].ok, false);
+  assert.equal(out.results[1]!.ok, false);
   assert.match(
-    out.results[1].error ?? "",
+    out.results[1]!.error ?? "",
     /payout webhook delivery timed out: overall deadline of 50ms exceeded/,
   );
   assert.notEqual(
-    out.results[1].error,
+    out.results[1]!.error,
     "payout webhook delivery aborted",
     "deadline stops must not masquerade as plain caller aborts",
   );

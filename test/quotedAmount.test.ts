@@ -65,11 +65,11 @@ function toPaid(id: string, opts: PaidOpts): TaskLifecycle {
 test("quoted amount lands verbatim on the ACCEPT entry", () => {
   const t = toOpen("quoted-lands");
   t.dispatch("ACCEPT", { actor: "contributor", quotedAmount: 10098.5 });
-  const entry = t.history[t.history.length - 1];
+  const entry = t.history[t.history.length - 1]!;
   assert.equal(entry.event, "ACCEPT");
   assert.equal(entry.quotedAmount, 10098.5);
   // Entries that never carried a quote do not gain the field.
-  assert.equal("quotedAmount" in t.history[0], false);
+  assert.equal("quotedAmount" in t.history[0]!, false);
 });
 
 test("illegal quotedAmount values throw up front and leave no trace", () => {
@@ -106,7 +106,7 @@ test("illegal quotedAmount values throw up front and leave no trace", () => {
 test("zero is a legal quote (pro-bono task)", () => {
   const t = toOpen("free-quote");
   t.dispatch("ACCEPT", { actor: "contributor", quotedAmount: 0 });
-  assert.equal(t.history[t.history.length - 1].quotedAmount, 0);
+  assert.equal(t.history[t.history.length - 1]!.quotedAmount, 0);
 });
 
 test("quote survives toJSON()/fromJSON() round-trips", () => {

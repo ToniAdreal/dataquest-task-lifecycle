@@ -90,8 +90,8 @@ function assertTimingGuard(
 ): { median: number; worst: number } {
   assert.ok(dts.length > 0, `${label}: no timing samples collected`);
   const sorted = [...dts].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
-  const worst = sorted[sorted.length - 1];
+  const median = sorted[Math.floor(sorted.length / 2)]!;
+  const worst = sorted[sorted.length - 1]!;
   assert.ok(
     median < MAX_MS,
     `${label} median took ${median.toFixed(1)}ms (budget ${MAX_MS}ms)`,
@@ -213,7 +213,7 @@ type Rand = () => number;
 
 function makePicker(rand: Rand) {
   const int = (n: number): number => Math.floor(rand() * n);
-  const pick = <T>(arr: readonly T[]): T => arr[int(arr.length)];
+  const pick = <T>(arr: readonly T[]): T => arr[int(arr.length)]!;
   return { int, pick };
 }
 
@@ -261,14 +261,14 @@ function mutateSummaryCsv(text: string, rand: Rand): string {
     case 1: {
       // duplicate a line (a second data row, or a second header)
       const i = int(lines.length);
-      lines.splice(i, 0, lines[i]);
+      lines.splice(i, 0, lines[i]!);
       break;
     }
     case 2: {
       // reorder: swap the header and the data row
       const i = int(lines.length);
       const j = int(lines.length);
-      [lines[i], lines[j]] = [lines[j], lines[i]];
+      [lines[i]!, lines[j]!] = [lines[j]!, lines[i]!];
       break;
     }
     case 3: {
@@ -277,7 +277,7 @@ function mutateSummaryCsv(text: string, rand: Rand): string {
     }
     case 4: {
       // corrupt one cell of the data row
-      const cells = lines[1].split(",");
+      const cells = lines[1]!.split(",");
       cells[int(cells.length)] = pick(BAD_CELLS);
       lines[1] = cells.join(",");
       break;
@@ -290,7 +290,7 @@ function mutateSummaryCsv(text: string, rand: Rand): string {
     }
     case 6: {
       // rename one header cell
-      const header = lines[0].split(",");
+      const header = lines[0]!.split(",");
       header[int(header.length)] = pick([
         "bogus",
         "amount",
@@ -309,7 +309,7 @@ function mutateSummaryCsv(text: string, rand: Rand): string {
     }
     case 8: {
       // unterminated quoted field: open a quote that never closes
-      const cells = lines[1].split(",");
+      const cells = lines[1]!.split(",");
       const i = int(cells.length);
       cells[i] = `"${cells[i]}`;
       lines[1] = cells.join(",");
@@ -323,7 +323,7 @@ function mutateSummaryCsv(text: string, rand: Rand): string {
       if (variant === 0) return text.replace(/\n/g, "\r\n");
       if (variant === 1) return text + "\n\n\n";
       if (variant === 2) return `\uFEFF${text}`;
-      const cells = lines[1].split(",");
+      const cells = lines[1]!.split(",");
       const i = int(cells.length);
       cells[i] = `"${cells[i]}"`;
       lines[1] = cells.join(",");
@@ -418,10 +418,10 @@ function mutateSummaryJson(text: string, rand: Rand): string {
       // benign: reorder the keys — JSON object order is not
       // meaningful, and the renderers always write canonical order
       const keys = Object.keys(obj);
-      const shuffled = [...keys];
+      const shuffled = [...keys]!;
       for (let i = shuffled.length - 1; i > 0; i -= 1) {
         const j = int(i + 1);
-        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        [shuffled[i]!, shuffled[j]!] = [shuffled[j]!, shuffled[i]!];
       }
       const reordered: Record<string, unknown> = {};
       for (const k of shuffled) reordered[k] = obj[k];
@@ -509,11 +509,11 @@ function assertSummaryFixedPoint(parsed: TaskSettlementsSummary): void {
 function buildCorpora() {
   const randC = mulberry32(SEED);
   const csv = Array.from({ length: CSV_CASES }, (_, i) =>
-    mutateSummaryCsv(GOLDEN_CSVS[i % GOLDEN_CSVS.length], randC),
+    mutateSummaryCsv(GOLDEN_CSVS[i % GOLDEN_CSVS.length]!, randC),
   );
   const randJ = mulberry32(SEED);
   const json = Array.from({ length: JSON_CASES }, (_, i) =>
-    mutateSummaryJson(GOLDEN_JSONS[i % GOLDEN_JSONS.length], randJ),
+    mutateSummaryJson(GOLDEN_JSONS[i % GOLDEN_JSONS.length]!, randJ),
   );
   return { csv, json };
 }
@@ -524,10 +524,10 @@ test("fuzz: golden controls parse cleanly through every restore path", () => {
   assert.deepEqual(summarizeTaskSettlements([]), ZERO_SUMMARY);
   for (let i = 0; i < GOLDEN_SUMMARIES.length; i += 1) {
     const expected = GOLDEN_SUMMARIES[i];
-    assertSummaryFixedPoint(parseTaskSettlementsCsv(GOLDEN_CSVS[i]));
-    assert.deepEqual(parseTaskSettlementsCsv(GOLDEN_CSVS[i]), expected);
-    assertSummaryFixedPoint(parseTaskSettlementsJson(GOLDEN_JSONS[i]));
-    assert.deepEqual(parseTaskSettlementsJson(GOLDEN_JSONS[i]), expected);
+    assertSummaryFixedPoint(parseTaskSettlementsCsv(GOLDEN_CSVS[i]!));
+    assert.deepEqual(parseTaskSettlementsCsv(GOLDEN_CSVS[i]!), expected);
+    assertSummaryFixedPoint(parseTaskSettlementsJson(GOLDEN_JSONS[i]!));
+    assert.deepEqual(parseTaskSettlementsJson(GOLDEN_JSONS[i]!), expected);
   }
   // The mixed golden carries a negative gap (overpaid) and the
   // underpaid golden a positive one — both directions are pinned.
@@ -636,7 +636,7 @@ test("fuzz: benign text variants still parse to the same summary", () => {
     // CSV: CRLF, trailing blank lines, a UTF-8 BOM, and RFC 4180
     // quoted integer cells are transport noise, not new data.
     assert.deepEqual(
-      parseTaskSettlementsCsv(GOLDEN_CSVS[i].replace(/\n/g, "\r\n")),
+      parseTaskSettlementsCsv(GOLDEN_CSVS[i]!.replace(/\n/g, "\r\n")),
       expected,
     );
     assert.deepEqual(
@@ -647,7 +647,7 @@ test("fuzz: benign text variants still parse to the same summary", () => {
       parseTaskSettlementsCsv(`\uFEFF${GOLDEN_CSVS[i]}`),
       expected,
     );
-    const quoted = GOLDEN_CSVS[i]
+    const quoted = GOLDEN_CSVS[i]!
       .split("\n")
       .map((line) =>
         line
@@ -659,7 +659,7 @@ test("fuzz: benign text variants still parse to the same summary", () => {
     assert.deepEqual(parseTaskSettlementsCsv(quoted), expected);
     // JSON: key order and whitespace are not meaningful; the
     // re-render is always the canonical bytes.
-    const parsed = JSON.parse(GOLDEN_JSONS[i]) as Record<string, unknown>;
+    const parsed = JSON.parse(GOLDEN_JSONS[i]!) as Record<string, unknown>;
     const keys = Object.keys(parsed).reverse();
     const reordered: Record<string, unknown> = {};
     for (const k of keys) reordered[k] = parsed[k];
@@ -672,7 +672,7 @@ test("fuzz: benign text variants still parse to the same summary", () => {
       expected,
     );
     assert.equal(
-      renderTaskSettlementsJson(parseTaskSettlementsJson(GOLDEN_JSONS[i])),
+      renderTaskSettlementsJson(parseTaskSettlementsJson(GOLDEN_JSONS[i]!)),
       GOLDEN_JSONS[i],
     );
   }

@@ -85,7 +85,7 @@ test("dispatch rejects an overlong payoutRef, no history residue", () => {
   assert.equal(t.state, "APPROVED");
   // The next legal dispatch continues at the expected seq (no gap).
   t.dispatch("REQUEST_PAYOUT", { payoutRef: "batch-1" });
-  assert.equal(t.history[t.history.length - 1].seq, before + 1);
+  assert.equal(t.history[t.history.length - 1]!.seq, before + 1);
 });
 
 test("overlong payoutRef is rejected before the transition check", () => {
@@ -101,12 +101,12 @@ test("overlong payoutRef is rejected before the transition check", () => {
 
 test("a payoutRef of exactly the cap passes verbatim to PAID and round-trips", () => {
   const t = toPaid("refcap-4", { payoutRef: atCapRef, payoutAmount: 100 });
-  assert.equal(t.history[t.history.length - 1].payoutRef, atCapRef);
+  assert.equal(t.history[t.history.length - 1]!.payoutRef, atCapRef);
   const json = JSON.stringify(t.toJSON());
   const restored = TaskLifecycle.fromJSON(JSON.parse(json));
   assert.equal(restored.state, "PAID");
   assert.equal(
-    restored.history[restored.history.length - 1].payoutRef,
+    restored.history[restored.history.length - 1]!.payoutRef,
     atCapRef,
   );
   // Continuing to dispatch after rehydration keeps the at-cap ref.
@@ -116,21 +116,21 @@ test("a payoutRef of exactly the cap passes verbatim to PAID and round-trips", (
   );
   assert.equal(replayed.state, "PAID");
   assert.equal(
-    replayed.history[replayed.history.length - 1].payoutRef,
+    replayed.history[replayed.history.length - 1]!.payoutRef,
     atCapRef,
   );
 });
 
 test("short demo refs are unaffected by the cap", () => {
   const t = toPaid("refcap-5", { payoutRef: "xfer-88f2", payoutAmount: 42 });
-  assert.equal(t.history[t.history.length - 1].payoutRef, "xfer-88f2");
+  assert.equal(t.history[t.history.length - 1]!.payoutRef, "xfer-88f2");
   const t2 = toApproved("refcap-5b");
   t2.dispatch("REQUEST_PAYOUT", {
     actor: "contributor",
     payoutRef: "batch-2026-1006",
   });
   assert.equal(
-    t2.history[t2.history.length - 1].payoutRef,
+    t2.history[t2.history.length - 1]!.payoutRef,
     "batch-2026-1006",
   );
 });
@@ -154,7 +154,7 @@ test("parseHistory/fromJSON/fromHistory reject an overlong payoutRef in untruste
   const badSnapshot = JSON.parse(JSON.stringify(snapshot)) as {
     history: TaskHistoryEntry[];
   };
-  badSnapshot.history[6].payoutRef = overlongRef;
+  badSnapshot.history[6]!.payoutRef = overlongRef;
   assert.throws(
     () => TaskLifecycle.fromJSON(badSnapshot),
     /invalid history: entry\[6\]: payoutRef must be at most 256 characters, got 257/,
@@ -164,7 +164,7 @@ test("parseHistory/fromJSON/fromHistory reject an overlong payoutRef in untruste
     /invalid history: entry\[6\]: payoutRef must be at most 256 characters, got 257/,
   );
   // The untouched log and snapshot still parse fine.
-  assert.equal(parseHistory(raw)[6].payoutRef, "batch-1");
+  assert.equal(parseHistory(raw)[6]!.payoutRef, "batch-1");
   assert.equal(TaskLifecycle.fromJSON(snapshot).state, "PAYOUT_PENDING");
 });
 
@@ -172,7 +172,7 @@ test("NDJSON export/import shares the cap", () => {
   const t = toPaid("refcap-7", { payoutRef: atCapRef, payoutAmount: 10 });
   const text = historyToNdjson(t.history);
   const restored = historyFromNdjson(text);
-  assert.equal(restored[restored.length - 1].payoutRef, atCapRef);
+  assert.equal(restored[restored.length - 1]!.payoutRef, atCapRef);
   // Tampering the exported ref past the cap makes the import fail.
   const tampered = text.replace(atCapRef, overlongRef);
   assert.throws(

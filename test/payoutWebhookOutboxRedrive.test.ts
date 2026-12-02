@@ -182,7 +182,7 @@ test("a second redrive throws while the pair is pending", () => {
     /PayoutWebhookOutbox: cannot redrive a pending pair/,
   );
   assert.equal(outbox.pending().length, 1);
-  assert.equal(outbox.pending()[0].attempts, 0);
+  assert.equal(outbox.pending()[0]!.attempts, 0);
   assert.deepEqual(outbox.deadLetter(), []);
 });
 
@@ -193,11 +193,11 @@ test("opts.now stamps lastAt; the default is the outbox clock", () => {
   deadLettered(outbox, B, EVT_2);
 
   outbox.redrive(A, EVT_1, { now: 2_000_000 });
-  assert.equal(outbox.pending()[0].lastAt, 2_000_000);
+  assert.equal(outbox.pending()[0]!.lastAt, 2_000_000);
 
   clock.advance(7_000);
   outbox.redrive(B, EVT_2);
-  assert.equal(outbox.pending()[1].lastAt, 1_007_000);
+  assert.equal(outbox.pending()[1]!.lastAt, 1_007_000);
 });
 
 test("invalid redrive arguments throw before anything changes", () => {
@@ -291,7 +291,7 @@ test("a restored dead letter redrives the same way; the original outbox is untou
 
   restored.redrive(A, EVT_1);
   assert.equal(restored.pending().length, 1);
-  assert.equal(restored.pending()[0].attempts, 0);
+  assert.equal(restored.pending()[0]!.attempts, 0);
   assert.deepEqual(restored.deadLetter(), []);
   assert.deepEqual(restored.stats(), {
     size: 1,
@@ -354,7 +354,7 @@ test("restore under a looser cap leaves the pair pending, so redrive throws; und
   assert.equal(stricter.deadLetter().length, 1);
   stricter.redrive(A, EVT_1);
   assert.equal(stricter.pending().length, 1);
-  assert.equal(stricter.pending()[0].attempts, 0);
+  assert.equal(stricter.pending()[0]!.attempts, 0);
 });
 
 test("restore accepts a hand-built attempts-0 entry as pending; negative and non-integer counts still fail closed", () => {

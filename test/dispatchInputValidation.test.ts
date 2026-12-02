@@ -58,7 +58,7 @@ test("dispatch: valid actor/note still recorded, normal path unaffected", () => 
   const t = new TaskLifecycle("t5");
   t.dispatch("PUBLISH", { actor: "researcher", note: "meets rubric" });
   assert.equal(t.state, "OPEN");
-  const entry = t.history[0];
+  const entry = t.history[0]!;
   assert.equal(entry.actor, "researcher");
   assert.equal(entry.note, "meets rubric");
   // empty actor is rejected (zero audit value), but an empty note is
@@ -67,12 +67,12 @@ test("dispatch: valid actor/note still recorded, normal path unaffected", () => 
   // test/exactOptionalPropertyTypes.test.ts)
   assert.throws(() => t.dispatch("ACCEPT", { actor: "" }), /actor must be a non-empty string/);
   t.dispatch("ACCEPT", { actor: "contributor", note: "" });
-  assert.equal(t.history[1].actor, "contributor");
-  assert.equal(t.history[1].note, "");
+  assert.equal(t.history[1]!.actor, "contributor");
+  assert.equal(t.history[1]!.note, "");
   t.dispatch("START_CAPTURE");
   t.dispatch("SUBMIT", {});
-  assert.equal(t.history[3].actor, undefined);
-  assert.equal(t.history[3].note, undefined);
+  assert.equal(t.history[3]!.actor, undefined);
+  assert.equal(t.history[3]!.note, undefined);
 });
 
 test("dispatch: rejection on a mid-chain task does not corrupt the trail", () => {
@@ -85,9 +85,9 @@ test("dispatch: rejection on a mid-chain task does not corrupt the trail", () =>
   );
   assert.equal(t.state, "ACCEPTED");
   assert.equal(t.history.length, 2);
-  assert.equal(t.history[1].to, "ACCEPTED");
+  assert.equal(t.history[1]!.to, "ACCEPTED");
   // the same event with valid options goes through at the next seq
   t.dispatch("START_CAPTURE", { actor: "contributor" });
-  assert.equal(t.history[2].seq, 3);
+  assert.equal(t.history[2]!.seq, 3);
   assert.equal(t.state, "CAPTURING");
 });

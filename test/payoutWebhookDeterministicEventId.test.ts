@@ -140,16 +140,16 @@ test("batch rebuilds without a factory reissue the same eventIds", () => {
   assert.equal(first.length, 2);
   assert.equal(second.length, 2);
   for (let i = 0; i < first.length; i++) {
-    assert.equal(first[i].error, undefined);
-    assert.equal(second[i].error, undefined);
+    assert.equal(first[i]!.error, undefined);
+    assert.equal(second[i]!.error, undefined);
     assert.equal(
-      first[i].webhook?.payload.eventId,
-      second[i].webhook?.payload.eventId,
+      first[i]!.webhook?.payload.eventId,
+      second[i]!.webhook?.payload.eventId,
     );
   }
   assert.notEqual(
-    first[0].webhook?.payload.eventId,
-    first[1].webhook?.payload.eventId,
+    first[0]!.webhook?.payload.eventId,
+    first[1]!.webhook?.payload.eventId,
   );
 });
 
@@ -159,9 +159,9 @@ test("batch still rejects a factory returning a conflicting eventId", () => {
     now: NOW,
     eventIdFactory: () => "evt-batch-fixed",
   });
-  assert.equal(results[0].error, undefined);
+  assert.equal(results[0]!.error, undefined);
   assert.equal(
-    results[1].error,
+    results[1]!.error,
     'duplicate eventId "evt-batch-fixed" in batch: eventIds must be unique within a batch',
   );
 });

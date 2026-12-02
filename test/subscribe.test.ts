@@ -26,17 +26,17 @@ test("subscribe: listener receives (event, from, to, entry) across dispatches", 
   driveToOpen(t);
 
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0].slice(0, 3), ["PUBLISH", "DRAFT", "OPEN"]);
-  assert.deepEqual(calls[1].slice(0, 3), ["ACCEPT", "OPEN", "ACCEPTED"]);
+  assert.deepEqual(calls[0]!.slice(0, 3), ["PUBLISH", "DRAFT", "OPEN"]);
+  assert.deepEqual(calls[1]!.slice(0, 3), ["ACCEPT", "OPEN", "ACCEPTED"]);
   for (const [, , , entry] of calls) {
     assert.equal(typeof entry.seq, "number");
     assert.equal(typeof entry.at, "string");
   }
   // Entry fields match the appended audit entries.
-  assert.equal(calls[0][3].seq, 1);
-  assert.equal(calls[1][3].seq, 2);
-  assert.equal(calls[0][3].actor, "researcher");
-  assert.equal(calls[1][3].actor, "contributor");
+  assert.equal(calls[0]![3].seq, 1);
+  assert.equal(calls[1]![3].seq, 2);
+  assert.equal(calls[0]![3].actor, "researcher");
+  assert.equal(calls[1]![3].actor, "contributor");
   assert.equal(t.listenerCount, 1);
   unsub();
   assert.equal(t.listenerCount, 0);
@@ -79,7 +79,7 @@ test("subscribe: a throwing listener never breaks dispatch, history, or peers", 
   assert.equal(to, "OPEN"); // dispatch returned normally
   assert.equal(t.state, "OPEN");
   assert.equal(t.history.length, 1);
-  assert.equal(t.history[0].event, "PUBLISH");
+  assert.equal(t.history[0]!.event, "PUBLISH");
   assert.deepEqual(seen, ["peer"]); // the throwing listener did not starve its peer
 
   // The task keeps working after the listener failure.
@@ -108,7 +108,7 @@ test("subscribe: delivered entry equals the last history entry, frozen and detac
     },
     /Cannot assign to read only property/,
   );
-  assert.equal(t.history[0].event, "PUBLISH");
+  assert.equal(t.history[0]!.event, "PUBLISH");
 
   // Detached: later dispatches do not retroactively mutate the delivered entry.
   const first = received;

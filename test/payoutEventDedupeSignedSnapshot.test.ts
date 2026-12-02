@@ -116,7 +116,7 @@ test("envelope carries no secret", () => {
 test("tampered eventId is rejected and no store is produced", () => {
   const { dedupe } = seededDedupe();
   const envelope = dedupe.exportSignedSnapshot(SECRET);
-  envelope.snapshot.entries[0][0] = "evt-forged";
+  envelope.snapshot.entries[0]![0] = "evt-forged";
   assert.throws(
     () =>
       PayoutEventDedupe.restoreSignedSnapshot(envelope, SECRET, {
@@ -138,7 +138,7 @@ test("tampered eventId is rejected and no store is produced", () => {
 test("tampered seenAtMs is rejected", () => {
   const { dedupe } = seededDedupe();
   const envelope = dedupe.exportSignedSnapshot(SECRET);
-  envelope.snapshot.entries[1][1] = 1_000_001;
+  envelope.snapshot.entries[1]![1] = 1_000_001;
   assert.throws(
     () =>
       PayoutEventDedupe.restoreSignedSnapshot(envelope, SECRET, {

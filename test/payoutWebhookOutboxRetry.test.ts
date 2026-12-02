@@ -103,7 +103,7 @@ test("success acknowledges the pair and the summary counts it", async () => {
   fail(outbox, A, EVT_1, "server responded with status 500", clock.now());
   fail(outbox, A, EVT_1, "server responded with status 500", clock.now());
   assert.equal(outbox.pending().length, 1);
-  assert.equal(outbox.pending()[0].attempts, 2);
+  assert.equal(outbox.pending()[0]!.attempts, 2);
 
   const calls: Array<[string, string]> = [];
   const summary = await retryPayoutWebhookOutbox(
@@ -127,7 +127,7 @@ test("success acknowledges the pair and the summary counts it", async () => {
 
   // A later failure for the same pair counts from 1 again.
   fail(outbox, A, EVT_1);
-  assert.equal(outbox.pending()[0].attempts, 1);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("failure records one more attempt and the pair stays pending", async () => {
@@ -150,17 +150,17 @@ test("failure records one more attempt and the pair stays pending", async () => 
   });
   const pending = outbox.pending();
   assert.equal(pending.length, 1);
-  assert.equal(pending[0].attempts, 2);
+  assert.equal(pending[0]!.attempts, 2);
   // The runner stamps the attempt with its injected clock.
-  assert.equal(pending[0].lastAt, clock.now());
-  assert.equal(pending[0].lastError, undefined);
+  assert.equal(pending[0]!.lastAt, clock.now());
+  assert.equal(pending[0]!.lastError, undefined);
 });
 
 test("third failure dead-letters and the next round does not re-deliver", async () => {
   const outbox = new PayoutWebhookOutbox({ maxAttempts: 3 });
   fail(outbox, A, EVT_1);
   fail(outbox, A, EVT_1);
-  assert.equal(outbox.pending()[0].attempts, 2);
+  assert.equal(outbox.pending()[0]!.attempts, 2);
 
   let calls = 0;
   const sleeps: number[] = [];
@@ -190,7 +190,7 @@ test("third failure dead-letters and the next round does not re-deliver", async 
     aborted: false,
   });
   assert.equal(outbox.deadLetter().length, 1);
-  assert.equal(outbox.deadLetter()[0].attempts, 3);
+  assert.equal(outbox.deadLetter()[0]!.attempts, 3);
 });
 
 test("already dead-lettered pairs are never attempted", async () => {
@@ -319,7 +319,7 @@ test("pre-aborted signal makes zero calls and reports aborted", async () => {
     deadLettered: 0,
     aborted: true,
   });
-  assert.equal(outbox.pending()[0].attempts, 1);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("backoff sequence is recorded verbatim with jitter 0", async () => {
@@ -339,7 +339,7 @@ test("backoff sequence is recorded verbatim with jitter 0", async () => {
   // the last round.
   assert.deepEqual(sleeps, [1000, 2000]);
   assert.equal(summary.attempted, 3);
-  assert.equal(outbox.pending()[0].attempts, 4);
+  assert.equal(outbox.pending()[0]!.attempts, 4);
 });
 
 test("opt-in jitter stays inside [backoff, backoff + jitterMs]", async () => {
@@ -359,8 +359,8 @@ test("opt-in jitter stays inside [backoff, backoff + jitterMs]", async () => {
   const bases = [1000, 2000, 4000];
   for (let i = 0; i < sleeps.length; i++) {
     assert.ok(
-      sleeps[i] >= bases[i] && sleeps[i] < bases[i] + 500,
-      `sleep ${i} (${sleeps[i]}ms) outside [${bases[i]}, ${bases[i] + 500})`,
+      sleeps[i]! >= bases[i]! && sleeps[i]! < bases[i]! + 500,
+      `sleep ${i} (${sleeps[i]}ms) outside [${bases[i]}, ${bases[i]! + 500})`,
     );
   }
 });
@@ -432,8 +432,8 @@ test("a throwing deliverOne is recorded as a failed attempt, not a crash", async
     aborted: false,
   });
   const pending = outbox.pending();
-  assert.equal(pending[0].attempts, 2);
-  assert.equal(pending[0].lastError, "boom: connection reset");
+  assert.equal(pending[0]!.attempts, 2);
+  assert.equal(pending[0]!.lastError, "boom: connection reset");
 });
 
 test("a non-boolean deliverOne result is recorded as a failed attempt and the run continues", async () => {
@@ -458,10 +458,10 @@ test("a non-boolean deliverOne result is recorded as a failed attempt and the ru
   });
   const pending = outbox.pending();
   assert.equal(pending.length, 1);
-  assert.equal(pending[0].eventId, EVT_1);
-  assert.equal(pending[0].attempts, 2);
+  assert.equal(pending[0]!.eventId, EVT_1);
+  assert.equal(pending[0]!.attempts, 2);
   assert.equal(
-    pending[0].lastError,
+    pending[0]!.lastError,
     "retryPayoutWebhookOutbox: deliverOne must resolve to a boolean, got undefined",
   );
 });
@@ -531,7 +531,7 @@ test("a non-boolean failure counts toward the dead letter like any other failure
     aborted: false,
   });
   assert.equal(outbox.deadLetter().length, 1);
-  assert.equal(outbox.deadLetter()[0].eventId, EVT_1);
+  assert.equal(outbox.deadLetter()[0]!.eventId, EVT_1);
 });
 
 test("a pair that failed on a non-boolean return stays pending and can succeed on a later round", async () => {
@@ -601,7 +601,7 @@ test("mixed outcomes in one round: non-boolean, throw, false and true are all re
   const summary = await retryPayoutWebhookOutbox(
     outbox,
     async (endpoint, eventId) =>
-      behaviours[eventId + endpoint]() as unknown as boolean,
+      behaviours[eventId + endpoint]!() as unknown as boolean,
     {},
   );
   assert.deepEqual(summary, {
@@ -784,7 +784,7 @@ test("invalid options throw before any call is made", async () => {
   }
   // The ledger is untouched by all the rejected runs.
   assert.equal(outbox.pending().length, 1);
-  assert.equal(outbox.pending()[0].attempts, 1);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("a sleep that rejects while the signal is live propagates (not masked as abort)", async () => {
@@ -802,7 +802,7 @@ test("a sleep that rejects while the signal is live propagates (not masked as ab
     /sleep broke/,
   );
   // Round 1's failure is still recorded; the run died on the sleep bug.
-  assert.equal(outbox.pending()[0].attempts, 2);
+  assert.equal(outbox.pending()[0]!.attempts, 2);
 });
 
 test("deliverPayoutWebhook wrapper (result.ok) re-delivers end to end", async () => {
@@ -816,7 +816,7 @@ test("deliverPayoutWebhook wrapper (result.ok) re-delivers end to end", async ()
   const fetchImpl = (async () => {
     fetchCalls += 1;
     return new Response(null, {
-      status: statuses[Math.min(fetchCalls - 1, statuses.length - 1)],
+      status: statuses[Math.min(fetchCalls - 1, statuses.length - 1)]!,
     });
   }) as typeof fetch;
 

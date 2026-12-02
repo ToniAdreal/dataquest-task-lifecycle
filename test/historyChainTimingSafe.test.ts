@@ -33,7 +33,7 @@ describe("history chain: constant-time MAC comparison", () => {
 
   it("tampering with a keyed entry is detected", () => {
     const tampered = wireClone(keyedTask().history);
-    tampered[1].actor = "mallory";
+    tampered[1]!.actor = "mallory";
     assert.equal(verifyHistoryChain(tampered, { auditSecret: SECRET }), false);
   });
 
@@ -43,17 +43,17 @@ describe("history chain: constant-time MAC comparison", () => {
     // (or otherwise undecodable) digest into a mismatch rather than
     // letting timingSafeEqual throw.
     const forged = wireClone(keyedTask().history);
-    forged[2].hash = "deadbeef"; // 4 bytes decoded, not 32
+    forged[2]!.hash = "deadbeef"; // 4 bytes decoded, not 32
     assert.equal(verifyHistoryChain(forged, { auditSecret: SECRET }), false);
 
     const nonHex = wireClone(keyedTask().history);
-    nonHex[0].hash = "z".repeat(64); // valid length, undecodable as hex
+    nonHex[0]!.hash = "z".repeat(64); // valid length, undecodable as hex
     assert.equal(verifyHistoryChain(nonHex, { auditSecret: SECRET }), false);
 
     const swapped = wireClone(keyedTask().history);
-    const tmp = swapped[0].hash;
-    swapped[0].hash = swapped[1].hash;
-    swapped[1].hash = tmp; // both 64-hex, both well-formed, still wrong links
+    const tmp = swapped[0]!.hash;
+    swapped[0]!.hash = swapped[1]!.hash;
+    swapped[1]!.hash = tmp; // both 64-hex, both well-formed, still wrong links
     assert.equal(verifyHistoryChain(swapped, { auditSecret: SECRET }), false);
   });
 
@@ -88,7 +88,7 @@ describe("history chain: constant-time MAC comparison", () => {
     const task = plainTask();
     assert.equal(verifyHistoryChain(task.history), true);
     const tampered = wireClone(task.history);
-    tampered[1].actor = "mallory";
+    tampered[1]!.actor = "mallory";
     assert.equal(verifyHistoryChain(tampered), false);
     // legacy hashless histories still pass through
     const hashless = wireClone(task.history).map(

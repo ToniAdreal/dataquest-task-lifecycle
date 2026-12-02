@@ -83,7 +83,7 @@ function overdue(task: TaskLifecycle): TaskLifecycle {
 describe("expireOverdueTasks late states (#1428)", () => {
   it("expires an overdue IN_REVIEW task with a system-signed audit entry", () => {
     const t = overdue(inReviewTask("late-review"));
-    const [result] = expireOverdueTasks([t], NOW);
+    const result = expireOverdueTasks([t], NOW)[0]!;
 
     assert.equal(result.expired, true);
     assert.equal(result.error, undefined);
@@ -98,7 +98,7 @@ describe("expireOverdueTasks late states (#1428)", () => {
 
   it("expires an overdue APPROVED task", () => {
     const t = overdue(approvedTask("late-approved"));
-    const [result] = expireOverdueTasks([t], NOW);
+    const result = expireOverdueTasks([t], NOW)[0]!;
 
     assert.equal(result.expired, true);
     assert.equal(t.state, "EXPIRED");
@@ -109,7 +109,7 @@ describe("expireOverdueTasks late states (#1428)", () => {
 
   it("expires an overdue PAYOUT_PENDING task", () => {
     const t = overdue(payoutPendingTask("late-payout"));
-    const [result] = expireOverdueTasks([t], NOW);
+    const result = expireOverdueTasks([t], NOW)[0]!;
 
     assert.equal(result.expired, true);
     assert.equal(t.state, "EXPIRED");
@@ -159,17 +159,17 @@ describe("expireOverdueTasks late states (#1428)", () => {
     );
     // REJECTED / DISPUTED have no EXPIRE edge: classified
     // unexpirable, not failed (backlog #1440).
-    assert.equal(results[4].unexpirable, true);
-    assert.equal("error" in results[4], false);
-    assert.equal(results[5].unexpirable, true);
-    assert.equal("error" in results[5], false);
-    assert.equal(results[4].task.state, "REJECTED");
-    assert.equal(results[5].task.state, "DISPUTED");
+    assert.equal(results[4]!.unexpirable, true);
+    assert.equal("error" in results[4]!, false);
+    assert.equal(results[5]!.unexpirable, true);
+    assert.equal("error" in results[5]!, false);
+    assert.equal(results[4]!.task.state, "REJECTED");
+    assert.equal(results[5]!.task.state, "DISPUTED");
   });
 
   it("IN_REVIEW -> EXPIRED history replays: stateAt and fromHistory agree", () => {
     const t = overdue(inReviewTask("late-replay"));
-    const [result] = expireOverdueTasks([t], NOW);
+    const result = expireOverdueTasks([t], NOW)[0]!;
     assert.equal(result.expired, true);
 
     // stateAt is inclusive on the entry timestamp

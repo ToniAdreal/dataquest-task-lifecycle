@@ -83,7 +83,7 @@ test("dead-lettered pairs keep counting their capped attempts", () => {
     deadLettered: 1,
     totalAttempts: 3,
   });
-  assert.equal(outbox.deadLetter()[0].attempts, 3);
+  assert.equal(outbox.deadLetter()[0]!.attempts, 3);
 });
 
 test("counts follow recordAttempt across the pending to dead-letter boundary", () => {

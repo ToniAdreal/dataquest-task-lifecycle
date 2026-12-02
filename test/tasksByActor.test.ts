@@ -62,7 +62,7 @@ test("tasksByActor: a task with many matching entries appears exactly once", () 
   ];
   const result = tasksByActor(batch, "alice");
   assert.equal(result.length, 1);
-  assert.equal(result[0].id, "t-many");
+  assert.equal(result[0]!.id, "t-many");
 });
 
 test("tasksByActor: a fresh task with no history matches nothing", () => {

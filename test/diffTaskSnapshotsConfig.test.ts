@@ -124,7 +124,7 @@ test("diffTaskSnapshots: config change plus a dispatch reports state, history, a
   ]);
   assert.deepEqual(diff.stateChanged, { from: "DRAFT", to: "OPEN" });
   assert.equal(diff.historyAppended?.entries.length, 1);
-  assert.equal(diff.historyAppended?.entries[0].event, "PUBLISH");
+  assert.equal(diff.historyAppended?.entries[0]!.event, "PUBLISH");
   assert.equal(diff.idempotencyKeysChanged, true);
   assert.equal(diff.payoutChanged, undefined);
   assert.equal(diff.slaChanged, undefined);

@@ -30,8 +30,8 @@ test("subscribe onError: receives the error and the dispatch context", () => {
   assert.equal(t.history.length, 1); // audit entry intact
 
   assert.equal(caught.length, 1);
-  assert.equal(caught[0].err, boom); // the exact error instance
-  assert.deepEqual(caught[0].ctx, {
+  assert.equal(caught[0]!.err, boom); // the exact error instance
+  assert.deepEqual(caught[0]!.ctx, {
     event: "PUBLISH",
     from: "DRAFT",
     to: "OPEN",
@@ -60,7 +60,7 @@ test("subscribe onError: a failing listener does not starve its peers", () => {
   assert.equal(errors.length, 1);
   assert.deepEqual(peers, ["peer-after", "peer-last"]);
   assert.equal(t.history.length, 1);
-  assert.equal(t.history[0].event, "PUBLISH");
+  assert.equal(t.history[0]!.event, "PUBLISH");
 });
 
 test("subscribe onError: no hook keeps the documented silence", () => {

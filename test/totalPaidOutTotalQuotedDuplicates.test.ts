@@ -79,7 +79,7 @@ function legacyPaidViaSnapshot(id: string, amount: number): TaskLifecycle {
     delete (entry as Partial<TaskHistoryEntry>).prevHash;
     delete (entry as Partial<TaskHistoryEntry>).hash;
   }
-  snapshot.history[snapshot.history.length - 1].payoutAmount = amount;
+  snapshot.history[snapshot.history.length - 1]!.payoutAmount = amount;
   const revived = TaskLifecycle.fromJSON(snapshot);
   assert.equal(revived.state, "PAID");
   return revived;

@@ -80,13 +80,13 @@ test("approve is idempotent while the signer's approval still counts", () => {
   q.approve("mod-1");
   const first = q.approvalLog();
   assert.equal(first.length, 1);
-  assert.equal(first[0].signerId, "mod-1");
-  assert.equal(first[0].at, "2026-03-23T10:00:00.000Z");
+  assert.equal(first[0]!.signerId, "mod-1");
+  assert.equal(first[0]!.at, "2026-03-23T10:00:00.000Z");
   nowMs += 60_000;
   q.approve("mod-1");
   assert.equal(q.approvalCount(), 1);
   assert.equal(q.approvalLog().length, 1);
-  assert.equal(q.approvalLog()[0].at, "2026-03-23T10:00:00.000Z");
+  assert.equal(q.approvalLog()[0]!.at, "2026-03-23T10:00:00.000Z");
 });
 
 test("approve throws for an unknown signer", () => {
@@ -219,7 +219,7 @@ test("maxApprovalAgeMs: exactly-at-window still counts, older expires", () => {
   assert.deepEqual(q.approvals(), []);
   // The log never expires: the expired approval stays in the trail.
   assert.equal(q.approvalLog().length, 1);
-  assert.equal(q.approvalLog()[0].signerId, "mod-1");
+  assert.equal(q.approvalLog()[0]!.signerId, "mod-1");
 });
 
 test("re-approving after expiry appends a fresh entry and counts again", () => {
@@ -235,7 +235,7 @@ test("re-approving after expiry appends a fresh entry and counts again", () => {
   assert.equal(q.hasQuorum(), true);
   assert.equal(q.approvalCount(), 1);
   assert.equal(q.approvalLog().length, 2);
-  assert.equal(q.approvalLog()[1].at, new Date(nowMs).toISOString());
+  assert.equal(q.approvalLog()[1]!.at, new Date(nowMs).toISOString());
   // approvals() follows the fresh entry's position, not the stale one.
   assert.deepEqual(q.approvals(), ["mod-1"]);
 });
@@ -279,14 +279,14 @@ test("approvalLog returns a detached copy", () => {
   const q = createQuorum(config());
   q.approve("mod-1");
   const log = q.approvalLog();
-  (log as unknown as { signerId: string }[])[0].signerId = "mod-9";
+  (log as unknown as { signerId: string }[])[0]!.signerId = "mod-9";
   (log as unknown[]).push({
     signerId: "mod-2",
     at: "2026-01-01T00:00:00.000Z",
   });
   assert.equal(q.approvalCount(), 1);
   assert.deepEqual(q.approvals(), ["mod-1"]);
-  assert.equal(q.approvalLog()[0].signerId, "mod-1");
+  assert.equal(q.approvalLog()[0]!.signerId, "mod-1");
 });
 
 test("snapshot round-trips through JSON and restores the count", () => {
@@ -405,7 +405,7 @@ test("restoreQuorum rejects malformed snapshots", () => {
       restoreQuorum(
         config(),
         bad((s) => {
-          (s.approvals as { at: string }[])[0].at = "2026-03-23 10:00:00";
+          (s.approvals as { at: string }[])[0]!.at = "2026-03-23 10:00:00";
         }),
       ),
     /invalid quorum snapshot: approvals\[0\]: at must be canonical ISO-8601, got 2026-03-23 10:00:00/,
@@ -417,7 +417,7 @@ test("restoreQuorum rejects malformed snapshots", () => {
         bad((s) => {
           (s.approvals as { signerId: string; at: string }[]).push({
             signerId: "mod-1",
-            at: (s.approvals as { at: string }[])[0].at,
+            at: (s.approvals as { at: string }[])[0]!.at,
           });
         }),
       ),
@@ -428,7 +428,7 @@ test("restoreQuorum rejects malformed snapshots", () => {
       restoreQuorum(
         config(),
         bad((s) => {
-          (s.approvals as { at: string }[])[0].at =
+          (s.approvals as { at: string }[])[0]!.at =
             "2026-03-23T10:00:01.000Z";
           (s.approvals as { signerId: string; at: string }[]).push({
             signerId: "mod-2",
@@ -443,7 +443,7 @@ test("restoreQuorum rejects malformed snapshots", () => {
       restoreQuorum(
         config(),
         bad((s) => {
-          (s.approvals as Record<string, unknown>[])[0].note = "x";
+          (s.approvals as Record<string, unknown>[])[0]!.note = "x";
         }),
       ),
     /invalid quorum snapshot: approvals\[0\]: unknown field "note"/,

@@ -81,14 +81,14 @@ test("reconcilePayouts shared ref: ledger single-task amount catches the double 
   ]);
   assert.deepEqual(result.matched, []);
   assert.equal(result.amountMismatch.length, 2);
-  assert.equal(result.amountMismatch[0].task, a);
-  assert.equal(result.amountMismatch[0].taskAmount, 100);
-  assert.equal(result.amountMismatch[0].ledgerAmount, 100);
-  assert.equal(result.amountMismatch[0].groupAmount, 200);
-  assert.equal(result.amountMismatch[1].task, b);
-  assert.equal(result.amountMismatch[1].taskAmount, 100);
-  assert.equal(result.amountMismatch[1].ledgerAmount, 100);
-  assert.equal(result.amountMismatch[1].groupAmount, 200);
+  assert.equal(result.amountMismatch[0]!.task, a);
+  assert.equal(result.amountMismatch[0]!.taskAmount, 100);
+  assert.equal(result.amountMismatch[0]!.ledgerAmount, 100);
+  assert.equal(result.amountMismatch[0]!.groupAmount, 200);
+  assert.equal(result.amountMismatch[1]!.task, b);
+  assert.equal(result.amountMismatch[1]!.taskAmount, 100);
+  assert.equal(result.amountMismatch[1]!.ledgerAmount, 100);
+  assert.equal(result.amountMismatch[1]!.groupAmount, 200);
   assert.deepEqual(result.ledgerOnly, []);
 });
 
@@ -103,8 +103,8 @@ test("reconcilePayouts shared ref: ledger batch total short by one cent mismatch
     result.amountMismatch.map((m) => m.task.id),
     ["t-a", "t-b"],
   );
-  assert.equal(result.amountMismatch[0].groupAmount, 200);
-  assert.equal(result.amountMismatch[0].ledgerAmount, 199.99);
+  assert.equal(result.amountMismatch[0]!.groupAmount, 200);
+  assert.equal(result.amountMismatch[0]!.ledgerAmount, 199.99);
 });
 
 test("reconcilePayouts single ref: old per-task behaviour is unchanged", () => {
@@ -125,12 +125,12 @@ test("reconcilePayouts single ref: old per-task behaviour is unchanged", () => {
     ["t-matched"],
   );
   assert.equal(result.amountMismatch.length, 1);
-  assert.equal(result.amountMismatch[0].task, mismatched);
-  assert.equal(result.amountMismatch[0].taskAmount, 90);
-  assert.equal(result.amountMismatch[0].ledgerAmount, 100);
+  assert.equal(result.amountMismatch[0]!.task, mismatched);
+  assert.equal(result.amountMismatch[0]!.taskAmount, 90);
+  assert.equal(result.amountMismatch[0]!.ledgerAmount, 100);
   // A single-task mismatch compares the task's own amount: there is
   // no group total to report.
-  assert.equal(result.amountMismatch[0].groupAmount, undefined);
+  assert.equal(result.amountMismatch[0]!.groupAmount, undefined);
 });
 
 test("reconcilePayouts shared ref: a member with no amount is unreconciled and adds nothing to the sum", () => {
@@ -173,10 +173,10 @@ test("reconcilePayouts shared ref: the amount-less member does not stretch the s
   // 200 mismatches, with no group total attached.
   assert.deepEqual(result.matched, []);
   assert.equal(result.amountMismatch.length, 1);
-  assert.equal(result.amountMismatch[0].task, withAmount);
-  assert.equal(result.amountMismatch[0].taskAmount, 100);
-  assert.equal(result.amountMismatch[0].ledgerAmount, 200);
-  assert.equal(result.amountMismatch[0].groupAmount, undefined);
+  assert.equal(result.amountMismatch[0]!.task, withAmount);
+  assert.equal(result.amountMismatch[0]!.taskAmount, 100);
+  assert.equal(result.amountMismatch[0]!.ledgerAmount, 200);
+  assert.equal(result.amountMismatch[0]!.groupAmount, undefined);
   assert.deepEqual(
     result.unreconciled.map((t) => t.id),
     ["t-no-amount"],
@@ -214,8 +214,8 @@ test("reconcilePayouts shared ref: cent rounding — 0.1 + 0.2 compares as 0.30"
   ]);
   assert.deepEqual(mismatched.matched, []);
   assert.equal(mismatched.amountMismatch.length, 2);
-  assert.equal(mismatched.amountMismatch[0].groupAmount, 0.3);
-  assert.equal(mismatched.amountMismatch[0].ledgerAmount, 0.31);
+  assert.equal(mismatched.amountMismatch[0]!.groupAmount, 0.3);
+  assert.equal(mismatched.amountMismatch[0]!.ledgerAmount, 0.31);
 });
 
 test("reconcilePayouts shared ref: group total agrees with totalPaidOut", () => {
@@ -227,8 +227,8 @@ test("reconcilePayouts shared ref: group total agrees with totalPaidOut", () => 
   const result = reconcilePayouts([a, b], [
     { payoutRef: "xfer-batch", payoutAmount: 150 },
   ]);
-  assert.equal(result.amountMismatch[0].groupAmount, totalPaidOut([a, b]));
-  assert.equal(result.amountMismatch[1].groupAmount, totalPaidOut([a, b]));
+  assert.equal(result.amountMismatch[0]!.groupAmount, totalPaidOut([a, b]));
+  assert.equal(result.amountMismatch[1]!.groupAmount, totalPaidOut([a, b]));
 });
 
 test("reconcilePayouts shared ref: three-task group compares its total", () => {
@@ -253,7 +253,7 @@ test("reconcilePayouts shared ref: three-task group compares its total", () => {
     mismatched.amountMismatch.map((m) => m.task.id),
     ["t-1", "t-2", "t-3"],
   );
-  assert.equal(mismatched.amountMismatch[0].groupAmount, 150);
+  assert.equal(mismatched.amountMismatch[0]!.groupAmount, 150);
 });
 
 test("reconcilePayouts shared ref: input order is kept across interleaved refs", () => {
@@ -296,7 +296,7 @@ test("reconcilePayouts shared ref: input order is kept across interleaved refs",
     mismatched.amountMismatch.map((m) => m.task.id),
     ["first-shared", "second-shared"],
   );
-  assert.equal(mismatched.amountMismatch[0].groupAmount, 60);
+  assert.equal(mismatched.amountMismatch[0]!.groupAmount, 60);
 });
 
 test("reconcilePayouts shared ref: empty batch and ledger-only ref are unchanged", () => {

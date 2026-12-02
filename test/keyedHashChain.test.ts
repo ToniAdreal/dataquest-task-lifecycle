@@ -115,7 +115,7 @@ describe("keyed hash chain: verification modes", () => {
     for (const e of task.history) {
       assert.match(e.hash!, /^[0-9a-f]{64}$/, "hash is HMAC-SHA256 hex");
     }
-    assert.equal(task.history[0].prevHash, "GENESIS");
+    assert.equal(task.history[0]!.prevHash, "GENESIS");
   });
 
   it("a keyed chain does not verify with the wrong secret", () => {
@@ -143,11 +143,11 @@ describe("keyed hash chain: verification modes", () => {
     const plain = plainTask().history;
     assert.equal(keyed.length, plain.length);
     for (let i = 0; i < keyed.length; i++) {
-      const { hash: kh, prevHash: kp, ...kRest } = keyed[i];
-      const { hash: ph, prevHash: pp, ...pRest } = plain[i];
+      const { hash: kh, prevHash: kp, ...kRest } = keyed[i]!;
+      const { hash: ph, prevHash: pp, ...pRest } = plain[i]!;
       assert.deepEqual(kRest, pRest, "entry content is identical");
       assert.notEqual(kh, ph, "only the chain mode differs");
-      if (i > 0) assert.equal(kp, keyed[i - 1].hash);
+      if (i > 0) assert.equal(kp, keyed[i - 1]!.hash);
     }
   });
 
@@ -204,7 +204,7 @@ describe("keyed hash chain: secret validation", () => {
 describe("keyed hash chain: tamper and forgery detection", () => {
   it("tampering with a keyed entry breaks verification and parsing", () => {
     const tampered = wireClone(keyedTask().history);
-    tampered[1].actor = "mallory";
+    tampered[1]!.actor = "mallory";
     assert.equal(
       verifyHistoryChain(tampered, { auditSecret: SECRET }),
       false,
@@ -242,8 +242,8 @@ describe("keyed hash chain: tamper and forgery detection", () => {
 
   it("a keyed history with one entry's chain fields deleted is rejected as mixed", () => {
     const mixed = wireClone(keyedTask().history);
-    delete mixed[2].hash;
-    delete mixed[2].prevHash;
+    delete mixed[2]!.hash;
+    delete mixed[2]!.prevHash;
     assert.equal(verifyHistoryChain(mixed, { auditSecret: SECRET }), false);
     assert.throws(
       () => parseHistory(mixed, { auditSecret: SECRET }),
@@ -281,7 +281,7 @@ describe("keyed hash chain: persistence", () => {
       actor: "reviewer",
       at: "2026-10-09T00:04:00.000Z",
     });
-    assert.equal(restored.history[4].prevHash, restored.history[3].hash);
+    assert.equal(restored.history[4]!.prevHash, restored.history[3]!.hash);
     assert.equal(
       verifyHistoryChain(restored.history, { auditSecret: SECRET }),
       true,

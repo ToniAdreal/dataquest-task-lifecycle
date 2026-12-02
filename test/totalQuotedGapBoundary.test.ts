@@ -110,7 +110,7 @@ test("quoteless PAID task: the gap absorbs its settled amount (demo-batch number
     mismatchedPayouts(tasks).map((t) => t.id),
     ["under"],
   );
-  assert.equal(payoutMismatch(tasks[2])!.delta, -249.5);
+  assert.equal(payoutMismatch(tasks[2]!)!.delta, -249.5);
   assert.equal(negatedDeltaSum(tasks), 249.5);
   // The gap is NOT the negated delta sum: the deviation is exactly
   // the quoteless task's settled amount, on the negative side.

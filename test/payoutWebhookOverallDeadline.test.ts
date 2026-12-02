@@ -132,7 +132,7 @@ function stubFetch(script: Response[]): {
   const calls: RecordedCall[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
     calls.push({ url, init });
-    const step = script[Math.min(calls.length - 1, script.length - 1)];
+    const step = script[Math.min(calls.length - 1, script.length - 1)]!;
     return new Response(step.body, { status: step.status });
   }) as typeof fetch;
   return { fetchImpl, calls };

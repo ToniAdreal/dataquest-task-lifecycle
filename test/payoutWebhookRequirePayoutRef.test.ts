@@ -119,17 +119,17 @@ test("batch gate on: gated task errors per task, rest build, order kept", () => 
     results.map((r) => r.taskId),
     ["batch-no-ref", "batch-with-ref", "batch-open", "batch-second-ref"],
   );
-  assert.match(results[0].error ?? "", /has no payoutRef/);
-  assert.equal(results[0].webhook, undefined);
-  assert.equal(results[1].webhook?.payload.payoutRef, "xfer-1");
-  assert.match(results[2].error ?? "", /only PAID tasks/);
-  assert.equal(results[3].webhook?.payload.payoutRef, "xfer-2");
+  assert.match(results[0]!.error ?? "", /has no payoutRef/);
+  assert.equal(results[0]!.webhook, undefined);
+  assert.equal(results[1]!.webhook?.payload.payoutRef, "xfer-1");
+  assert.match(results[2]!.error ?? "", /only PAID tasks/);
+  assert.equal(results[3]!.webhook?.payload.payoutRef, "xfer-2");
 });
 
 test("batch gate off: all PAID tasks build, ref-less included", () => {
   const tasks = [toPaid("batch-off-no-ref"), toPaid("batch-off-ref", { payoutRef: "xfer-9" })];
   const results = buildPayoutWebhooks(tasks, "s3cr3t");
-  assert.equal(results[0].webhook?.payload.taskId, "batch-off-no-ref");
-  assert.equal("payoutRef" in (results[0].webhook?.payload ?? {}), false);
-  assert.equal(results[1].webhook?.payload.payoutRef, "xfer-9");
+  assert.equal(results[0]!.webhook?.payload.taskId, "batch-off-no-ref");
+  assert.equal("payoutRef" in (results[0]!.webhook?.payload ?? {}), false);
+  assert.equal(results[1]!.webhook?.payload.payoutRef, "xfer-9");
 });

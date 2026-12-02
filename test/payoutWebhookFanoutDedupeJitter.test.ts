@@ -102,7 +102,7 @@ function routerFetch(scripts: Record<string, Response[]>): {
     assert.ok(script, `unexpected fetch to ${url}`);
     const n = seen.get(url) ?? 0;
     seen.set(url, n + 1);
-    const step = script[Math.min(n, script.length - 1)];
+    const step = script[Math.min(n, script.length - 1)]!;
     // Fresh Response per call: a Response body can only be consumed once.
     return new Response(step.body, { status: step.status, headers: step.headers });
   };
@@ -171,7 +171,7 @@ function fourSleeps() {
   ];
   const endpoints = ENDPOINTS.map((e, i) => ({
     ...e,
-    sleepImpl: sleeps[i].sleepImpl,
+    sleepImpl: sleeps[i]!.sleepImpl,
   }));
   return { endpoints, sleeps };
 }
@@ -202,11 +202,11 @@ test("jittered retry success is a first sighting, not a duplicate, on every endp
   ]);
   // The retrying endpoint's two sleeps fall inside the jitter windows;
   // the healthy endpoints never slept at all.
-  assert.equal(sleeps[0].delays.length, 2);
-  assert.ok(inWindow(sleeps[0].delays[0], 100, 1000), "first delay in [100, 1100]");
-  assert.ok(inWindow(sleeps[0].delays[1], 200, 1000), "second delay in [200, 1200]");
+  assert.equal(sleeps[0]!.delays.length, 2);
+  assert.ok(inWindow(sleeps[0]!.delays[0]!, 100, 1000), "first delay in [100, 1100]");
+  assert.ok(inWindow(sleeps[0]!.delays[1]!, 200, 1000), "second delay in [200, 1200]");
   for (const i of [1, 2, 3]) {
-    assert.deepEqual(sleeps[i].delays, [], `healthy endpoint ${i} must not sleep`);
+    assert.deepEqual(sleeps[i]!.delays, [], `healthy endpoint ${i} must not sleep`);
   }
   // The three attempts at A resent the same logical event: identical
   // bytes, so the successful delivery is the same event the retries
@@ -214,10 +214,10 @@ test("jittered retry success is a first sighting, not a duplicate, on every endp
   const callsA = callsTo(URL_A);
   assert.equal(callsA.length, 3);
   assert.ok(
-    callsA.every((c) => bodyOf(c) === bodyOf(callsA[0])),
+    callsA.every((c) => bodyOf(c) === bodyOf(callsA[0]!)),
     "all three attempts at A must carry byte-identical bodies",
   );
-  assert.equal(JSON.parse(bodyOf(callsA[0])).eventId, "evt-fanout-dedupe-jitter-1");
+  assert.equal(JSON.parse(bodyOf(callsA[0]!)).eventId, "evt-fanout-dedupe-jitter-1");
   // Receiver side: the successful delivery at each endpoint is a
   // first sighting even though A needed three sender attempts, and
   // each endpoint's dedupe holds exactly that one event.
@@ -225,16 +225,16 @@ test("jittered retry success is a first sighting, not a duplicate, on every endp
   const secrets = [SECRET_A, SECRET_B, SECRET_C, SECRET_D];
   const urls = [URL_A, URL_B, URL_C, URL_D];
   for (let i = 0; i < 4; i++) {
-    const calls = callsTo(urls[i]);
+    const calls = callsTo(urls[i]!);
     // For A, only the successful (last) attempt is presented to the
     // receiver: the two 500 attempts were rejected at the transport
     // layer and never reached the dedupe store.
-    const call = calls[calls.length - 1];
-    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i], secrets[i]), "accepted");
-    assert.equal(dedupes[i].size, 1);
+    const call = calls[calls.length - 1]!;
+    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i]!, secrets[i]!), "accepted");
+    assert.equal(dedupes[i]!.size, 1);
     // And a genuine re-presentation after that is a duplicate.
-    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i], secrets[i]), "duplicate");
-    assert.deepEqual(dedupes[i].stats(), {
+    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i]!, secrets[i]!), "duplicate");
+    assert.deepEqual(dedupes[i]!.stats(), {
       size: 1,
       hits: 1,
       misses: 1,
@@ -261,25 +261,25 @@ test("exhausted endpoint records nothing; its later true delivery is still first
   });
   assert.equal(out.delivered, 3);
   assert.equal(out.failed, 1);
-  assert.equal(out.results[0].ok, false);
-  assert.equal(out.results[0].attempts, 3);
-  assert.equal(out.results[0].status, 500);
+  assert.equal(out.results[0]!.ok, false);
+  assert.equal(out.results[0]!.attempts, 3);
+  assert.equal(out.results[0]!.status, 500);
   // A retried with jitter before giving up: two sleeps in-window.
-  assert.equal(sleeps[0].delays.length, 2);
-  assert.ok(inWindow(sleeps[0].delays[0], 100, 1000));
-  assert.ok(inWindow(sleeps[0].delays[1], 200, 1000));
+  assert.equal(sleeps[0]!.delays.length, 2);
+  assert.ok(inWindow(sleeps[0]!.delays[0]!, 100, 1000));
+  assert.ok(inWindow(sleeps[0]!.delays[1]!, 200, 1000));
   assert.equal(callsTo(URL_A).length, 3);
   // The healthy endpoints' deliveries are first sightings.
   const dedupes = ENDPOINTS.map(() => new PayoutEventDedupe());
   const secrets = [SECRET_A, SECRET_B, SECRET_C, SECRET_D];
   for (const i of [1, 2, 3]) {
-    const [call] = callsTo([URL_B, URL_C, URL_D][i - 1]);
-    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i], secrets[i]), "accepted");
-    assert.equal(dedupes[i].size, 1);
+    const call = callsTo([URL_B, URL_C, URL_D][i - 1]!)[0]!;
+    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i]!, secrets[i]!), "accepted");
+    assert.equal(dedupes[i]!.size, 1);
   }
   // A answered 500 to every attempt, so no delivery was ever accepted
   // there: its dedupe is empty, not poisoned by the failed attempts.
-  assert.equal(dedupes[0].size, 0);
+  assert.equal(dedupes[0]!.size, 0);
   // The caller reconciles by re-delivering with the same eventId
   // pinned. A's endpoint is healthy now, so its true delivery is
   // still a first sighting — exhaustion did not mark it seen.
@@ -297,7 +297,7 @@ test("exhausted endpoint records nothing; its later true delivery is still first
   ];
   const endpoints2 = ENDPOINTS.map((e, i) => ({
     ...e,
-    sleepImpl: sleeps2[i].sleepImpl,
+    sleepImpl: sleeps2[i]!.sleepImpl,
   }));
   const out2 = await deliverPayoutWebhookToMany(
     paidTask("task-fanout-dedupe-jitter-retry"),
@@ -312,11 +312,11 @@ test("exhausted endpoint records nothing; its later true delivery is still first
     },
   );
   assert.equal(out2.delivered, 4);
-  const [callA2] = callsTo2(URL_A);
-  assert.equal(receive(bodyOf(callA2), signatureOf(callA2), dedupes[0], SECRET_A), "accepted");
-  assert.equal(dedupes[0].size, 1);
-  assert.equal(receive(bodyOf(callA2), signatureOf(callA2), dedupes[0], SECRET_A), "duplicate");
-  assert.deepEqual(dedupes[0].stats(), {
+  const callA2 = callsTo2(URL_A)[0]!;
+  assert.equal(receive(bodyOf(callA2), signatureOf(callA2), dedupes[0]!, SECRET_A), "accepted");
+  assert.equal(dedupes[0]!.size, 1);
+  assert.equal(receive(bodyOf(callA2), signatureOf(callA2), dedupes[0]!, SECRET_A), "duplicate");
+  assert.deepEqual(dedupes[0]!.stats(), {
     size: 1,
     hits: 1,
     misses: 1,
@@ -326,9 +326,9 @@ test("exhausted endpoint records nothing; its later true delivery is still first
   // original deliveries are still duplicates, sizes still 1.
   const urls = [URL_B, URL_C, URL_D];
   for (const i of [1, 2, 3]) {
-    const [call] = callsTo(urls[i - 1]);
-    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i], secrets[i]), "duplicate");
-    assert.equal(dedupes[i].size, 1);
+    const call = callsTo(urls[i - 1]!)[0]!;
+    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i]!, secrets[i]!), "duplicate");
+    assert.equal(dedupes[i]!.size, 1);
   }
 });
 
@@ -362,21 +362,21 @@ test("one endpoint's jittered retries never make a sibling's first delivery a du
   const callsA = callsTo(URL_A);
   const callsB = callsTo(URL_B);
   assert.equal(
-    receive(bodyOf(callsA[callsA.length - 1]), signatureOf(callsA[callsA.length - 1]), dedupeA, SECRET_A),
+    receive(bodyOf(callsA[callsA.length - 1]!), signatureOf(callsA[callsA.length - 1]!), dedupeA, SECRET_A),
     "accepted",
   );
   assert.equal(
-    receive(bodyOf(callsB[callsB.length - 1]), signatureOf(callsB[callsB.length - 1]), dedupeB, SECRET_B),
+    receive(bodyOf(callsB[callsB.length - 1]!), signatureOf(callsB[callsB.length - 1]!), dedupeB, SECRET_B),
     "accepted",
   );
   assert.equal(dedupeA.size, 1);
   assert.equal(dedupeB.size, 1);
   assert.equal(
-    receive(bodyOf(callsA[callsA.length - 1]), signatureOf(callsA[callsA.length - 1]), dedupeA, SECRET_A),
+    receive(bodyOf(callsA[callsA.length - 1]!), signatureOf(callsA[callsA.length - 1]!), dedupeA, SECRET_A),
     "duplicate",
   );
   assert.equal(
-    receive(bodyOf(callsB[callsB.length - 1]), signatureOf(callsB[callsB.length - 1]), dedupeB, SECRET_B),
+    receive(bodyOf(callsB[callsB.length - 1]!), signatureOf(callsB[callsB.length - 1]!), dedupeB, SECRET_B),
     "duplicate",
   );
 });

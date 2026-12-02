@@ -86,7 +86,7 @@ function recordingFetch(statuses: number[]): {
   let n = 0;
   const fetchImpl: PayoutWebhookFetchImpl = async (url, init) => {
     calls.push({ url, init });
-    const status = statuses[Math.min(n, statuses.length - 1)];
+    const status = statuses[Math.min(n, statuses.length - 1)]!;
     n += 1;
     return new Response("{}", { status });
   };
@@ -163,7 +163,8 @@ test("same eventId built twice: byte-identical Idempotency-Key, first accepted t
   assert.deepEqual(firstResult, { ok: true, attempts: 1, status: 200 });
   assert.deepEqual(secondResult, { ok: true, attempts: 1, status: 200 });
   assert.equal(calls.length, 2);
-  const [callA, callB] = calls;
+  const callA = calls[0]!;
+  const callB = calls[1]!;
   // The header is byte-identical across both deliveries and equals
   // the body eventId on each wire copy (X-Event-Id rides alongside
   // with the same value, per #583).
@@ -215,20 +216,20 @@ test("different eventIds carry different Idempotency-Keys and are both first sig
   await deliverPayoutWebhook(URL, first, { fetchImpl });
   await deliverPayoutWebhook(URL, second, { fetchImpl });
   assert.equal(calls.length, 2);
-  assert.equal(headerOf(calls[0], "idempotency-key"), "evt-idem-dedupe-a");
-  assert.equal(headerOf(calls[1], "idempotency-key"), "evt-idem-dedupe-b");
+  assert.equal(headerOf(calls[0]!, "idempotency-key"), "evt-idem-dedupe-a");
+  assert.equal(headerOf(calls[1]!, "idempotency-key"), "evt-idem-dedupe-b");
   assert.notEqual(
-    headerOf(calls[0], "idempotency-key"),
-    headerOf(calls[1], "idempotency-key"),
+    headerOf(calls[0]!, "idempotency-key"),
+    headerOf(calls[1]!, "idempotency-key"),
   );
 
   const dedupe = new PayoutEventDedupe();
   assert.equal(
-    receive(bodyOf(calls[0]), signatureOf(calls[0]), dedupe, SECRET),
+    receive(bodyOf(calls[0]!), signatureOf(calls[0]!), dedupe, SECRET),
     "accepted",
   );
   assert.equal(
-    receive(bodyOf(calls[1]), signatureOf(calls[1]), dedupe, SECRET),
+    receive(bodyOf(calls[1]!), signatureOf(calls[1]!), dedupe, SECRET),
     "accepted",
   );
   assert.deepEqual(dedupe.stats(), {
@@ -246,7 +247,7 @@ test("tampered body verifies false, records nothing, true delivery still first-s
   });
   const { fetchImpl, calls } = recordingFetch([200]);
   await deliverPayoutWebhook(URL, webhook, { fetchImpl });
-  const [call] = calls;
+  const call = calls[0]!;
   const raw = bodyOf(call);
   const sig = signatureOf(call);
   // Same eventId, one second moved on `at`: the bytes no longer match
@@ -327,11 +328,11 @@ test("retries carry the same Idempotency-Key, so a retried delivery is a redeliv
   // retry as a redelivery, not a second payout event.
   const dedupe = new PayoutEventDedupe();
   assert.equal(
-    receive(bodyOf(calls[0]), signatureOf(calls[0]), dedupe, SECRET),
+    receive(bodyOf(calls[0]!), signatureOf(calls[0]!), dedupe, SECRET),
     "accepted",
   );
   assert.equal(
-    receive(bodyOf(calls[1]), signatureOf(calls[1]), dedupe, SECRET),
+    receive(bodyOf(calls[1]!), signatureOf(calls[1]!), dedupe, SECRET),
     "duplicate",
   );
   assert.equal(dedupe.size, 1);
@@ -357,16 +358,16 @@ test("same eventId reused across two tasks still dedupes the second delivery", a
   const { fetchImpl, calls } = recordingFetch([200]);
   await deliverPayoutWebhook(URL, first, { fetchImpl });
   await deliverPayoutWebhook(URL, second, { fetchImpl });
-  assert.equal(headerOf(calls[0], "idempotency-key"), "evt-idem-dedupe-shared");
-  assert.equal(headerOf(calls[1], "idempotency-key"), "evt-idem-dedupe-shared");
+  assert.equal(headerOf(calls[0]!, "idempotency-key"), "evt-idem-dedupe-shared");
+  assert.equal(headerOf(calls[1]!, "idempotency-key"), "evt-idem-dedupe-shared");
 
   const dedupe = new PayoutEventDedupe();
   assert.equal(
-    receive(bodyOf(calls[0]), signatureOf(calls[0]), dedupe, SECRET),
+    receive(bodyOf(calls[0]!), signatureOf(calls[0]!), dedupe, SECRET),
     "accepted",
   );
   assert.equal(
-    receive(bodyOf(calls[1]), signatureOf(calls[1]), dedupe, SECRET),
+    receive(bodyOf(calls[1]!), signatureOf(calls[1]!), dedupe, SECRET),
     "duplicate",
   );
   assert.equal(dedupe.size, 1);

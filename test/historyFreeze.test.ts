@@ -60,13 +60,13 @@ test("rewriting an entry field throws and has no effect", () => {
   const t = driveToAccepted();
   const h = writable(t);
   assert.throws(() => {
-    h[0].to = "PAID";
+    h[0]!.to = "PAID";
   }, TypeError);
   assert.throws(() => {
-    h[0].note = "forged";
+    h[0]!.note = "forged";
   }, TypeError);
-  assert.equal(t.history[0].to, "OPEN");
-  assert.equal(t.history[0].note, undefined);
+  assert.equal(t.history[0]!.to, "OPEN");
+  assert.equal(t.history[0]!.note, undefined);
 });
 
 test("each getter call returns a fresh detached copy", () => {
@@ -88,7 +88,7 @@ test("dispatch still appends and the frozen view follows the live task", () => {
   );
   assert.ok(Object.isFrozen(h));
   assert.ok(Object.isFrozen(h[2]));
-  assert.equal(h[2].actor, "contributor");
+  assert.equal(h[2]!.actor, "contributor");
   assert.equal(t.state, "CAPTURING");
   // older snapshot must not be mutated by the later dispatch
   const before = t.history;
@@ -114,6 +114,6 @@ test("frozen history serializes to JSON unchanged", () => {
   t.dispatch("START_CAPTURE", { actor: "contributor", note: "batch 7" });
   const json = JSON.parse(JSON.stringify(t.history)) as TaskHistoryEntry[];
   assert.equal(json.length, 3);
-  assert.equal(json[2].actor, "contributor");
-  assert.equal(json[2].note, "batch 7");
+  assert.equal(json[2]!.actor, "contributor");
+  assert.equal(json[2]!.note, "batch 7");
 });

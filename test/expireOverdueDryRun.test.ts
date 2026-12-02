@@ -123,7 +123,7 @@ function liveError(
   at?: Date | string,
 ): string {
   const twin = build();
-  const [result] = expireOverdueTasks([twin], now, at);
+  const result = expireOverdueTasks([twin], now, at)[0]!;
   assert.equal(result.expired, false);
   assert.equal(typeof result.error, "string");
   return result.error as string;
@@ -169,12 +169,12 @@ describe("expireOverdueTasks dryRun", () => {
     ];
     // "b" is not overdue: push its deadline into the future.
     const dryBatch = buildBatch();
-    dryBatch[1].setSlaDeadline(FUTURE);
+    dryBatch[1]!.setSlaDeadline(FUTURE);
     const dryIds = expireOverdueTasks(dryBatch, NOW, undefined, {
       dryRun: true,
     }).map((r) => r.task.id);
     const liveBatch = buildBatch();
-    liveBatch[1].setSlaDeadline(FUTURE);
+    liveBatch[1]!.setSlaDeadline(FUTURE);
     const liveIds = expireOverdueTasks(liveBatch, NOW).map(
       (r) => r.task.id,
     );
@@ -184,9 +184,9 @@ describe("expireOverdueTasks dryRun", () => {
 
   it("expirable tasks report wouldExpire true, expired false, no entry, no error", () => {
     const task = openOverdueTask("expirable");
-    const [result] = expireOverdueTasks([task], NOW, undefined, {
+    const result = expireOverdueTasks([task], NOW, undefined, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(result.wouldExpire, true);
     assert.equal(result.expired, false);
     assert.equal(result.error, undefined);
@@ -197,16 +197,16 @@ describe("expireOverdueTasks dryRun", () => {
 
   it("REJECTED overdue: wouldExpire false with the live run's unexpirable classification", () => {
     const build = () => rejectedOverdueTask("stuck");
-    const [dry] = expireOverdueTasks([build()], NOW, undefined, {
+    const dry = expireOverdueTasks([build()], NOW, undefined, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(dry.wouldExpire, false);
     assert.equal(dry.expired, false);
     assert.equal("entry" in dry, false);
     assert.equal(dry.unexpirable, true);
     assert.equal("error" in dry, false);
     // The live twin agrees: same classification, no error.
-    const [live] = expireOverdueTasks([build()], NOW);
+    const live = expireOverdueTasks([build()], NOW)[0]!;
     assert.equal(live.expired, false);
     assert.equal(live.unexpirable, true);
     assert.equal("error" in live, false);
@@ -215,9 +215,9 @@ describe("expireOverdueTasks dryRun", () => {
 
   it("backdated at pin: wouldExpire false with the live run's exact error wording", () => {
     const build = () => backdatedTask("backdated");
-    const [dry] = expireOverdueTasks([build()], BACKDATED_NOW, BACKDATED_AT, {
+    const dry = expireOverdueTasks([build()], BACKDATED_NOW, BACKDATED_AT, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(dry.wouldExpire, false);
     assert.equal(dry.error, liveError(build, BACKDATED_NOW, BACKDATED_AT));
     assert.match(
@@ -228,14 +228,14 @@ describe("expireOverdueTasks dryRun", () => {
 
   it("audit timestamp, not screening instant: backdated now with a valid later at still predicts expiry", () => {
     const build = () => backdatedTask("audit-clock");
-    const [dry] = expireOverdueTasks([build()], BACKDATED_NOW, LATER_AT, {
+    const dry = expireOverdueTasks([build()], BACKDATED_NOW, LATER_AT, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(dry.wouldExpire, true);
     assert.equal(dry.error, undefined);
     // The live twin agrees: it stamps the `at` pin, not the screening `now`.
     const twin = build();
-    const [live] = expireOverdueTasks([twin], BACKDATED_NOW, LATER_AT);
+    const live = expireOverdueTasks([twin], BACKDATED_NOW, LATER_AT)[0]!;
     assert.equal(live.expired, true);
     assert.equal(live.entry?.at, "2026-06-15T00:00:00.000Z");
   });
@@ -243,9 +243,9 @@ describe("expireOverdueTasks dryRun", () => {
   it("rolePolicy: excluding system predicts refusal verbatim; including system predicts expiry", () => {
     const excluded = () =>
       openOverdueTask("gated", { rolePolicy: { EXPIRE: ["ops"] } });
-    const [dry] = expireOverdueTasks([excluded()], NOW, undefined, {
+    const dry = expireOverdueTasks([excluded()], NOW, undefined, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(dry.wouldExpire, false);
     assert.equal(dry.error, liveError(excluded, NOW));
     assert.match(
@@ -256,9 +256,9 @@ describe("expireOverdueTasks dryRun", () => {
     const admitted = openOverdueTask("admitted", {
       rolePolicy: { EXPIRE: ["ops", "system"] },
     });
-    const [ok] = expireOverdueTasks([admitted], NOW, undefined, {
+    const ok = expireOverdueTasks([admitted], NOW, undefined, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(ok.wouldExpire, true);
     assert.equal(ok.error, undefined);
   });
@@ -301,8 +301,8 @@ describe("expireOverdueTasks dryRun", () => {
       ["stuck", stuck.history.length],
     ]);
     const beforeLastAt = new Map([
-      ["a", a.history[a.history.length - 1].at],
-      ["b", b.history[b.history.length - 1].at],
+      ["a", a.history[a.history.length - 1]!.at],
+      ["b", b.history[b.history.length - 1]!.at],
     ]);
 
     const dry = expireOverdueTasks([a, b, stuck], NOW, undefined, {
@@ -321,15 +321,15 @@ describe("expireOverdueTasks dryRun", () => {
     assert.equal(a.history.length, (beforeLen.get("a") ?? 0) + 1);
     assert.equal(b.history.length, (beforeLen.get("b") ?? 0) + 1);
     assert.equal(stuck.history.length, beforeLen.get("stuck"));
-    assert.equal(a.history[a.history.length - 1].event, "EXPIRE");
-    assert.equal(a.history[a.history.length - 1].actor, "system");
+    assert.equal(a.history[a.history.length - 1]!.event, "EXPIRE");
+    assert.equal(a.history[a.history.length - 1]!.actor, "system");
     // The live entry pins the screening now: canonical ISO, equal
     // to NOW, never earlier than the entry it follows.
     for (const [id, task] of [
       ["a", a],
       ["b", b],
     ] as const) {
-      const last = task.history[task.history.length - 1];
+      const last = task.history[task.history.length - 1]!;
       assert.equal(last.at, NOW.toISOString());
       assert.ok(Date.parse(last.at) >= Date.parse(beforeLastAt.get(id) ?? ""));
     }
@@ -385,9 +385,9 @@ describe("expireOverdueTasks dryRun", () => {
     // with the live run's wording. The rehearsal's job is to match
     // the live run, not to second-guess it.
     const build = () => futureEntryTask("future-entry");
-    const [dry] = expireOverdueTasks([build()], NOW, undefined, {
+    const dry = expireOverdueTasks([build()], NOW, undefined, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(dry.wouldExpire, false);
     assert.equal(dry.expired, false);
     assert.equal("entry" in dry, false);
@@ -397,7 +397,7 @@ describe("expireOverdueTasks dryRun", () => {
       /invalid dispatch options: at 2026-06-01T00:00:00\.000Z is earlier than the previous entry's at 2027-01-01T00:00:00\.000Z/,
     );
     const twin = build();
-    const [live] = expireOverdueTasks([twin], NOW);
+    const live = expireOverdueTasks([twin], NOW)[0]!;
     assert.equal(live.expired, false);
     assert.equal(live.error, dry.error);
     assert.ok(!("entry" in live), "failed outcome must not carry an entry");

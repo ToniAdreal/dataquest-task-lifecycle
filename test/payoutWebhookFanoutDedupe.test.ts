@@ -137,10 +137,10 @@ test("fan-out to 4 endpoints: every receiver accepts its own copy as first sight
   const secrets = [SECRET_A, SECRET_B, SECRET_C, SECRET_D];
   const urls = [URL_A, URL_B, URL_C, URL_D];
   for (let i = 0; i < 4; i++) {
-    const [call] = callsTo(urls[i]);
+    const call = callsTo(urls[i]!)[0]!;
     assert.equal(JSON.parse(bodyOf(call)).eventId, "evt-fanout-dedupe-1");
-    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i], secrets[i]), "accepted");
-    assert.equal(dedupes[i].size, 1);
+    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i]!, secrets[i]!), "accepted");
+    assert.equal(dedupes[i]!.size, 1);
   }
 });
 
@@ -156,10 +156,10 @@ test("re-delivery to the same endpoint is a duplicate on all four receivers", as
   const secrets = [SECRET_A, SECRET_B, SECRET_C, SECRET_D];
   const urls = [URL_A, URL_B, URL_C, URL_D];
   for (let i = 0; i < 4; i++) {
-    const [call] = callsTo(urls[i]);
-    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i], secrets[i]), "accepted");
-    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i], secrets[i]), "duplicate");
-    assert.deepEqual(dedupes[i].stats(), {
+    const call = callsTo(urls[i]!)[0]!;
+    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i]!, secrets[i]!), "accepted");
+    assert.equal(receive(bodyOf(call), signatureOf(call), dedupes[i]!, secrets[i]!), "duplicate");
+    assert.deepEqual(dedupes[i]!.stats(), {
       size: 1,
       hits: 1,
       misses: 1,
@@ -208,7 +208,7 @@ test("a tampered delivery to one endpoint records nothing and its true delivery 
     eventId: "evt-fanout-dedupe-tamper",
   });
   const dedupes = ENDPOINTS.map(() => new PayoutEventDedupe());
-  const [callC] = callsTo(URL_C);
+  const callC = callsTo(URL_C)[0]!;
   const rawC = bodyOf(callC);
   const sigC = signatureOf(callC);
   // Same eventId, one second moved on `at`: the bytes no longer match
@@ -216,11 +216,11 @@ test("a tampered delivery to one endpoint records nothing and its true delivery 
   const tampered = rawC.replace(NOW_ISO, TAMPERED_ISO);
   assert.notEqual(tampered, rawC);
   assert.equal(verifyPayoutWebhook(tampered, sigC, SECRET_C), false);
-  assert.equal(receive(tampered, sigC, dedupes[2], SECRET_C), "rejected");
-  assert.equal(dedupes[2].size, 0);
+  assert.equal(receive(tampered, sigC, dedupes[2]!, SECRET_C), "rejected");
+  assert.equal(dedupes[2]!.size, 0);
   // The forgery did not poison the store: the true delivery is first-seen.
-  assert.equal(receive(rawC, sigC, dedupes[2], SECRET_C), "accepted");
-  assert.equal(receive(rawC, sigC, dedupes[2], SECRET_C), "duplicate");
+  assert.equal(receive(rawC, sigC, dedupes[2]!, SECRET_C), "accepted");
+  assert.equal(receive(rawC, sigC, dedupes[2]!, SECRET_C), "duplicate");
 });
 
 test("A's wire body presented to B's receiver is rejected and leaves B's dedupe untouched", async () => {
@@ -231,8 +231,8 @@ test("A's wire body presented to B's receiver is rejected and leaves B's dedupe 
     now: NOW,
     eventId: "evt-fanout-dedupe-cross",
   });
-  const [callA] = callsTo(URL_A);
-  const [callB] = callsTo(URL_B);
+  const callA = callsTo(URL_A)[0]!;
+  const callB = callsTo(URL_B)[0]!;
   const dedupeB = new PayoutEventDedupe();
   // A's copy is signed with A's secret, so B's verification fails even
   // though the eventId matches B's own copy exactly.

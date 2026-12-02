@@ -99,7 +99,7 @@ function votedQuorum() {
   quorum.approve("mod-1");
   quorum.approveSigned(
     "mod-2",
-    signFor("mod-2", privateKeys["mod-2"]),
+    signFor("mod-2", privateKeys["mod-2"]!),
     "review-notes#42",
   );
   return { quorum, config };
@@ -176,7 +176,7 @@ test("tampering a signer id fails as a MAC mismatch", () => {
   const { quorum, config } = votedQuorum();
   const envelope = exportSignedQuorumSnapshot(quorum, SECRET);
   const tampered = structuredClone(envelope);
-  tampered.snapshot.approvals[0].signerId = "mod-3";
+  tampered.snapshot.approvals[0]!.signerId = "mod-3";
   assert.throws(
     () => restoreSignedQuorumSnapshot(config, tampered, SECRET),
     /signed snapshot MAC mismatch/,
@@ -488,7 +488,7 @@ test("diff: added approvals and the master switch", () => {
   const diff = diffQuorumSnapshots(before, quorum.snapshot());
   assert.equal(diff.approvalsChanged, true);
   assert.equal(diff.approvalsAdded?.length, 1);
-  assert.equal(diff.approvalsAdded?.[0].signerId, "mod-3");
+  assert.equal(diff.approvalsAdded?.[0]!.signerId, "mod-3");
   assert.equal(diff.approvalsRemoved, undefined);
   assert.equal(diff.approvalsModified, undefined);
   assert.equal(diff.thresholdChanged, undefined);
@@ -501,7 +501,7 @@ test("diff: revoke reports removed approvals", () => {
   const diff = diffQuorumSnapshots(before, quorum.snapshot());
   assert.equal(diff.approvalsChanged, true);
   assert.equal(diff.approvalsRemoved?.length, 1);
-  assert.equal(diff.approvalsRemoved?.[0].signerId, "mod-1");
+  assert.equal(diff.approvalsRemoved?.[0]!.signerId, "mod-1");
   assert.equal(diff.approvalsAdded, undefined);
 });
 
@@ -510,14 +510,14 @@ test("diff: in-place verified upgrade is one modification, not add plus remove",
   const quorum = createQuorum(config);
   quorum.approve("mod-1");
   const before = quorum.snapshot();
-  quorum.approveSigned("mod-1", signFor("mod-1", privateKeys["mod-1"]));
+  quorum.approveSigned("mod-1", signFor("mod-1", privateKeys["mod-1"]!));
   const diff = diffQuorumSnapshots(before, quorum.snapshot());
   assert.equal(diff.approvalsChanged, true);
   assert.equal(diff.approvalsAdded, undefined);
   assert.equal(diff.approvalsRemoved, undefined);
   assert.equal(diff.approvalsModified?.length, 1);
-  assert.equal(diff.approvalsModified?.[0].signerId, "mod-1");
-  assert.equal(diff.approvalsModified?.[0].verified, true);
+  assert.equal(diff.approvalsModified?.[0]!.signerId, "mod-1");
+  assert.equal(diff.approvalsModified?.[0]!.verified, true);
 });
 
 test("diff: threshold, signer set, and expiry window moves", () => {
@@ -586,8 +586,8 @@ test("diff: expired re-approval is one added entry; diff is pure and detached", 
   diffQuorumSnapshots(before, after);
   assert.deepEqual(before, beforeClone);
   assert.deepEqual(after, afterClone);
-  diff.approvalsAdded![0].signerId = "tampered";
-  assert.equal(after.approvals[1].signerId, "mod-1");
+  diff.approvalsAdded![0]!.signerId = "tampered";
+  assert.equal(after.approvals[1]!.signerId, "mod-1");
   void privateKeys;
 });
 
@@ -595,7 +595,7 @@ test("diff: malformed input throws the snapshot shape error", () => {
   const { quorum } = votedQuorum();
   const good = quorum.snapshot();
   const bad = structuredClone(good);
-  bad.approvals[0].at = "not-a-date";
+  bad.approvals[0]!.at = "not-a-date";
   assert.throws(
     () => diffQuorumSnapshots(bad, good),
     /invalid quorum snapshot: approvals\[0\]: at must be canonical ISO-8601/,

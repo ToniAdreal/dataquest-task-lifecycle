@@ -219,7 +219,7 @@ describe("expireOverdueTasks inherits the fail-fast guard (#1334)", () => {
 
   it("a valid now still expires the batch with the screening now as the pin", () => {
     const task = openTask("executor-valid", DEADLINE);
-    const [result] = expireOverdueTasks([task], AFTER);
+    const result = expireOverdueTasks([task], AFTER)[0]!;
     assert.equal(result.expired, true);
     assert.equal(result.error, undefined);
     assert.equal(result.entry?.at, AFTER.toISOString());

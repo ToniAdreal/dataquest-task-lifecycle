@@ -46,8 +46,8 @@ describe("DispatchOptions unknown-field fail-closed", () => {
       }),
       "OPEN",
     );
-    assert.equal(task.history[0].actor, "researcher");
-    assert.equal(task.history[0].note, "publish with every key");
+    assert.equal(task.history[0]!.actor, "researcher");
+    assert.equal(task.history[0]!.note, "publish with every key");
     assert.equal(
       task.dispatch("ACCEPT", {
         quotedAmount: 149.5,
@@ -57,7 +57,7 @@ describe("DispatchOptions unknown-field fail-closed", () => {
       }),
       "ACCEPTED",
     );
-    assert.equal(task.history[1].quotedAmount, 149.5);
+    assert.equal(task.history[1]!.quotedAmount, 149.5);
     task.dispatch("START_CAPTURE", { at: AT });
     task.dispatch("SUBMIT", { at: AT });
     task.dispatch("BEGIN_REVIEW", { at: AT });
@@ -73,8 +73,8 @@ describe("DispatchOptions unknown-field fail-closed", () => {
       }),
       "PAID",
     );
-    assert.equal(task.history[7].payoutRef, "xfer-2026-03-09-001");
-    assert.equal(task.history[7].payoutAmount, 149.5);
+    assert.equal(task.history[7]!.payoutRef, "xfer-2026-03-09-001");
+    assert.equal(task.history[7]!.payoutAmount, 149.5);
     assert.equal(task.history.length, 8);
   });
 

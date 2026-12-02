@@ -65,14 +65,14 @@ test("enabled: dispatch with an actor passes and records it", () => {
   const t = new TaskLifecycle("ra-2", { requireActor: true });
   t.dispatch("PUBLISH", { actor: "researcher" });
   assert.equal(t.state, "OPEN");
-  assert.equal(t.history[0].actor, "researcher");
+  assert.equal(t.history[0]!.actor, "researcher");
 });
 
 test("disabled by default: anonymous dispatch stays legal", () => {
   const t = new TaskLifecycle("ra-3");
   t.dispatch("PUBLISH");
   assert.equal(t.state, "OPEN");
-  assert.equal(t.history[0].actor, undefined);
+  assert.equal(t.history[0]!.actor, undefined);
 });
 
 test("explicit false: anonymous dispatch stays legal", () => {
@@ -132,7 +132,7 @@ test("rejected dispatch consumes no idempotency key and leaves no seq gap", () =
   t.dispatch("PUBLISH", { actor: "researcher", idempotencyKey: "k-actor-1" });
   assert.equal(t.state, "OPEN");
   assert.equal(t.history.length, before + 1);
-  assert.equal(t.history[t.history.length - 1].seq, before + 1);
+  assert.equal(t.history[t.history.length - 1]!.seq, before + 1);
 });
 
 test("the switch is written into the toJSON() snapshot only when on", () => {
@@ -154,7 +154,7 @@ test("fromJSON() restores the switch: gate still enforced after restore", () => 
   restored.dispatch("REQUEST_PAYOUT", { actor: "contributor" });
   assert.equal(restored.state, "PAYOUT_PENDING");
   assert.equal(
-    restored.history[restored.history.length - 1].actor,
+    restored.history[restored.history.length - 1]!.actor,
     "contributor",
   );
 });

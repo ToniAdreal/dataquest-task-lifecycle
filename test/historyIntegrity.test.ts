@@ -18,7 +18,7 @@ function assertHistoryIntegrity(t: TaskLifecycle): void {
     if (i === 0) {
       assert.equal(e.from, "DRAFT", "chain starts at DRAFT");
     } else {
-      assert.equal(e.from, h[i - 1].to, `from[${i}] continues to[${i - 1}]`);
+      assert.equal(e.from, h[i - 1]!.to, `from[${i}] continues to[${i - 1}]`);
     }
     assert.ok(
       !Number.isNaN(Date.parse(e.at)),
@@ -31,13 +31,13 @@ function assertHistoryIntegrity(t: TaskLifecycle): void {
     );
     if (i > 0) {
       assert.ok(
-        Date.parse(e.at) >= Date.parse(h[i - 1].at),
+        Date.parse(e.at) >= Date.parse(h[i - 1]!.at),
         `at[${i}] non-decreasing`,
       );
     }
   });
   assert.equal(
-    h[h.length - 1].to,
+    h[h.length - 1]!.to,
     t.state,
     "last entry lands on the live state",
   );
@@ -115,7 +115,8 @@ test("history: entries record the dispatched event, actor and note", () => {
   const t = new TaskLifecycle("task-hist-006");
   t.dispatch("PUBLISH", { actor: "researcher", note: "seed task" });
   t.dispatch("ACCEPT");
-  const [e1, e2] = t.history;
+  const e1 = t.history[0]!;
+  const e2 = t.history[1]!;
   assert.equal(e1.event, "PUBLISH");
   assert.equal(e1.actor, "researcher");
   assert.equal(e1.note, "seed task");

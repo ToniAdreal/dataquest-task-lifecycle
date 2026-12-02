@@ -77,14 +77,14 @@ test("mixed batch: watchdog expires only the overdue task and its EXPIRE entry i
   // Only the overdue task is attempted; the settled and the
   // not-overdue tasks never appear in the watchdog outcomes.
   assert.equal(results.length, 1);
-  assert.equal(results[0].task.id, overdue.id);
-  assert.equal(results[0].expired, true);
-  assert.equal(results[0].error, undefined);
+  assert.equal(results[0]!.task.id, overdue.id);
+  assert.equal(results[0]!.expired, true);
+  assert.equal(results[0]!.error, undefined);
   assert.equal(overdue.state, "EXPIRED");
 
   // The result entry is the EXPIRE audit record, and it is the
   // same record the history now ends with.
-  const entry = results[0].entry;
+  const entry = results[0]!.entry;
   assert.ok(entry, "successful expiry must carry its audit entry");
   assert.equal(entry.event, "EXPIRE");
   assert.equal(entry.from, "OPEN");

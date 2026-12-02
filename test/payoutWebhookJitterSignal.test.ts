@@ -85,7 +85,7 @@ function stubFetch(script: Array<Response | Error>): {
   const state = { calls: 0 };
   const fetchImpl = (async () => {
     state.calls += 1;
-    const step = script[Math.min(state.calls - 1, script.length - 1)];
+    const step = script[Math.min(state.calls - 1, script.length - 1)]!;
     if (step instanceof Error) throw step;
     return new Response(step.body, { status: step.status, headers: step.headers });
   }) as typeof fetch;
@@ -182,7 +182,7 @@ test("abort inside the first jittered backoff sleep starts no new attempt", asyn
   assert.equal(fetch.calls, 1, "only the initial attempt went out");
   assert.equal(delays.length, 1, "exactly one jittered wait was entered");
   assert.ok(
-    delays[0] >= 100 && delays[0] <= 1100,
+    delays[0]! >= 100 && delays[0]! <= 1100,
     `jittered wait ${delays[0]} outside [100, 1100] — the sleep entered was not a jittered backoff`,
   );
   assert.ok(
@@ -212,8 +212,8 @@ test("abort inside the second jittered backoff sleep reports attempts 2", async 
   });
   assert.equal(fetch.calls, 2, "the aborted retry was never started");
   assert.equal(delays.length, 2, "both jittered waits were entered");
-  assert.ok(delays[0] >= 100 && delays[0] <= 1100, `first wait ${delays[0]} outside [100, 1100]`);
-  assert.ok(delays[1] >= 200 && delays[1] <= 1200, `second wait ${delays[1]} outside [200, 1200]`);
+  assert.ok(delays[0]! >= 100 && delays[0]! <= 1100, `first wait ${delays[0]} outside [100, 1100]`);
+  assert.ok(delays[1]! >= 200 && delays[1]! <= 1200, `second wait ${delays[1]} outside [200, 1200]`);
 });
 
 test("abort inside a jittered sleep after a network error reports no status", async () => {
@@ -233,7 +233,7 @@ test("abort inside a jittered sleep after a network error reports no status", as
   assert.deepEqual(result, { ok: false, attempts: 1, error: ABORTED });
   assert.equal(fetch.calls, 1, "no retry was started after the abort");
   assert.equal(delays.length, 1);
-  assert.ok(delays[0] >= 100 && delays[0] <= 1100, `jittered wait ${delays[0]} outside [100, 1100]`);
+  assert.ok(delays[0]! >= 100 && delays[0]! <= 1100, `jittered wait ${delays[0]} outside [100, 1100]`);
 });
 
 test("abort during a long jittered wait reports abort wording, never timeout wording", async () => {
@@ -266,7 +266,7 @@ test("abort during a long jittered wait reports abort wording, never timeout wor
   });
   assert.equal(fetch.calls, 1);
   assert.equal(delays.length, 1);
-  assert.ok(delays[0] >= 100 && delays[0] <= 30100, `jittered wait ${delays[0]} outside [100, 30100]`);
+  assert.ok(delays[0]! >= 100 && delays[0]! <= 30100, `jittered wait ${delays[0]} outside [100, 30100]`);
   assert.ok(
     Date.now() - started < 5000,
     "abort must cut a potentially 30s jittered wait short",
@@ -289,6 +289,6 @@ test("a signal that never aborts leaves the jittered retry schedule untouched", 
   assert.deepEqual(result, { ok: true, attempts: 3, status: 200 });
   assert.equal(fetch.calls, 3);
   assert.equal(delays.length, 2);
-  assert.ok(delays[0] >= 100 && delays[0] <= 1100, `first wait ${delays[0]} outside [100, 1100]`);
-  assert.ok(delays[1] >= 200 && delays[1] <= 1200, `second wait ${delays[1]} outside [200, 1200]`);
+  assert.ok(delays[0]! >= 100 && delays[0]! <= 1100, `first wait ${delays[0]} outside [100, 1100]`);
+  assert.ok(delays[1]! >= 200 && delays[1]! <= 1200, `second wait ${delays[1]} outside [200, 1200]`);
 });

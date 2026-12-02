@@ -186,7 +186,7 @@ test("resubmitted payout fanned out to 4 endpoints: every receiver accepts its o
   const bodies: string[] = [];
   const signatures: string[] = [];
   for (let i = 0; i < 4; i++) {
-    const [call] = callsTo(URLS[i]);
+    const call = callsTo(URLS[i]!)[0]!;
     const raw = bodyOf(call);
     const sig = signatureOf(call);
     bodies.push(raw);
@@ -211,8 +211,8 @@ test("resubmitted payout fanned out to 4 endpoints: every receiver accepts its o
       verifyPayoutWebhook(raw, sig, SECRETS[(i + 1) % 4]),
       false,
     );
-    assert.equal(receive(raw, sig, dedupes[i], SECRETS[i]), "accepted");
-    assert.equal(dedupes[i].size, 1);
+    assert.equal(receive(raw, sig, dedupes[i]!, SECRETS[i]!), "accepted");
+    assert.equal(dedupes[i]!.size, 1);
   }
   // One logical event: identical bodies, distinct signatures.
   assert.ok(bodies.every((b) => b === bodies[0]));
@@ -237,22 +237,22 @@ test("old eventId recorded before the resubmit stays duplicate after the new fan
     eventId: EVENT_NEW,
   });
   for (let i = 0; i < 4; i++) {
-    const [call] = callsTo(URLS[i]);
+    const call = callsTo(URLS[i]!)[0]!;
     // The new event is a first sighting even though the old id is
     // already recorded: dedupe keys on eventId, not on the task.
     assert.equal(
-      receive(bodyOf(call), signatureOf(call), dedupes[i], SECRETS[i]),
+      receive(bodyOf(call), signatureOf(call), dedupes[i]!, SECRETS[i]!),
       "accepted",
     );
-    assert.equal(dedupes[i].size, 2);
+    assert.equal(dedupes[i]!.size, 2);
     // The old event replayed after the resubmit: still a duplicate.
-    assert.equal(dedupes[i].checkAndRecord(EVENT_OLD), true);
+    assert.equal(dedupes[i]!.checkAndRecord(EVENT_OLD), true);
     // And the new event replayed: a duplicate too.
     assert.equal(
-      receive(bodyOf(call), signatureOf(call), dedupes[i], SECRETS[i]),
+      receive(bodyOf(call), signatureOf(call), dedupes[i]!, SECRETS[i]!),
       "duplicate",
     );
-    assert.deepEqual(dedupes[i].stats(), {
+    assert.deepEqual(dedupes[i]!.stats(), {
       size: 2,
       hits: 2,
       misses: 2,
@@ -277,21 +277,23 @@ test("re-fan-out of the same new eventId: second round deliveries are duplicates
 
   const dedupes = ENDPOINTS.map(() => new PayoutEventDedupe());
   for (let i = 0; i < 4; i++) {
-    const [round1, round2] = callsTo(URLS[i]);
+    const __destructure1533_2 = callsTo(URLS[i]!);
+    const round1 = __destructure1533_2[0]!;
+    const round2 = __destructure1533_2[1]!;
     // Same eventId, same timestamp, same settlement: the second
     // fan-out's wire body is byte-identical to the first's.
     assert.equal(bodyOf(round2), bodyOf(round1));
     assert.equal(signatureOf(round2), signatureOf(round1));
     assert.equal(
-      receive(bodyOf(round1), signatureOf(round1), dedupes[i], SECRETS[i]),
+      receive(bodyOf(round1), signatureOf(round1), dedupes[i]!, SECRETS[i]!),
       "accepted",
     );
     assert.equal(
-      receive(bodyOf(round2), signatureOf(round2), dedupes[i], SECRETS[i]),
+      receive(bodyOf(round2), signatureOf(round2), dedupes[i]!, SECRETS[i]!),
       "duplicate",
     );
-    assert.equal(dedupes[i].size, 1);
-    assert.deepEqual(dedupes[i].stats(), {
+    assert.equal(dedupes[i]!.size, 1);
+    assert.deepEqual(dedupes[i]!.stats(), {
       size: 1,
       hits: 1,
       misses: 1,
@@ -320,19 +322,21 @@ test("distinct eventIds for the same resubmitted settlement are both first sight
     assert.equal(out.delivered, 4);
   }
   for (let i = 0; i < 4; i++) {
-    const [first, second] = callsTo(URLS[i]);
+    const __destructure1533_1 = callsTo(URLS[i]!);
+    const first = __destructure1533_1[0]!;
+    const second = __destructure1533_1[1]!;
     assert.equal(JSON.parse(bodyOf(first)).eventId, EVENT_NEW);
     assert.equal(JSON.parse(bodyOf(second)).eventId, EVENT_OLD);
     assert.equal(
-      receive(bodyOf(first), signatureOf(first), dedupes[i], SECRETS[i]),
+      receive(bodyOf(first), signatureOf(first), dedupes[i]!, SECRETS[i]!),
       "accepted",
     );
     assert.equal(
-      receive(bodyOf(second), signatureOf(second), dedupes[i], SECRETS[i]),
+      receive(bodyOf(second), signatureOf(second), dedupes[i]!, SECRETS[i]!),
       "accepted",
     );
-    assert.equal(dedupes[i].size, 2);
-    assert.deepEqual(dedupes[i].stats(), {
+    assert.equal(dedupes[i]!.size, 2);
+    assert.deepEqual(dedupes[i]!.stats(), {
       size: 2,
       hits: 0,
       misses: 2,
@@ -341,8 +345,8 @@ test("distinct eventIds for the same resubmitted settlement are both first sight
   }
   // The two events announce the same settlement: same payoutRef and
   // amount, differing only in eventId — the key dedupe actually uses.
-  const [newCall] = callsTo(URL_A);
-  const [, oldCall] = callsTo(URL_A);
+  const newCall = callsTo(URL_A)[0]!;
+  const oldCall = callsTo(URL_A)[0]!;
   const newPayload = JSON.parse(bodyOf(newCall)) as {
     payoutRef: string;
     payoutAmount: number;

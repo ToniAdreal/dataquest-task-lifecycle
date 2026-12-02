@@ -111,7 +111,7 @@ function routerFetch(statusByUrl: Record<string, number>): {
   const calls: RecordedCall[] = [];
   const fetchImpl: PayoutWebhookFetchImpl = async (url, init) => {
     calls.push({ url, init });
-    return new Response("{}", { status: statusByUrl[url] });
+    return new Response("{}", { status: statusByUrl[url]! });
   };
   return { fetchImpl, callsTo: (u) => calls.filter((c) => c.url === u) };
 }
@@ -182,24 +182,24 @@ test("rotated in-limit batch: 3 endpoints each verify under their new secret and
     { ok: true, attempts: 1, status: 200 },
     { ok: true, attempts: 1, status: 200 },
   ]);
-  const calls = [URL_A, URL_B, URL_C].map((url) => callsTo(url)[0]);
+  const calls = [URL_A, URL_B, URL_C].map((url) => callsTo(url)[0]!);
   for (const call of calls) {
     assert.equal(call.init.body !== undefined, true);
   }
   // Same logical event: identical payload bytes (shared eventId)…
-  assert.equal(bodyOf(calls[0]), bodyOf(calls[1]));
-  assert.equal(bodyOf(calls[1]), bodyOf(calls[2]));
-  assert.equal(JSON.parse(bodyOf(calls[0])).eventId, "evt-fanout-limits-rotation-rotated");
+  assert.equal(bodyOf(calls[0]!), bodyOf(calls[1]!));
+  assert.equal(bodyOf(calls[1]!), bodyOf(calls[2]!));
+  assert.equal(JSON.parse(bodyOf(calls[0]!)).eventId, "evt-fanout-limits-rotation-rotated");
   // …but independently signed per endpoint.
-  assert.notEqual(signatureOf(calls[0]), signatureOf(calls[1]));
-  assert.notEqual(signatureOf(calls[1]), signatureOf(calls[2]));
+  assert.notEqual(signatureOf(calls[0]!), signatureOf(calls[1]!));
+  assert.notEqual(signatureOf(calls[1]!), signatureOf(calls[2]!));
   // Each rotated copy verifies under its own new secret and under
   // the new-only candidate list, and fails under its retired old
   // secret and under the old-only candidate list.
   const pairs: Array<{ call: RecordedCall; oldSecret: string; newSecret: string }> = [
-    { call: calls[0], oldSecret: OLD_A, newSecret: NEW_A },
-    { call: calls[1], oldSecret: OLD_B, newSecret: NEW_B },
-    { call: calls[2], oldSecret: OLD_C, newSecret: NEW_C },
+    { call: calls[0]!, oldSecret: OLD_A, newSecret: NEW_A },
+    { call: calls[1]!, oldSecret: OLD_B, newSecret: NEW_B },
+    { call: calls[2]!, oldSecret: OLD_C, newSecret: NEW_C },
   ];
   for (const { call, oldSecret, newSecret } of pairs) {
     assert.equal(
@@ -264,9 +264,9 @@ test("over-cap batch after rotation adds zero dedupe records: prior first sighti
   const dedupeB = new PayoutEventDedupe();
   const dedupeC = new PayoutEventDedupe();
   const dedupeD = new PayoutEventDedupe();
-  const [callA] = rotated.callsTo(URL_A);
-  const [callB] = rotated.callsTo(URL_B);
-  const [callC] = rotated.callsTo(URL_C);
+  const callA = rotated.callsTo(URL_A)[0]!;
+  const callB = rotated.callsTo(URL_B)[0]!;
+  const callC = rotated.callsTo(URL_C)[0]!;
   assert.equal(receive(bodyOf(callA), signatureOf(callA), dedupeA, NEW_A), "accepted");
   assert.equal(receive(bodyOf(callB), signatureOf(callB), dedupeB, NEW_B), "accepted");
   assert.equal(receive(bodyOf(callC), signatureOf(callC), dedupeC, NEW_C), "accepted");

@@ -100,7 +100,7 @@ describe("resubmit budget", () => {
     assert.equal(task.history.length, before);
     task.dispatch("DISPUTE"); // legal event still appends cleanly
     assert.equal(task.history.length, before + 1);
-    assert.equal(task.history[before].seq, before + 1);
+    assert.equal(task.history[before]!.seq, before + 1);
   });
 
   it("transition check runs before the budget check", () => {

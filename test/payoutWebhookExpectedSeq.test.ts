@@ -61,8 +61,8 @@ function payoutPendingTask(id: string): TaskLifecycle {
   t.dispatch("REQUEST_PAYOUT", { actor: "contributor" });
   assert.equal(t.state, "PAYOUT_PENDING");
   assert.equal(t.history.length, 7);
-  assert.equal(t.history[6].seq, 7);
-  assert.equal(t.history[6].event, "REQUEST_PAYOUT");
+  assert.equal(t.history[6]!.seq, 7);
+  assert.equal(t.history[6]!.event, "REQUEST_PAYOUT");
   return t;
 }
 
@@ -88,7 +88,7 @@ describe("payout webhook x expectedSeq", () => {
     );
     assert.equal(task.state, "PAYOUT_PENDING");
     assert.equal(task.history.length, 7);
-    assert.equal(task.history[6].event, "REQUEST_PAYOUT");
+    assert.equal(task.history[6]!.event, "REQUEST_PAYOUT");
     assert.deepEqual(
       task.history.map((e) => e.seq),
       [1, 2, 3, 4, 5, 6, 7],
@@ -147,9 +147,9 @@ describe("payout webhook x expectedSeq", () => {
       task.history.map((e) => e.seq),
       [1, 2, 3, 4, 5, 6, 7, 8],
     );
-    assert.equal(task.history[7].event, "PAYOUT_COMPLETE");
-    assert.equal(task.history[7].payoutRef, "xfer-expected-seq-1");
-    assert.equal(task.history[7].payoutAmount, 4200);
+    assert.equal(task.history[7]!.event, "PAYOUT_COMPLETE");
+    assert.equal(task.history[7]!.payoutRef, "xfer-expected-seq-1");
+    assert.equal(task.history[7]!.payoutAmount, 4200);
 
     const webhook = buildPayoutWebhook(task, SECRET, {
       eventId: EVENT_ID,

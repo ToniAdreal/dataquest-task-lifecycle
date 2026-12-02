@@ -128,7 +128,7 @@ test("single delivery carries X-Event-Id equal to the body eventId", async () =>
     );
     assert.deepEqual(result, { ok: true, attempts: 1, status: 200 });
     assert.equal(server.requests.length, 1);
-    const [req] = server.requests;
+    const req = server.requests[0]!;
     assert.equal(req.headers["x-event-id"], "evt-evt-1");
     const body = JSON.parse(req.body) as { eventId: string };
     assert.equal(body.eventId, "evt-evt-1");
@@ -284,11 +284,11 @@ test("independent deliveries carry their own, different X-Event-Ids", async () =
     await deliverPayoutWebhook(`${server.baseUrl}/hooks/payout`, first, { allowInsecureHttp: true });
     await deliverPayoutWebhook(`${server.baseUrl}/hooks/payout`, second, { allowInsecureHttp: true });
     assert.equal(server.requests.length, 2);
-    assert.equal(server.requests[0].headers["x-event-id"], "evt-evt-a");
-    assert.equal(server.requests[1].headers["x-event-id"], "evt-evt-b");
+    assert.equal(server.requests[0]!.headers["x-event-id"], "evt-evt-a");
+    assert.equal(server.requests[1]!.headers["x-event-id"], "evt-evt-b");
     assert.notEqual(
-      server.requests[0].headers["x-event-id"],
-      server.requests[1].headers["x-event-id"],
+      server.requests[0]!.headers["x-event-id"],
+      server.requests[1]!.headers["x-event-id"],
     );
   } finally {
     await server.close();
@@ -303,7 +303,7 @@ test("the header is not signed: verification runs over the body alone", async ()
       now: NOW,
     });
     await deliverPayoutWebhook(`${server.baseUrl}/hooks/payout`, webhook, { allowInsecureHttp: true });
-    const [req] = server.requests;
+    const req = server.requests[0]!;
     // The captured signature is exactly the build-time signature: the
     // header was added at delivery time and never entered the signed
     // bytes. A receiver that (wrongly) trusted the header over the

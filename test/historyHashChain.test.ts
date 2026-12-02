@@ -35,9 +35,9 @@ describe("hash chain: genesis and entry linkage", () => {
   it("dispatch appends chained entries: genesis links to GENESIS, each entry links to its predecessor", () => {
     const task = chainedTask();
     const history = task.history;
-    assert.equal(history[0].prevHash, "GENESIS");
+    assert.equal(history[0]!.prevHash, "GENESIS");
     for (let i = 1; i < history.length; i++) {
-      assert.equal(history[i].prevHash, history[i - 1].hash);
+      assert.equal(history[i]!.prevHash, history[i - 1]!.hash);
     }
     for (const e of history) {
       assert.match(e.hash!, /^[0-9a-f]{64}$/, "hash is sha256 hex");
@@ -61,8 +61,8 @@ describe("hash chain: genesis and entry linkage", () => {
 
   it("verifyHistoryChain fails closed on a mixed chained/hashless history", () => {
     const mixed = wireClone(chainedTask().history);
-    delete mixed[1].hash;
-    delete mixed[1].prevHash;
+    delete mixed[1]!.hash;
+    delete mixed[1]!.prevHash;
     assert.equal(verifyHistoryChain(mixed), false);
   });
 });
@@ -70,7 +70,7 @@ describe("hash chain: genesis and entry linkage", () => {
 describe("hash chain: tamper detection", () => {
   it("rewriting an actor breaks the chain", () => {
     const tampered = wireClone(chainedTask().history);
-    tampered[1].actor = "attacker";
+    tampered[1]!.actor = "attacker";
     assert.equal(verifyHistoryChain(tampered), false);
   });
 
@@ -85,19 +85,19 @@ describe("hash chain: tamper detection", () => {
     task.dispatch("REQUEST_PAYOUT", { payoutRef: "batch-7" });
     task.dispatch("PAYOUT_COMPLETE", { payoutRef: "transfer-99" });
     const tampered = wireClone(task.history);
-    tampered[tampered.length - 1].payoutRef = "transfer-evil";
+    tampered[tampered.length - 1]!.payoutRef = "transfer-evil";
     assert.equal(verifyHistoryChain(tampered), false);
   });
 
   it("rewriting a note breaks the chain", () => {
     const tampered = wireClone(chainedTask().history);
-    tampered[0].note = "forged spec";
+    tampered[0]!.note = "forged spec";
     assert.equal(verifyHistoryChain(tampered), false);
   });
 
   it("deleting a middle entry breaks the chain (prevHash no longer links)", () => {
     const original = wireClone(chainedTask().history);
-    const shortened = [original[0], ...original.slice(2)].map((e, i) => ({
+    const shortened = [original[0]!, ...original.slice(2)].map((e, i) => ({
       ...e,
       seq: i + 1,
     }));
@@ -106,7 +106,7 @@ describe("hash chain: tamper detection", () => {
 
   it("reordering entries breaks the chain", () => {
     const original = wireClone(chainedTask().history);
-    const reordered = [original[1], original[0], ...original.slice(2)].map(
+    const reordered = [original[1]!, original[0]!, ...original.slice(2)].map(
       (e, i) => ({ ...e, seq: i + 1 }),
     );
     assert.equal(verifyHistoryChain(reordered), false);
@@ -114,13 +114,13 @@ describe("hash chain: tamper detection", () => {
 
   it("a forged hash is detected (hash does not recompute)", () => {
     const forged = wireClone(chainedTask().history);
-    forged[2].hash = "0".repeat(64);
+    forged[2]!.hash = "0".repeat(64);
     assert.equal(verifyHistoryChain(forged), false);
   });
 
   it("a forged prevHash is detected (linkage mismatch)", () => {
     const forged = wireClone(chainedTask().history);
-    forged[2].prevHash = "f".repeat(64);
+    forged[2]!.prevHash = "f".repeat(64);
     assert.equal(verifyHistoryChain(forged), false);
   });
 });
@@ -132,13 +132,13 @@ describe("hash chain: parseHistory enforcement", () => {
     );
     const parsed = parseHistory(legacy);
     assert.equal(parsed.length, 4);
-    assert.equal(parsed[0].hash, undefined);
+    assert.equal(parsed[0]!.hash, undefined);
   });
 
   it("rejects a history mixing chained and hashless entries", () => {
     const mixed = wireClone(chainedTask().history);
-    delete mixed[2].hash;
-    delete mixed[2].prevHash;
+    delete mixed[2]!.hash;
+    delete mixed[2]!.prevHash;
     assert.throws(
       () => parseHistory(mixed),
       /invalid history: entry\[2\]: hash-chain entries must not be mixed with hashless entries at entry seq 3/,
@@ -147,7 +147,7 @@ describe("hash chain: parseHistory enforcement", () => {
 
   it("rejects an entry carrying hash without prevHash", () => {
     const bad = wireClone(chainedTask().history);
-    delete bad[1].prevHash;
+    delete bad[1]!.prevHash;
     assert.throws(
       () => parseHistory(bad),
       /invalid history: entry\[1\]: prevHash must be a non-empty string/,
@@ -156,7 +156,7 @@ describe("hash chain: parseHistory enforcement", () => {
 
   it("rejects an entry carrying prevHash without hash", () => {
     const bad = wireClone(chainedTask().history);
-    delete bad[1].hash;
+    delete bad[1]!.hash;
     assert.throws(
       () => parseHistory(bad),
       /invalid history: entry\[1\]: hash must be a non-empty string/,
@@ -165,7 +165,7 @@ describe("hash chain: parseHistory enforcement", () => {
 
   it("rejects a tampered chained history", () => {
     const tampered = wireClone(chainedTask().history);
-    tampered[2].actor = "mallory";
+    tampered[2]!.actor = "mallory";
     assert.throws(
       () => parseHistory(tampered),
       /invalid history: entry\[2\]: history hash chain is broken \(an entry was tampered with, deleted, or reordered\) at entry seq 3/,
@@ -174,7 +174,7 @@ describe("hash chain: parseHistory enforcement", () => {
 
   it("replay() throws on a chain-broken history via parseHistory", () => {
     const tampered = wireClone(chainedTask().history);
-    tampered[1].note = "forged";
+    tampered[1]!.note = "forged";
     assert.throws(
       () => replay(tampered),
       /invalid history: entry\[1\]: history hash chain is broken \(an entry was tampered with, deleted, or reordered\) at entry seq 2/,
@@ -220,7 +220,7 @@ describe("hash chain: persistence round-trips", () => {
     }
     const restored = TaskLifecycle.fromJSON(snapshot);
     assert.equal(verifyHistoryChain(restored.history), true);
-    assert.equal(restored.history[0].prevHash, "GENESIS");
+    assert.equal(restored.history[0]!.prevHash, "GENESIS");
   });
 
   it("fromJSON rejects a tampered chained snapshot", () => {
@@ -243,7 +243,7 @@ describe("hash chain: persistence round-trips", () => {
 
   it("fromHistory throws on a chain-broken log", () => {
     const tampered = wireClone(chainedTask().history);
-    tampered[0].note = "forged";
+    tampered[0]!.note = "forged";
     assert.throws(
       () => TaskLifecycle.fromHistory("chain-x", tampered),
       /invalid history: entry\[0\]: history hash chain is broken \(an entry was tampered with, deleted, or reordered\) at entry seq 1/,
@@ -258,8 +258,8 @@ describe("hash chain: persistence round-trips", () => {
     restored.dispatch("BEGIN_REVIEW", { actor: "reviewer" });
     assert.equal(verifyHistoryChain(restored.history), true);
     assert.equal(
-      restored.history[4].prevHash,
-      restored.history[3].hash,
+      restored.history[4]!.prevHash,
+      restored.history[3]!.hash,
     );
     // A second snapshot round-trip still verifies.
     const again = TaskLifecycle.fromJSON(

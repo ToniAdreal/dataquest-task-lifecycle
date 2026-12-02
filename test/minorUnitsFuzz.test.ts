@@ -155,7 +155,7 @@ function generateFractionalMinorUnits(): number[] {
   const fractions = [0.1, 0.25, 0.5, 0.75, 0.001, 0.999];
   for (let i = 0; i < 200; i++) {
     const whole = pickInt(rand, -1000000000000, 1000000000000);
-    values.push(whole + fractions[i % fractions.length]);
+    values.push(whole + fractions[i % fractions.length]!);
   }
   return values;
 }

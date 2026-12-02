@@ -62,13 +62,13 @@ const BUDGET = {
 
 function lastEntry(task: TaskLifecycle) {
   const history = task.history;
-  return history[history.length - 1];
+  return history[history.length - 1]!;
 }
 
 describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
   it("attaches a frozen copy of the ABANDON audit entry on default-action success", () => {
     const t = acceptedStale("ok");
-    const [result] = actOnStaleTasks([t], undefined, BUDGET, NOW);
+    const result = actOnStaleTasks([t], undefined, BUDGET, NOW)[0]!;
 
     assert.equal(result.acted, true);
     assert.ok(result.entry, "expected entry on success");
@@ -84,7 +84,7 @@ describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
 
   it("the attached entry describes the ABANDON transition itself", () => {
     const t = acceptedStale("audit");
-    const [result] = actOnStaleTasks([t], undefined, BUDGET, NOW);
+    const result = actOnStaleTasks([t], undefined, BUDGET, NOW)[0]!;
 
     assert.equal(result.entry?.event, "ABANDON");
     assert.equal(result.entry?.from, "ACCEPTED");
@@ -94,12 +94,12 @@ describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
 
   it("a custom dispatching action also carries the entry it appended", () => {
     const t = acceptedStale("custom");
-    const [result] = actOnStaleTasks(
+    const result = actOnStaleTasks(
       [t],
       (task) => task.dispatch("ABANDON", { actor: "moderator" }),
       BUDGET,
       NOW,
-    );
+    )[0]!;
 
     assert.equal(result.acted, true);
     assert.equal(result.entry?.event, "ABANDON");
@@ -110,14 +110,14 @@ describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
   it("omits the entry field entirely for a notify-only action that appends nothing", () => {
     const t = acceptedStale("notify");
     const before = JSON.stringify(t.history);
-    const [result] = actOnStaleTasks(
+    const result = actOnStaleTasks(
       [t],
       () => {
         /* page on-call, no dispatch */
       },
       BUDGET,
       NOW,
-    );
+    )[0]!;
 
     assert.equal(result.acted, true);
     assert.ok(
@@ -130,7 +130,7 @@ describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
   it("omits the entry field entirely on a failed default action, history unchanged", () => {
     const t = submittedStale("stuck");
     const before = JSON.stringify(t.history);
-    const [result] = actOnStaleTasks([t], undefined, BUDGET, NOW);
+    const result = actOnStaleTasks([t], undefined, BUDGET, NOW)[0]!;
 
     assert.equal(result.acted, false);
     assert.ok(result.error, "expected an error message");
@@ -143,7 +143,7 @@ describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
 
   it("omits the entry on a throwing custom action even if it dispatched first", () => {
     const t = acceptedStale("throw-after-dispatch");
-    const [result] = actOnStaleTasks(
+    const result = actOnStaleTasks(
       [t],
       (task) => {
         task.dispatch("ABANDON", { actor: "system" });
@@ -151,7 +151,7 @@ describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
       },
       BUDGET,
       NOW,
-    );
+    )[0]!;
 
     // Failure shape is unchanged: no entry, even though the history grew.
     assert.equal(result.acted, false);
@@ -162,7 +162,7 @@ describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
 
   it("the entry is detached: a fresh read is deep-equal but reference-independent, and writes throw", () => {
     const t = acceptedStale("detached");
-    const [result] = actOnStaleTasks([t], undefined, BUDGET, NOW);
+    const result = actOnStaleTasks([t], undefined, BUDGET, NOW)[0]!;
     const entry = result.entry!;
     const fresh = lastEntry(t);
 
@@ -190,11 +190,11 @@ describe("actOnStaleTasks entry (auditable stale-patrol report)", () => {
     const results = actOnStaleTasks([ok, stuck], undefined, BUDGET, NOW);
 
     assert.equal(results.length, 2);
-    assert.equal(results[0].acted, true);
-    assert.ok(results[0].entry, "success must carry entry");
-    assert.equal(results[0].entry?.to, "ABANDONED");
-    assert.equal(results[1].acted, false);
-    assert.ok(!("entry" in results[1]), "failure must omit entry");
+    assert.equal(results[0]!.acted, true);
+    assert.ok(results[0]!.entry, "success must carry entry");
+    assert.equal(results[0]!.entry?.to, "ABANDONED");
+    assert.equal(results[1]!.acted, false);
+    assert.ok(!("entry" in results[1]!), "failure must omit entry");
     assert.deepEqual(
       results.map((r) => r.task.id),
       ["ok", "stuck"],

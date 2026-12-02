@@ -30,7 +30,7 @@ test("matching expectedSeq advances normally, step by step", () => {
   assert.equal(t.dispatch("ACCEPT", { expectedSeq: 1 }), "ACCEPTED");
   assert.equal(t.dispatch("START_CAPTURE", { expectedSeq: 2 }), "CAPTURING");
   assert.equal(t.history.length, 3);
-  assert.equal(t.history[2].seq, 3);
+  assert.equal(t.history[2]!.seq, 3);
 });
 
 test("expectedSeq 0 is the guard for an empty history", () => {

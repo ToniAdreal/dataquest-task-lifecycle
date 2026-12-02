@@ -199,7 +199,7 @@ test("the exported snapshot is detached and counters start at zero after restore
   dedupe.checkAndRecord("evt-1"); // a hit on the original store
   const snapshot = dedupe.exportSnapshot();
   // Mutating the export must not reach back into the original store.
-  snapshot.entries[0][1] = 0;
+  snapshot.entries[0]![1] = 0;
   snapshot.entries.push(["injected", clock.now()]);
   assert.equal(dedupe.checkAndRecord("evt-1"), true);
   assert.equal(dedupe.checkAndRecord("injected"), false);

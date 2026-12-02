@@ -84,7 +84,7 @@ test("enabled: ARBITRATE_APPROVE with evidence passes and records it verbatim", 
     }),
     "APPROVED",
   );
-  const last = t.history[t.history.length - 1];
+  const last = t.history[t.history.length - 1]!;
   assert.equal(last.event, "ARBITRATE_APPROVE");
   assert.equal(last.evidence, "case-2026-031");
 });
@@ -98,7 +98,7 @@ test("enabled: ARBITRATE_REJECT with evidence passes and records it verbatim", (
     }),
     "REJECTED",
   );
-  const last = t.history[t.history.length - 1];
+  const last = t.history[t.history.length - 1]!;
   assert.equal(last.event, "ARBITRATE_REJECT");
   assert.equal(last.evidence, "https://tickets.example/dq-118");
 });
@@ -109,13 +109,13 @@ test("disabled by default: unevidenced rulings stay legal", () => {
     approve.dispatch("ARBITRATE_APPROVE", { actor: "moderator" }),
     "APPROVED",
   );
-  assert.equal(approve.history[approve.history.length - 1].evidence, undefined);
+  assert.equal(approve.history[approve.history.length - 1]!.evidence, undefined);
   const reject = toDisputed("arb-ev-6");
   assert.equal(
     reject.dispatch("ARBITRATE_REJECT", { actor: "moderator" }),
     "REJECTED",
   );
-  assert.equal(reject.history[reject.history.length - 1].evidence, undefined);
+  assert.equal(reject.history[reject.history.length - 1]!.evidence, undefined);
 });
 
 test("evidence is arbitration-only: other events carrying it throw, gate on or off", () => {
@@ -188,7 +188,7 @@ test("flag is instance-only: snapshot keeps the evidence but drops the gate", ()
   );
   // The evidence itself survives the round-trip as audit data.
   const restored = TaskLifecycle.fromJSON(snapshot);
-  const last = restored.history[restored.history.length - 1];
+  const last = restored.history[restored.history.length - 1]!;
   assert.equal(last.event, "ARBITRATE_APPROVE");
   assert.equal(last.evidence, "case-2026-031");
   // …but a task restored from a gated task's snapshot is gate-off: the
@@ -237,7 +237,7 @@ test("parseHistory rejects evidence on non-arbitration entries and malformed evi
     string,
     unknown
   >[];
-  smuggled[0].evidence = "case-1";
+  smuggled[0]!.evidence = "case-1";
   assert.throws(
     () => parseHistory(smuggled),
     /invalid history: entry\[0\]: evidence only allowed on ARBITRATE_APPROVE\/ARBITRATE_REJECT entries/,
@@ -247,7 +247,7 @@ test("parseHistory rejects evidence on non-arbitration entries and malformed evi
     string,
     unknown
   >[];
-  emptied[emptied.length - 1].evidence = "";
+  emptied[emptied.length - 1]!.evidence = "";
   assert.throws(
     () => parseHistory(emptied),
     /invalid history: entry\[\d+\]: evidence must be a non-empty string/,
@@ -257,7 +257,7 @@ test("parseHistory rejects evidence on non-arbitration entries and malformed evi
     string,
     unknown
   >[];
-  overlong[overlong.length - 1].evidence = "x".repeat(MAX_EVIDENCE_LENGTH + 1);
+  overlong[overlong.length - 1]!.evidence = "x".repeat(MAX_EVIDENCE_LENGTH + 1);
   assert.throws(
     () => parseHistory(overlong),
     new RegExp(
@@ -273,7 +273,7 @@ test("fromJSON rejects a snapshot whose history carries smuggled evidence", () =
   const snapshot = JSON.parse(JSON.stringify(t.toJSON())) as {
     history: Record<string, unknown>[];
   };
-  snapshot.history[0].evidence = "case-1";
+  snapshot.history[0]!.evidence = "case-1";
   assert.throws(
     () => TaskLifecycle.fromJSON(snapshot),
     /evidence only allowed on ARBITRATE_APPROVE\/ARBITRATE_REJECT entries/,
@@ -337,6 +337,6 @@ test("evidence is covered by the audit hash chain", () => {
   });
   assert.equal(verifyHistoryChain(t.history), true);
   const tampered = t.history.map((entry) => ({ ...entry }));
-  tampered[tampered.length - 1].evidence = "case-FORGED";
+  tampered[tampered.length - 1]!.evidence = "case-FORGED";
   assert.equal(verifyHistoryChain(tampered), false);
 });

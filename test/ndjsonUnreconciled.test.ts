@@ -86,7 +86,7 @@ function withMutatedLastLine(
   mutate: (entry: Record<string, unknown>) => void,
 ): string {
   const lines = text.trim().split("\n");
-  const last = JSON.parse(lines[lines.length - 1]) as Record<string, unknown>;
+  const last = JSON.parse(lines[lines.length - 1]!) as Record<string, unknown>;
   mutate(last);
   lines[lines.length - 1] = JSON.stringify(last);
   return lines.join("\n") + "\n";
@@ -151,8 +151,8 @@ describe("NDJSON x unreconciled payouts", () => {
     assert.deepEqual(unreconciledPayouts([task]).map((t) => t.id), [
       "ndjson-unrec-request-only",
     ]);
-    const rebuilt = roundTrip([task])[0];
-    const last = rebuilt.history[rebuilt.history.length - 1];
+    const rebuilt = roundTrip([task])[0]!;
+    const last = rebuilt.history[rebuilt.history.length - 1]!;
     assert.equal(last.event, "PAYOUT_COMPLETE");
     assert.equal(last.payoutRef, undefined);
     assert.equal(last.payoutAmount, 750);

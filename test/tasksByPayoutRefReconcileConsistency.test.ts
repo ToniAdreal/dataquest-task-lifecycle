@@ -213,9 +213,9 @@ test("amount-mismatch ref: listing still selects its task", () => {
   );
   assert.deepEqual(pairedIdsForRef(reconciled, "xfer-mismatch"), ["mm-a"]);
   assert.equal(reconciled.amountMismatch.length, 1);
-  assert.equal(reconciled.amountMismatch[0].task.id, "mm-a");
-  assert.equal(reconciled.amountMismatch[0].taskAmount, 90);
-  assert.equal(reconciled.amountMismatch[0].ledgerAmount, 100);
+  assert.equal(reconciled.amountMismatch[0]!.task.id, "mm-a");
+  assert.equal(reconciled.amountMismatch[0]!.taskAmount, 90);
+  assert.equal(reconciled.amountMismatch[0]!.ledgerAmount, 100);
 });
 
 test("shared ref: both batch tasks selected, in input order, both matched", () => {

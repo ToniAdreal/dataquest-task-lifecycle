@@ -144,15 +144,15 @@ async function fanOutOldSigned(eventId: string): Promise<RecordedCall[]> {
   });
   assert.equal(out.delivered, 4);
   assert.equal(out.failed, 0);
-  return URLS.map((url) => callsTo(url)[0]);
+  return URLS.map((url) => callsTo(url)[0]!);
 }
 
 test("fan-out of an old-signed eventId: every receiver verifies under [new, old] and records a first sighting", async () => {
   const calls = await fanOutOldSigned("evt-fanout-dedupe-rotation-1");
   const dedupes = ENDPOINTS.map(() => new PayoutEventDedupe());
   for (let i = 0; i < 4; i++) {
-    const raw = bodyOf(calls[i]);
-    const sig = signatureOf(calls[i]);
+    const raw = bodyOf(calls[i]!);
+    const sig = signatureOf(calls[i]!);
     assert.equal(JSON.parse(raw).eventId, "evt-fanout-dedupe-rotation-1");
     // The old-signed copy verifies under the rotation list in
     // either candidate order; order is a preference, not a gate.
@@ -162,9 +162,9 @@ test("fan-out of an old-signed eventId: every receiver verifies under [new, old]
       }),
       true,
     );
-    assert.equal(receive(raw, sig, dedupes[i]), "accepted");
-    assert.equal(dedupes[i].size, 1);
-    assert.deepEqual(dedupes[i].stats(), {
+    assert.equal(receive(raw, sig, dedupes[i]!), "accepted");
+    assert.equal(dedupes[i]!.size, 1);
+    assert.deepEqual(dedupes[i]!.stats(), {
       size: 1,
       hits: 0,
       misses: 1,
@@ -177,11 +177,11 @@ test("re-delivery of the old-signed copy is a duplicate on all four receivers", 
   const calls = await fanOutOldSigned("evt-fanout-dedupe-rotation-2");
   const dedupes = ENDPOINTS.map(() => new PayoutEventDedupe());
   for (let i = 0; i < 4; i++) {
-    const raw = bodyOf(calls[i]);
-    const sig = signatureOf(calls[i]);
-    assert.equal(receive(raw, sig, dedupes[i]), "accepted");
-    assert.equal(receive(raw, sig, dedupes[i]), "duplicate");
-    assert.deepEqual(dedupes[i].stats(), {
+    const raw = bodyOf(calls[i]!);
+    const sig = signatureOf(calls[i]!);
+    assert.equal(receive(raw, sig, dedupes[i]!), "accepted");
+    assert.equal(receive(raw, sig, dedupes[i]!), "duplicate");
+    assert.deepEqual(dedupes[i]!.stats(), {
       size: 1,
       hits: 1,
       misses: 1,
@@ -193,8 +193,8 @@ test("re-delivery of the old-signed copy is a duplicate on all four receivers", 
 test("a tampered delivery records nothing and its true old-signed delivery is still first-seen", async () => {
   const calls = await fanOutOldSigned("evt-fanout-dedupe-rotation-tamper");
   const dedupes = ENDPOINTS.map(() => new PayoutEventDedupe());
-  const rawC = bodyOf(calls[2]);
-  const sigC = signatureOf(calls[2]);
+  const rawC = bodyOf(calls[2]!);
+  const sigC = signatureOf(calls[2]!);
   // Same eventId, one second moved on `at`: the bytes no longer match
   // the signature, but the eventId the receiver would record is intact.
   const tampered = rawC.replace(NOW_ISO, TAMPERED_ISO);
@@ -205,11 +205,11 @@ test("a tampered delivery records nothing and its true old-signed delivery is st
     }),
     false,
   );
-  assert.equal(receive(tampered, sigC, dedupes[2]), "rejected");
-  assert.equal(dedupes[2].size, 0);
+  assert.equal(receive(tampered, sigC, dedupes[2]!), "rejected");
+  assert.equal(dedupes[2]!.size, 0);
   // The forgery did not poison the store: the true delivery is first-seen.
-  assert.equal(receive(rawC, sigC, dedupes[2]), "accepted");
-  assert.equal(receive(rawC, sigC, dedupes[2]), "duplicate");
+  assert.equal(receive(rawC, sigC, dedupes[2]!), "accepted");
+  assert.equal(receive(rawC, sigC, dedupes[2]!), "duplicate");
 });
 
 test("a new-signed copy of the same eventId is still a duplicate, while a fresh eventId is processed", async () => {
@@ -217,7 +217,7 @@ test("a new-signed copy of the same eventId is still a duplicate, while a fresh 
   const dedupes = ENDPOINTS.map(() => new PayoutEventDedupe());
   for (let i = 0; i < 4; i++) {
     assert.equal(
-      receive(bodyOf(calls[i]), signatureOf(calls[i]), dedupes[i]),
+      receive(bodyOf(calls[i]!), signatureOf(calls[i]!), dedupes[i]!),
       "accepted",
     );
   }
@@ -231,7 +231,7 @@ test("a new-signed copy of the same eventId is still a duplicate, while a fresh 
     now: NOW,
   });
   const newRaw = JSON.stringify(payload);
-  assert.equal(newRaw, bodyOf(calls[0]), "new-signed copy must share the payload bytes");
+  assert.equal(newRaw, bodyOf(calls[0]!), "new-signed copy must share the payload bytes");
   for (let i = 0; i < 4; i++) {
     assert.equal(
       verifyPayoutWebhook(newRaw, signature, undefined, {
@@ -239,8 +239,8 @@ test("a new-signed copy of the same eventId is still a duplicate, while a fresh 
       }),
       true,
     );
-    assert.equal(receive(newRaw, signature, dedupes[i]), "duplicate");
-    assert.equal(dedupes[i].size, 1);
+    assert.equal(receive(newRaw, signature, dedupes[i]!), "duplicate");
+    assert.equal(dedupes[i]!.size, 1);
   }
   // A genuinely fresh event, new-signed, is still processed everywhere.
   const fresh = buildPayoutWebhook(task, NEW_SECRET, {
@@ -249,8 +249,8 @@ test("a new-signed copy of the same eventId is still a duplicate, while a fresh 
   });
   const freshRaw = JSON.stringify(fresh.payload);
   for (let i = 0; i < 4; i++) {
-    assert.equal(receive(freshRaw, fresh.signature, dedupes[i]), "accepted");
-    assert.equal(dedupes[i].size, 2);
+    assert.equal(receive(freshRaw, fresh.signature, dedupes[i]!), "accepted");
+    assert.equal(dedupes[i]!.size, 2);
   }
 });
 
@@ -273,7 +273,7 @@ test("an unrelated-secret copy is rejected and the true old-signed delivery is s
   assert.equal(dedupeB.size, 0);
   // The rejected forgery did not poison the store: B's true
   // old-signed delivery is still a first sighting.
-  const [callB] = [calls[1]];
+  const callB = [calls[1]!][0]!;
   assert.equal(
     receive(bodyOf(callB), signatureOf(callB), dedupeB),
     "accepted",

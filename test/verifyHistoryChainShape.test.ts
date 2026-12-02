@@ -125,13 +125,13 @@ test("verifyHistoryChain: an intact chained history still verifies true", () => 
 
 test("verifyHistoryChain: a tampered entry still returns false, not a throw", () => {
   const history = wireClone(chainedTask().history);
-  history[1] = { ...history[1], note: "rewritten after the fact" };
+  history[1] = { ...history[1]!, note: "rewritten after the fact" };
   assert.equal(verifyHistoryChain(history), false);
 });
 
 test("verifyHistoryChain: a mixed chained/hashless history still returns false", () => {
   const history = wireClone(chainedTask().history);
-  const { hash: _hash, prevHash: _prevHash, ...hashless } = history[2];
+  const { hash: _hash, prevHash: _prevHash, ...hashless } = history[2]!;
   void _hash;
   void _prevHash;
   history[2] = hashless;

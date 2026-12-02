@@ -148,12 +148,12 @@ test("line order is fixed: money lines come after the counts line", () => {
   assert.equal(lines.length, 9);
   assert.equal(lines[0], "Task settlements summary");
   assert.equal(lines[1], "Tasks: 6 (paid: 3)");
-  assert.ok(lines[2].startsWith("Quoted total: "));
-  assert.ok(lines[3].startsWith("Paid total: "));
-  assert.ok(lines[4].startsWith("Gap: "));
-  assert.ok(lines[5].startsWith("Mismatched payouts: "));
-  assert.ok(lines[6].startsWith("Unquoted paid tasks: "));
-  assert.ok(lines[7].startsWith("Unquoted paid total: "));
+  assert.ok(lines[2]!.startsWith("Quoted total: "));
+  assert.ok(lines[3]!.startsWith("Paid total: "));
+  assert.ok(lines[4]!.startsWith("Gap: "));
+  assert.ok(lines[5]!.startsWith("Mismatched payouts: "));
+  assert.ok(lines[6]!.startsWith("Unquoted paid tasks: "));
+  assert.ok(lines[7]!.startsWith("Unquoted paid total: "));
   assert.equal(lines[8], "Amounts are integer minor units (cents).");
 });
 

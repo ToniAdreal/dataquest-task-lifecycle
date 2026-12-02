@@ -177,7 +177,7 @@ test("same key, same event, different at or note still no-ops (excluded from the
   });
   assert.equal(returned, "OPEN");
   assert.equal(t.history.length, 1);
-  assert.equal(t.history[0].note, "first attempt");
+  assert.equal(t.history[0]!.note, "first attempt");
 });
 
 test("the conflict is checked before transition and RBAC, so it reports itself, not them", () => {

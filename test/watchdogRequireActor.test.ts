@@ -43,7 +43,7 @@ const daysAgo = (n: number): string => iso(new Date(NOW.getTime() - n * DAY));
 
 function lastEntry(task: TaskLifecycle): TaskHistoryEntry {
   const history = task.history;
-  return history[history.length - 1];
+  return history[history.length - 1]!;
 }
 
 /** Deterministic history builder, same pattern as actOnStaleTasks.test.ts. */
@@ -119,7 +119,7 @@ const STALE_BUDGET = {
 test("expireOverdueTasks EXPIREs a requireActor task, signed as system", () => {
   const t = overdueOpenTask("watchdog-ra-expire", { requireActor: true });
 
-  const [result] = expireOverdueTasks([t], NOW);
+  const result = expireOverdueTasks([t], NOW)[0]!;
   assert.equal(result.expired, true);
   assert.equal(t.state, "EXPIRED");
   assert.ok(result.entry, "expected entry on success");
@@ -136,7 +136,7 @@ test("expireOverdueTasks EXPIREs a requireActor task, signed as system", () => {
 test("actOnStaleTasks ABANDONs a requireActor task, signed as system", () => {
   const t = staleAcceptedTask("watchdog-ra-stale", { requireActor: true });
 
-  const [result] = actOnStaleTasks([t], undefined, STALE_BUDGET, NOW);
+  const result = actOnStaleTasks([t], undefined, STALE_BUDGET, NOW)[0]!;
   assert.equal(result.acted, true);
   assert.equal(t.state, "ABANDONED");
   assert.ok(result.entry, "expected entry on success");
@@ -161,7 +161,7 @@ test("control: bare dispatch without an actor still throws, watchdog still works
   assert.equal(t.state, "OPEN");
 
   // ...and the watchdog, which always carries `system`, is unaffected
-  const [result] = expireOverdueTasks([t], NOW);
+  const result = expireOverdueTasks([t], NOW)[0]!;
   assert.equal(result.expired, true);
   assert.equal(t.state, "EXPIRED");
   assert.equal(lastEntry(t).actor, "system");
@@ -181,7 +181,7 @@ test("fromHistory re-attaching requireActor keeps expireOverdueTasks working", (
   // and the watchdog still expires it (deadline re-attached, as SLA
   // deadlines are config, not audit data)
   gated.setSlaDeadline(PAST);
-  const [result] = expireOverdueTasks([gated], NOW);
+  const result = expireOverdueTasks([gated], NOW)[0]!;
   assert.equal(result.expired, true);
   assert.equal(gated.state, "EXPIRED");
   assert.equal(lastEntry(gated).actor, "system");
@@ -200,7 +200,7 @@ test("fromHistory re-attaching requireActor keeps actOnStaleTasks working", () =
 
   assert.throws(() => gated.dispatch("START_CAPTURE"), /actor required/);
 
-  const [result] = actOnStaleTasks([gated], undefined, STALE_BUDGET, NOW);
+  const result = actOnStaleTasks([gated], undefined, STALE_BUDGET, NOW)[0]!;
   assert.equal(result.acted, true);
   assert.equal(gated.state, "ABANDONED");
   assert.equal(lastEntry(gated).actor, "system");
@@ -217,13 +217,13 @@ test("mixed batch: an unexpirable task does not block a requireActor sibling", (
   assert.equal(results.length, 2);
 
   // the stuck task is classified unexpirable on the missing EXPIRE edge, not on the actor gate
-  assert.equal(results[0].expired, false);
-  assert.equal(results[0].unexpirable, true);
-  assert.equal("error" in results[0], false);
+  assert.equal(results[0]!.expired, false);
+  assert.equal(results[0]!.unexpirable, true);
+  assert.equal("error" in results[0]!, false);
   assert.equal(stuck.state, "REJECTED");
 
   // the requireActor sibling still expires in the same batch
-  assert.equal(results[1].expired, true);
+  assert.equal(results[1]!.expired, true);
   assert.equal(gated.state, "EXPIRED");
   assert.equal(lastEntry(gated).actor, "system");
 });
@@ -231,7 +231,7 @@ test("mixed batch: an unexpirable task does not block a requireActor sibling", (
 test("pinned at still stamps the watchdog entry with actor system on a requireActor task", () => {
   const t = overdueOpenTask("watchdog-ra-pinned-at", { requireActor: true });
 
-  const [result] = expireOverdueTasks([t], NOW, NOW);
+  const result = expireOverdueTasks([t], NOW, NOW)[0]!;
   assert.equal(result.expired, true);
   assert.equal(lastEntry(t).at, iso(NOW));
   assert.equal(lastEntry(t).actor, "system");

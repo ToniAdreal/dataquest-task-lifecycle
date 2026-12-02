@@ -155,8 +155,8 @@ test("an evicted pair re-fails from attempts 1", () => {
   assert.deepEqual(pendingIds(outbox), ["evt-2"]);
   fail(outbox, A, "evt-1", 3000);
   assert.deepEqual(pendingIds(outbox), ["evt-1"]);
-  assert.equal(outbox.pending()[0].attempts, 1);
-  assert.equal(outbox.pending()[0].lastAt, 3000);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
+  assert.equal(outbox.pending()[0]!.lastAt, 3000);
 });
 
 test("eviction leaves surviving pairs' attempts and status untouched", () => {

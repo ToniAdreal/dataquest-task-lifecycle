@@ -62,7 +62,7 @@ function stubFetch(script: Array<Response | Error>): {
   const state = { calls: 0 };
   const fetchImpl = (async () => {
     state.calls += 1;
-    const step = script[Math.min(state.calls - 1, script.length - 1)];
+    const step = script[Math.min(state.calls - 1, script.length - 1)]!;
     if (step instanceof Error) throw step;
     return new Response(step.body, { status: step.status, headers: step.headers });
   }) as typeof fetch;
@@ -150,7 +150,8 @@ test("no-hint 500 + cap + jitterMs: sleep stays inside the jitter window", async
     });
     assert.equal(result.ok, true);
     assert.equal(delays.length, 2);
-    const [first, second] = delays;
+    const first = delays[0]!;
+    const second = delays[1]!;
     assert.ok(
       first >= 100 && first <= 1100,
       `first delay ${first} outside [100, 1100]`,
@@ -211,10 +212,10 @@ test("unparsable 429 hint + jitterMs: the cap never clamps the jittered backoff"
     assert.equal(result.ok, true);
     assert.equal(delays.length, 1);
     assert.ok(
-      delays[0] >= 100 && delays[0] <= 1100,
+      delays[0]! >= 100 && delays[0]! <= 1100,
       `delay ${delays[0]} outside [100, 1100]`,
     );
-    observed.push(delays[0]);
+    observed.push(delays[0]!);
   }
   assert.ok(
     Math.max(...observed) > 500,

@@ -147,8 +147,8 @@ test("signed snapshot round-trip restores config and continues dispatch", () => 
   });
   assert.equal(restored.state, "SUBMITTED");
   assert.equal(restored.history.length, 4);
-  assert.equal(restored.history[3].seq, 4);
-  assert.equal(restored.history[3].prevHash, restored.history[2].hash);
+  assert.equal(restored.history[3]!.seq, 4);
+  assert.equal(restored.history[3]!.prevHash, restored.history[2]!.hash);
   assert.equal(verifyHistoryChain(restored.history), true);
   // A replayed consumed key stays a no-op after the restore (the
   // dedupe returns the current state and appends nothing) — replayed
@@ -251,7 +251,7 @@ test("tampered snapshot-level fields are rejected", () => {
     {
       name: "history entry actor",
       mutate: (s) => {
-        s.history[0].actor = "mallory";
+        s.history[0]!.actor = "mallory";
       },
     },
   ];

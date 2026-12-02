@@ -99,8 +99,8 @@ describe("expireOverdueTasks x rolePolicy", () => {
 
     const results = expireOverdueTasks([refused], NOW);
     assert.equal(results.length, 1);
-    assert.equal(results[0].expired, false);
-    assert.match(results[0].error ?? "", /actor not authorized for EXPIRE/);
+    assert.equal(results[0]!.expired, false);
+    assert.match(results[0]!.error ?? "", /actor not authorized for EXPIRE/);
     assert.equal(refused.state, "OPEN");
     assert.equal(JSON.stringify(refused.history), before);
   });
@@ -112,13 +112,13 @@ describe("expireOverdueTasks x rolePolicy", () => {
     const historyBefore = refused.history.length;
 
     const results = expireOverdueTasks([refused], NOW);
-    assert.equal(results[0].expired, false);
+    assert.equal(results[0]!.expired, false);
 
     // The batch failure left no residue: the allowed actor's manual
     // EXPIRE appends exactly one entry, with no seq gap.
     assert.equal(refused.dispatch("EXPIRE", { actor: "ops-lead" }), "EXPIRED");
     assert.equal(refused.history.length, historyBefore + 1);
-    const last = refused.history[refused.history.length - 1];
+    const last = refused.history[refused.history.length - 1]!;
     assert.equal(last.event, "EXPIRE");
     assert.equal(last.actor, "ops-lead");
     assert.equal(last.seq, historyBefore + 1);
@@ -131,10 +131,10 @@ describe("expireOverdueTasks x rolePolicy", () => {
 
     const results = expireOverdueTasks([task], NOW);
     assert.equal(results.length, 1);
-    assert.equal(results[0].expired, true);
+    assert.equal(results[0]!.expired, true);
     assert.equal(task.state, "EXPIRED");
     assert.equal(
-      task.history[task.history.length - 1].actor,
+      task.history[task.history.length - 1]!.actor,
       "system",
     );
   });
@@ -148,7 +148,7 @@ describe("expireOverdueTasks x rolePolicy", () => {
 
     const results = expireOverdueTasks([task], NOW);
     assert.equal(results.length, 1);
-    assert.equal(results[0].expired, true);
+    assert.equal(results[0]!.expired, true);
     assert.equal(task.state, "EXPIRED");
   });
 });

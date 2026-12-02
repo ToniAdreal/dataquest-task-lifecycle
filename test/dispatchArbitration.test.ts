@@ -78,7 +78,7 @@ test("below threshold: throws and the task is untouched, key unconsumed", () => 
   });
   assert.equal(state, "APPROVED");
   assert.equal(t.history.length, before + 1);
-  assert.equal(t.history[t.history.length - 1].event, "ARBITRATE_APPROVE");
+  assert.equal(t.history[t.history.length - 1]!.event, "ARBITRATE_APPROVE");
 });
 
 test("at threshold: approve lands APPROVED, reject lands REJECTED", () => {
@@ -233,7 +233,7 @@ test("evidence is forwarded verbatim onto the ruling entry", () => {
     actor: "senior-moderator",
     evidence: "review-notes#42",
   });
-  const entry = t.history[t.history.length - 1];
+  const entry = t.history[t.history.length - 1]!;
   assert.equal(entry.event, "ARBITRATE_APPROVE");
   assert.equal(entry.actor, "senior-moderator");
   assert.equal(entry.evidence, "review-notes#42");

@@ -156,21 +156,21 @@ test("diffTaskSnapshots shape: an unsupported schema version throws a shape erro
 test("diffTaskSnapshots shape: a malformed history entry throws a shape error", () => {
   const good = validSnapshot();
   const badEvent = mutated(good, (d) => {
-    (d.history as Record<string, unknown>[])[0].event = "BOGUS";
+    (d.history as Record<string, unknown>[])[0]!.event = "BOGUS";
   });
   assert.throws(
     () => diffTaskSnapshots(badEvent, good),
     /invalid snapshot diff: entry\[0\]: unknown event BOGUS/,
   );
   const badAt = mutated(good, (d) => {
-    (d.history as Record<string, unknown>[])[0].at = "2026-10-10 10:00:00";
+    (d.history as Record<string, unknown>[])[0]!.at = "2026-10-10 10:00:00";
   });
   assert.throws(
     () => diffTaskSnapshots(badAt, good),
     /invalid snapshot diff: entry\[0\]: at must be canonical ISO-8601/,
   );
   const badSeq = mutated(good, (d) => {
-    (d.history as Record<string, unknown>[])[0].seq = "1";
+    (d.history as Record<string, unknown>[])[0]!.seq = "1";
   });
   assert.throws(
     () => diffTaskSnapshots(badSeq, good),
@@ -178,7 +178,7 @@ test("diffTaskSnapshots shape: a malformed history entry throws a shape error", 
   );
   const badAmount = mutated(good, (d) => {
     const entries = d.history as Record<string, unknown>[];
-    entries[entries.length - 1].payoutAmount = -5;
+    entries[entries.length - 1]!.payoutAmount = -5;
   });
   assert.throws(
     () => diffTaskSnapshots(badAmount, good),
@@ -227,7 +227,7 @@ test("diffTaskSnapshots shape: comparison, not validation — a broken chain and
   // Both copies carry the same broken hash: the chain is not
   // re-verified, so the diff is {} rather than a tampering error.
   const brokenChain = mutated(good, (d) => {
-    (d.history as Record<string, unknown>[])[0].hash = "0".repeat(64);
+    (d.history as Record<string, unknown>[])[0]!.hash = "0".repeat(64);
   });
   assert.deepEqual(diffTaskSnapshots(brokenChain, brokenChain), {});
   // History ends at PAID but the state field says OPEN: a

@@ -87,17 +87,17 @@ test("mixed batch: per-task results are correct and input order is preserved", (
     ["task-paid", "task-open", "task-pending", "task-paid-2"],
   );
   // PAID entries carry a webhook and no error.
-  assert.ok(results[0].webhook);
-  assert.equal(results[0].error, undefined);
-  assert.equal(results[0].webhook.payload.taskId, "task-paid");
-  assert.equal(results[0].webhook.payload.payoutRef, "xfer-1");
-  assert.ok(results[3].webhook);
+  assert.ok(results[0]!.webhook);
+  assert.equal(results[0]!.error, undefined);
+  assert.equal(results[0]!.webhook.payload.taskId, "task-paid");
+  assert.equal(results[0]!.webhook.payload.payoutRef, "xfer-1");
+  assert.ok(results[3]!.webhook);
   // Non-PAID entries carry the single build's error and no webhook.
-  assert.equal(results[1].webhook, undefined);
-  assert.match(results[1].error ?? "", /task task-open is in state OPEN/);
-  assert.equal(results[2].webhook, undefined);
+  assert.equal(results[1]!.webhook, undefined);
+  assert.match(results[1]!.error ?? "", /task task-open is in state OPEN/);
+  assert.equal(results[2]!.webhook, undefined);
   assert.match(
-    results[2].error ?? "",
+    results[2]!.error ?? "",
     /task task-pending is in state PAYOUT_PENDING/,
   );
 });
@@ -108,10 +108,10 @@ test("a bad item first does not block later items", () => {
     SECRET,
     { now: NOW },
   );
-  assert.equal(results[0].webhook, undefined);
-  assert.ok(results[0].error);
-  assert.ok(results[1].webhook, "second item still built");
-  assert.ok(results[2].webhook, "third item still built");
+  assert.equal(results[0]!.webhook, undefined);
+  assert.ok(results[0]!.error);
+  assert.ok(results[1]!.webhook, "second item still built");
+  assert.ok(results[2]!.webhook, "third item still built");
 });
 
 test("empty input returns an empty result array", () => {
@@ -177,9 +177,9 @@ test("a factory returning an empty eventId fails only that task", () => {
       eventIdFactory: () => (++n === 1 ? "" : `evt-${n}`),
     },
   );
-  assert.equal(results[0].webhook, undefined);
-  assert.match(results[0].error ?? "", /'eventId' must be a non-empty string/);
-  assert.equal(results[1].webhook?.payload.eventId, "evt-2");
+  assert.equal(results[0]!.webhook, undefined);
+  assert.match(results[0]!.error ?? "", /'eventId' must be a non-empty string/);
+  assert.equal(results[1]!.webhook?.payload.eventId, "evt-2");
 });
 
 test("empty secret throws for the whole batch, never per task", () => {
@@ -225,10 +225,10 @@ test("invalid shared options throw for the whole batch", () => {
 
 test("a one-item batch equals the single build under the same inputs", () => {
   const task = toPaid("task-solo", { payoutRef: "xfer-9", payoutAmount: 7 });
-  const [result] = buildPayoutWebhooks([task], SECRET, {
+  const result = buildPayoutWebhooks([task], SECRET, {
     now: NOW,
     eventIdFactory: () => "evt-solo",
-  });
+  })[0]!;
   const single = buildPayoutWebhook(task, SECRET, {
     now: NOW,
     eventId: "evt-solo",

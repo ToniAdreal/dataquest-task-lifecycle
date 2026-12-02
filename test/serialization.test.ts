@@ -77,8 +77,8 @@ test("serialization: restored task keeps dispatching without seq gaps", () => {
     restored.history.map((h) => h.seq),
     [1, 2, 3],
   );
-  assert.equal(restored.history[2].from, "ACCEPTED");
-  assert.equal(restored.history[2].to, "CAPTURING");
+  assert.equal(restored.history[2]!.from, "ACCEPTED");
+  assert.equal(restored.history[2]!.to, "CAPTURING");
 });
 
 test("serialization: toJSON returns a detached copy", () => {
@@ -86,11 +86,11 @@ test("serialization: toJSON returns a detached copy", () => {
   const snapshot = t.toJSON();
   snapshot.id = "mutated";
   snapshot.state = "DRAFT";
-  snapshot.history[0].to = "ABANDONED";
+  snapshot.history[0]!.to = "ABANDONED";
   snapshot.slaDeadlines["OPEN"] = "x";
   assert.equal(t.id, "task-ser-001");
   assert.equal(t.state, "PAID");
-  assert.equal(t.history[0].to, "OPEN");
+  assert.equal(t.history[0]!.to, "OPEN");
   assert.equal(t.getSlaDeadline("OPEN"), undefined);
 });
 
@@ -98,10 +98,10 @@ test("serialization: mutating the input after fromJSON does not affect the task"
   const t = happyPath();
   const wire = JSON.parse(JSON.stringify(t.toJSON())) as TaskSnapshot;
   const restored = TaskLifecycle.fromJSON(wire);
-  wire.history[0].actor = "intruder";
+  wire.history[0]!.actor = "intruder";
   wire.history.length = 0;
   assert.equal(restored.history.length, 8);
-  assert.equal(restored.history[0].actor, "researcher");
+  assert.equal(restored.history[0]!.actor, "researcher");
 });
 
 test("serialization: fromJSON rejects malformed snapshots", () => {
@@ -139,7 +139,7 @@ test("serialization: fromJSON rejects malformed snapshots", () => {
       {
         ...good,
         history: [
-          { seq: 1, event: "APPROVE", from: "DRAFT", to: "APPROVED", at: good.history[0].at },
+          { seq: 1, event: "APPROVE", from: "DRAFT", to: "APPROVED", at: good.history[0]!.at },
         ],
       },
       /cannot lead to/,

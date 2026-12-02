@@ -242,14 +242,14 @@ test("the delivered body is exactly the canonical signed bytes", async () => {
   );
   assert.equal(result.ok, true);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].init.body, JSON.stringify(payload));
+  assert.equal(calls[0]!.init.body, JSON.stringify(payload));
   assert.equal(
-    calls[0].init.body,
+    calls[0]!.init.body,
     '{"at":"2026-10-12T10:58:00.000Z","event":"PAYOUT_COMPLETE","eventId":"evt-canonical-1","payoutAmount":100,"payoutRef":"xfer-canonical","quotedAmount":120,"taskId":"task-deliver"}',
   );
   // The bytes on the wire verify as received.
   assert.equal(
-    verifyPayoutWebhook(String(calls[0].init.body), signature, SECRET),
+    verifyPayoutWebhook(String(calls[0]!.init.body), signature, SECRET),
     true,
   );
 });

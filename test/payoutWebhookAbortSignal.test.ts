@@ -102,7 +102,7 @@ function stubFetch(script: Array<Response | Error>): {
   const calls: RecordedCall[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
     calls.push({ url, init });
-    const step = script[Math.min(calls.length - 1, script.length - 1)];
+    const step = script[Math.min(calls.length - 1, script.length - 1)]!;
     if (step instanceof Error) throw step;
     return new Response(step.body, {
       status: step.status,
@@ -432,5 +432,5 @@ test("fan-out per-endpoint signal overrides the call-level signal", async () => 
   assert.equal(out.delivered, 1);
   assert.equal(out.failed, 1);
   assert.equal(calls.length, 1, "only the un-aborted endpoint was fetched");
-  assert.equal(calls[0].url, "https://risk.example.com/hooks/payout");
+  assert.equal(calls[0]!.url, "https://risk.example.com/hooks/payout");
 });

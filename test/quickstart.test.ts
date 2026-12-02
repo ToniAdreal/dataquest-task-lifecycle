@@ -49,7 +49,7 @@ function quickstartEntryPoint(block: string): string {
   // at dist/src/index.js; the README was fixed, this pins the fix.)
   const spec = /from\s+"(\.[^"]+)"/.exec(block);
   assert.ok(spec, "README drift: Quickstart import has no relative specifier");
-  const resolved = path.join(repoRoot, spec[1]);
+  const resolved = path.join(repoRoot, spec[1]!);
   assert.ok(
     existsSync(resolved),
     `README drift: Quickstart imports "${spec[1]}", which does not exist after build`,
@@ -60,7 +60,7 @@ function quickstartEntryPoint(block: string): string {
 test("README Quickstart code block executes and ends in PAID", () => {
   const block = extractQuickstartBlock();
   const entry = quickstartEntryPoint(block);
-  const spec = /from\s+"(\.[^"]+)"/.exec(block)![1];
+  const spec = /from\s+"(\.[^"]+)"/.exec(block)![1]!;
   const snippet = block.replaceAll(spec, pathToFileURL(entry).href);
 
   const snippetPath = path.join(repoRoot, "dist", "quickstart-snippet.mjs");
@@ -104,7 +104,7 @@ test("README Quickstart dispatches the full documented chain in order", () => {
   const entry = quickstartEntryPoint(block);
   const imported = /import\s*\{([^}]*)\}\s*from/.exec(block);
   assert.ok(imported, "README drift: Quickstart import has no named imports");
-  for (const name of imported[1].split(",").map((s) => s.trim()).filter(Boolean)) {
+  for (const name of imported[1]!.split(",").map((s) => s.trim()).filter(Boolean)) {
     assert.match(
       readFileSync(entry, "utf8"),
       new RegExp(`\\b${name}\\b`),

@@ -115,7 +115,7 @@ test("totalPaidOut keeps its own overflow message for a legacy giant entry", () 
     const { prevHash: _prevHash, hash: _hash, ...rest } = entry;
     return rest;
   });
-  history[history.length - 1].payoutAmount = 1e308;
+  history[history.length - 1]!.payoutAmount = 1e308;
   const legacy = TaskLifecycle.fromHistory("legacy-giant-total", history);
   assert.equal(legacy.state, "PAID");
   assert.throws(

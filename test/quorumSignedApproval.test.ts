@@ -67,7 +67,7 @@ const SIGNERS = [
 /** Deterministic clock: each call returns the next value from `ticks`. */
 function scriptedClock(ticks: number[]): () => number {
   let i = 0;
-  return () => ticks[Math.min(i++, ticks.length - 1)];
+  return () => ticks[Math.min(i++, ticks.length - 1)]!;
 }
 
 /** Mutable clock: the test sets `clock.current` to move time explicitly. */
@@ -555,7 +555,7 @@ test("snapshot restore rejects a forged verified flag and bad evidence", () => {
   const forged = JSON.parse(JSON.stringify(snapshot)) as {
     approvals: Record<string, unknown>[];
   };
-  forged.approvals[0].verified = false;
+  forged.approvals[0]!.verified = false;
   assert.throws(
     () =>
       restoreQuorum(
@@ -567,7 +567,7 @@ test("snapshot restore rejects a forged verified flag and bad evidence", () => {
   const badEvidence = JSON.parse(JSON.stringify(snapshot)) as {
     approvals: Record<string, unknown>[];
   };
-  badEvidence.approvals[0].evidence = "";
+  badEvidence.approvals[0]!.evidence = "";
   assert.throws(
     () =>
       restoreQuorum(
@@ -579,7 +579,7 @@ test("snapshot restore rejects a forged verified flag and bad evidence", () => {
   const unknownField = JSON.parse(JSON.stringify(snapshot)) as {
     approvals: Record<string, unknown>[];
   };
-  unknownField.approvals[0].signature = "deadbeef";
+  unknownField.approvals[0]!.signature = "deadbeef";
   assert.throws(
     () =>
       restoreQuorum(
@@ -633,7 +633,7 @@ test("verified approval expires with maxApprovalAgeMs; re-signing appends fresh"
   quorum.approveSigned("mod-1", signApproval(keys.get("mod-1")!, "mod-1"));
   assert.equal(quorum.approvalCount(), 1);
   assert.equal(quorum.approvalLog().length, 2);
-  assert.equal(quorum.approvalLog()[1].verified, true);
+  assert.equal(quorum.approvalLog()[1]!.verified, true);
 });
 
 test("cross-repo replay: an escrow-domain signature is rejected here", () => {

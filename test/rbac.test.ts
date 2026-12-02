@@ -83,7 +83,7 @@ describe("RBAC: moderator-only arbitration", () => {
     // The task is still usable: the moderator can arbitrate afterwards.
     task.dispatch("ARBITRATE_REJECT", { actor: "senior-moderator" });
     assert.equal(task.state, "REJECTED");
-    assert.equal(task.history[task.history.length - 1].seq, before + 1);
+    assert.equal(task.history[task.history.length - 1]!.seq, before + 1);
   });
 });
 

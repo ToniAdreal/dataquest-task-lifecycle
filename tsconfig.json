@@ -4,6 +4,7 @@
     "exactOptionalPropertyTypes": true,
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
+    "noUncheckedIndexedAccess": true,
     "outDir": "dist",
     "skipLibCheck": true,
     "strict": true,

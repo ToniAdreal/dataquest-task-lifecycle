@@ -1825,7 +1825,7 @@ test("demo builds the batch payout webhooks in-process: per-item isolation and p
   // The PAID main task builds, with the deterministic factory's first
   // eventId, the shared fixed `now`, and the audit-derived settlement
   // fields; it verifies under the demo secret.
-  const first = batchResults[0];
+  const first = batchResults[0]!;
   assert.ok(first.webhook);
   assert.equal(first.error, undefined);
   assert.equal(first.webhook.payload.eventId, "evt_demo_batch_001");
@@ -1840,14 +1840,14 @@ test("demo builds the batch payout webhooks in-process: per-item isolation and p
   // Each non-PAID branch task lands as { taskId, error } only — the
   // single build's exact error — and DEMO-003 is still attempted
   // after DEMO-002 errors (per-item isolation, never blocking).
-  assert.equal(batchResults[1].webhook, undefined);
+  assert.equal(batchResults[1]!.webhook, undefined);
   assert.equal(
-    batchResults[1].error,
+    batchResults[1]!.error,
     "cannot build payout webhook: task DEMO-002 is in state EXPIRED, only PAID tasks have a completed settlement to announce",
   );
-  assert.equal(batchResults[2].webhook, undefined);
+  assert.equal(batchResults[2]!.webhook, undefined);
   assert.equal(
-    batchResults[2].error,
+    batchResults[2]!.error,
     "cannot build payout webhook: task DEMO-003 is in state REJECTED, only PAID tasks have a completed settlement to announce",
   );
   // The batch section is printed after the single webhook section,
@@ -2152,7 +2152,7 @@ test("demo shows the minor-unit display branch in-process: #577 vectors render e
     formatMinorUnitsCases.map((c) => c.formatted),
     expectedFormatted,
   );
-  assert.ok(Object.is(formatMinorUnitsCases[4].input, -0));
+  assert.ok(Object.is(formatMinorUnitsCases[4]!.input, -0));
   assert.equal(formatMinorUnitsTotal, "16349.00");
   assert.equal(totalPaid, 16349);
   assert.equal(Number(formatMinorUnitsTotal), totalPaid);
@@ -2815,7 +2815,7 @@ test("demo shows the stale-task dwell screening branch in-process: stale and ove
     ],
   );
   assert.deepEqual(
-    staleDwellTasks[1].history.map((h) => [h.event, h.from, h.to, h.actor, h.at]),
+    staleDwellTasks[1]!.history.map((h) => [h.event, h.from, h.to, h.actor, h.at]),
     [
       ["PUBLISH", "DRAFT", "OPEN", "researcher", "2026-03-20T09:00:00.000Z"],
       ["ACCEPT", "OPEN", "ACCEPTED", "contributor", "2026-03-20T09:05:00.000Z"],
@@ -2828,13 +2828,13 @@ test("demo shows the stale-task dwell screening branch in-process: stale and ove
   // hand-computed value written in the demo source.
   assert.deepEqual(
     staleDwellTasks.map(
-      (t) => NOW.getTime() - Date.parse(t.history[t.history.length - 1].at),
+      (t) => NOW.getTime() - Date.parse(t.history[t.history.length - 1]!.at),
     ),
     [1814400000, 86400000, 86400000],
   );
-  assert.equal(staleDwellTasks[0].getSlaDeadline("OPEN"), "2026-03-25T09:00:00.000Z");
-  assert.equal(staleDwellTasks[1].getSlaDeadline("IN_REVIEW"), "2026-03-21T12:00:00.000Z");
-  assert.equal(staleDwellTasks[2].getSlaDeadline("OPEN"), undefined);
+  assert.equal(staleDwellTasks[0]!.getSlaDeadline("OPEN"), "2026-03-25T09:00:00.000Z");
+  assert.equal(staleDwellTasks[1]!.getSlaDeadline("IN_REVIEW"), "2026-03-21T12:00:00.000Z");
+  assert.equal(staleDwellTasks[2]!.getSlaDeadline("OPEN"), undefined);
   // The two screens disagree on the same batch, exactly as the demo
   // source's hand-written expectations say: DEMO-007 is stale only,
   // DEMO-008 is overdue only, DEMO-009 is neither.
@@ -3092,7 +3092,7 @@ test("demo shows the next-SLA-deadline scheduler branch in-process: earliest fut
   // already left — it is stored, but it is not its current-state
   // deadline, so it never counts.
   assert.equal(
-    nextSlaTasks[1].getSlaDeadline("OPEN"),
+    nextSlaTasks[1]!.getSlaDeadline("OPEN"),
     "2026-03-22T12:00:00.000Z",
   );
   // The left-state deadline and the terminal deadline are both
@@ -4578,8 +4578,8 @@ test("demo shows the fan-out delivery segment in-process: per-endpoint results i
     "demo-fanout-notifications-secret-do-not-use-in-production",
   ];
   const firsts = fanoutUrls.map((u) => fanoutCalls.find((c) => c.url === u)!);
-  assert.ok(firsts.every((c) => c.body === firsts[0].body));
-  const sharedPayload = JSON.parse(firsts[0].body) as {
+  assert.ok(firsts.every((c) => c.body === firsts[0]!.body));
+  const sharedPayload = JSON.parse(firsts[0]!.body) as {
     eventId: string;
     at: string;
     taskId: string;
@@ -4601,7 +4601,7 @@ test("demo shows the fan-out delivery segment in-process: per-endpoint results i
   assert.equal(riskCalls.length, 3);
   assert.ok(
     riskCalls.every(
-      (c) => c.body === riskCalls[0].body && c.signature === riskCalls[0].signature,
+      (c) => c.body === riskCalls[0]!.body && c.signature === riskCalls[0]!.signature,
     ),
   );
   // The segment is printed after the batch section and before the
@@ -5253,7 +5253,7 @@ test("demo shows the stale-task batch execution branch in-process: the unactiona
       ["DEMO-013", "ACCEPTED", 2],
     ],
   );
-  for (const t of [staleActionTasks[1], staleActionTasks[2]]) {
+  for (const t of [staleActionTasks[1]!, staleActionTasks[2]!]) {
     const last = t.history.at(-1)!;
     assert.deepEqual([last.event, last.to, last.actor, last.at], [
       "ABANDON",
@@ -5262,7 +5262,7 @@ test("demo shows the stale-task batch execution branch in-process: the unactiona
       "2026-03-22T09:00:00.000Z",
     ]);
   }
-  assert.equal(staleActionTasks[0].history.at(-1)!.event, "SUBMIT");
+  assert.equal(staleActionTasks[0]!.history.at(-1)!.event, "SUBMIT");
   // One result per attempted task, in batch order: the SUBMITTED
   // failure comes first and does not block the two successes.
   assert.deepEqual(
@@ -5412,21 +5412,21 @@ test("demo shows the SLA watchdog batch execution branch in-process: screening s
     ],
   );
   assert.equal(
-    expireExecutionTasks[2].history.at(-1)!.event,
+    expireExecutionTasks[2]!.history.at(-1)!.event,
     "ACCEPT",
   );
   // The deadlines are the fixed literals from the demo source:
   // DEMO-014 mirrors DEMO-002's ACCEPTED deadline exactly.
   assert.equal(
-    expireExecutionTasks[0].getSlaDeadline("ACCEPTED"),
+    expireExecutionTasks[0]!.getSlaDeadline("ACCEPTED"),
     "2026-03-03T09:00:00.000Z",
   );
   assert.equal(
-    expireExecutionTasks[1].getSlaDeadline("OPEN"),
+    expireExecutionTasks[1]!.getSlaDeadline("OPEN"),
     "2026-03-04T09:00:00.000Z",
   );
   assert.equal(
-    expireExecutionTasks[2].getSlaDeadline("ACCEPTED"),
+    expireExecutionTasks[2]!.getSlaDeadline("ACCEPTED"),
     "2026-03-10T09:00:00.000Z",
   );
   // Screening subset (captured before execution) and the
@@ -5561,15 +5561,15 @@ test("demo shows the stuck-task screening branch in-process: expiredTasks and st
   // DEMO-109 mirrors DEMO-015's OPEN deadline, DEMO-110 mirrors
   // DEMO-016's still-ahead ACCEPTED deadline.
   assert.equal(
-    stuckBatchTasks[0].getSlaDeadline("REJECTED"),
+    stuckBatchTasks[0]!.getSlaDeadline("REJECTED"),
     "2026-01-01T00:00:00.000Z",
   );
   assert.equal(
-    stuckBatchTasks[1].getSlaDeadline("OPEN"),
+    stuckBatchTasks[1]!.getSlaDeadline("OPEN"),
     "2026-03-04T09:00:00.000Z",
   );
   assert.equal(
-    stuckBatchTasks[2].getSlaDeadline("ACCEPTED"),
+    stuckBatchTasks[2]!.getSlaDeadline("ACCEPTED"),
     "2026-03-10T09:00:00.000Z",
   );
   // The two selections partition the overdue set: every overdue
@@ -5773,7 +5773,7 @@ test("demo SLA watchdog execution entry citations: result.entry lines match the 
     ],
   );
   for (const [i, ref] of expireExecutionEntryRefs.entries()) {
-    const last = expireExecutionTasks[i].history.at(-1)!;
+    const last = expireExecutionTasks[i]!.history.at(-1)!;
     assert.deepEqual(ref.entry, last);
     assert.ok(Object.isFrozen(ref.entry), "entry citation must be frozen");
   }
@@ -5800,10 +5800,10 @@ test("demo SLA watchdog execution entry citations: result.entry lines match the 
   stuck.dispatch("BEGIN_REVIEW", { actor: "reviewer", at: "2026-03-05T09:00:00.000Z" });
   stuck.dispatch("REJECT", { actor: "reviewer", at: "2026-03-05T10:00:00.000Z" });
   stuck.setSlaDeadline("2026-01-01T00:00:00.000Z");
-  const [stuckResult] = expireOverdueTasks(
+  const stuckResult = expireOverdueTasks(
     [stuck],
     new Date("2026-03-06T09:00:00.000Z"),
-  );
+  )[0]!;
   assert.equal(stuckResult.expired, false);
   assert.equal(stuckResult.unexpirable, true);
   assert.ok(
@@ -5819,7 +5819,7 @@ test("demo SLA watchdog execution entry citations: result.entry lines match the 
 test("demo SLA watchdog execution entry refs are frozen detached copies, not live history objects", async () => {
   const { expireExecutionTasks, expireExecutionEntryRefs } = await runDemo();
   for (const [i, ref] of expireExecutionEntryRefs.entries()) {
-    const live = expireExecutionTasks[i].history.at(-1)!;
+    const live = expireExecutionTasks[i]!.history.at(-1)!;
     assert.deepEqual(ref.entry, live);
     // The history getter returns fresh frozen copies per call, so
     // the ref is its own object — never an alias into live history.
@@ -6168,10 +6168,10 @@ test("demo shows the note length limit segment in-process: boundary note accepte
   assert.equal(noteLimitTask.id, "DEMO-017");
   assert.equal(noteLimitTask.state, "OPEN");
   assert.equal(noteLimitTask.history.length, 1);
-  assert.equal(noteLimitTask.history[0].event, "PUBLISH");
-  assert.equal(noteLimitTask.history[0].seq, 1);
-  assert.equal(noteLimitTask.history[0].at, "2026-03-23T09:00:00.000Z");
-  assert.equal(noteLimitTask.history[0].note?.length, 32768);
+  assert.equal(noteLimitTask.history[0]!.event, "PUBLISH");
+  assert.equal(noteLimitTask.history[0]!.seq, 1);
+  assert.equal(noteLimitTask.history[0]!.at, "2026-03-23T09:00:00.000Z");
+  assert.equal(noteLimitTask.history[0]!.note?.length, 32768);
   // Independent checks built in the test — the demo segment is
   // not self-certifying: a fresh task accepts the boundary
   // note and rejects the over-limit note the same way.
@@ -6181,7 +6181,7 @@ test("demo shows the note length limit segment in-process: boundary note accepte
     note: "x".repeat(32768),
     at: "2026-03-23T09:00:00.000Z",
   });
-  assert.equal(independent.history[0].note?.length, 32768);
+  assert.equal(independent.history[0]!.note?.length, 32768);
   assert.throws(
     () =>
       independent.dispatch("ACCEPT", {
@@ -6589,13 +6589,13 @@ test("demo shows the single-target payout webhook delivery segment in-process: s
   assert.deepEqual(singleDeliveryResult, { ok: true, attempts: 2, status: 200 });
   assert.equal(singleDeliveryCalls.length, 2);
   assert.ok(singleDeliveryCalls.every((c) => c.url === singleDeliveryEndpoint));
-  assert.equal(singleDeliveryCalls[0].body, singleDeliveryCalls[1].body);
-  assert.equal(singleDeliveryCalls[0].body, JSON.stringify(webhook.payload));
-  assert.equal(singleDeliveryCalls[0].signature, webhook.signature);
-  assert.equal(singleDeliveryCalls[1].signature, webhook.signature);
+  assert.equal(singleDeliveryCalls[0]!.body, singleDeliveryCalls[1]!.body);
+  assert.equal(singleDeliveryCalls[0]!.body, JSON.stringify(webhook.payload));
+  assert.equal(singleDeliveryCalls[0]!.signature, webhook.signature);
+  assert.equal(singleDeliveryCalls[1]!.signature, webhook.signature);
   assert.equal(singleDeliveryBodyVerifies, true);
   assert.equal(
-    verifyPayoutWebhook(singleDeliveryCalls[0].body, singleDeliveryCalls[0].signature, DEMO_WEBHOOK_SECRET),
+    verifyPayoutWebhook(singleDeliveryCalls[0]!.body, singleDeliveryCalls[0]!.signature, DEMO_WEBHOOK_SECRET),
     true,
   );
   // Independent checks built in the test — the demo segment is
@@ -6618,9 +6618,9 @@ test("demo shows the single-target payout webhook delivery segment in-process: s
   });
   assert.deepEqual(replayResult, { ok: true, attempts: 2, status: 200 });
   assert.equal(replayCalls.length, 2);
-  assert.equal(replayCalls[0].body, replayCalls[1].body);
+  assert.equal(replayCalls[0]!.body, replayCalls[1]!.body);
   assert.equal(
-    verifyPayoutWebhook(replayCalls[0].body, replayCalls[0].signature, DEMO_WEBHOOK_SECRET),
+    verifyPayoutWebhook(replayCalls[0]!.body, replayCalls[0]!.signature, DEMO_WEBHOOK_SECRET),
     true,
   );
   // The segment follows the SLA deadline clearing segment
@@ -6669,8 +6669,8 @@ test("demo single-target delivery segment is deterministic in outcome: two runs 
   assert.deepEqual(a.singleDeliveryResult, b.singleDeliveryResult);
   assert.equal(a.singleDeliveryEndpoint, b.singleDeliveryEndpoint);
   assert.equal(a.singleDeliveryCalls.length, 2);
-  assert.equal(a.singleDeliveryCalls[0].body, a.singleDeliveryCalls[1].body);
-  assert.equal(b.singleDeliveryCalls[0].body, b.singleDeliveryCalls[1].body);
+  assert.equal(a.singleDeliveryCalls[0]!.body, a.singleDeliveryCalls[1]!.body);
+  assert.equal(b.singleDeliveryCalls[0]!.body, b.singleDeliveryCalls[1]!.body);
   assert.equal(a.singleDeliveryBodyVerifies, true);
   assert.equal(b.singleDeliveryBodyVerifies, true);
 });
@@ -7007,7 +7007,7 @@ test("demo shows the payout dedupe signed snapshot segment in-process: HMAC enve
   const tampered = JSON.parse(JSON.stringify(envelope)) as {
     snapshot: { entries: Array<[string, number]> };
   };
-  tampered.snapshot.entries[0][1] = START_MS + 1;
+  tampered.snapshot.entries[0]![1] = START_MS + 1;
   assert.throws(
     () =>
       PayoutEventDedupe.restoreSignedSnapshot(tampered, "independent-secret", {
@@ -7372,14 +7372,14 @@ test("demo shows the payout webhook 429 Retry-After delivery segment in-process:
     assert.equal(call.signature, webhook.signature);
   }
   assert.equal(
-    retryAfterDeliveryCalls[0].body,
-    retryAfterDeliveryCalls[1].body,
+    retryAfterDeliveryCalls[0]!.body,
+    retryAfterDeliveryCalls[1]!.body,
   );
   assert.equal(retryAfterDeliveryBodyVerifies, true);
   assert.ok(
     verifyPayoutWebhook(
-      retryAfterDeliveryCalls[0].body,
-      retryAfterDeliveryCalls[0].signature,
+      retryAfterDeliveryCalls[0]!.body,
+      retryAfterDeliveryCalls[0]!.signature,
       DEMO_WEBHOOK_SECRET,
     ),
   );
@@ -7420,7 +7420,7 @@ test("demo shows the payout webhook 429 Retry-After delivery segment in-process:
   assert.deepEqual(independentResult, { ok: true, attempts: 2, status: 200 });
   assert.deepEqual(independentSleeps, [5_000]);
   assert.equal(independentCalls.length, 2);
-  assert.equal(independentCalls[0].body, independentCalls[1].body);
+  assert.equal(independentCalls[0]!.body, independentCalls[1]!.body);
   // The segment follows the payout dedupe clear segment
   // and prints its lines verbatim (the payout webhook
   // secret rotation segment now closes the demo after it).
@@ -8248,7 +8248,7 @@ test("demo shows the payout reference enforcement segment in-process: ref-less c
   assert.equal(requirePayoutRefHistoryLengthAfterReject, 7);
   assert.equal(requirePayoutRefPayoutRef, "xfer-demo-require-ref");
   const enforcedLast =
-    requirePayoutRefTask.history[requirePayoutRefTask.history.length - 1];
+    requirePayoutRefTask.history[requirePayoutRefTask.history.length - 1]!;
   assert.equal(enforcedLast.event, "PAYOUT_COMPLETE");
   assert.equal(enforcedLast.seq, 8);
   assert.equal(enforcedLast.payoutRef, "xfer-demo-require-ref");
@@ -8259,7 +8259,7 @@ test("demo shows the payout reference enforcement segment in-process: ref-less c
   const defaultLast =
     requirePayoutRefDefaultTask.history[
       requirePayoutRefDefaultTask.history.length - 1
-    ];
+    ]!;
   assert.equal(defaultLast.event, "PAYOUT_COMPLETE");
   assert.equal(defaultLast.payoutRef, undefined);
   // Independent checks built in the test — the demo segment
@@ -8304,7 +8304,7 @@ test("demo shows the payout reference enforcement segment in-process: ref-less c
   });
   assert.equal(independentEnforced.state, "PAID");
   assert.equal(
-    independentEnforced.history[independentEnforced.history.length - 1]
+    independentEnforced.history[independentEnforced.history.length - 1]!
       .payoutRef,
     "xfer-test-rpr",
   );
@@ -8315,7 +8315,7 @@ test("demo shows the payout reference enforcement segment in-process: ref-less c
   });
   assert.equal(independentDefault.state, "PAID");
   assert.equal(
-    independentDefault.history[independentDefault.history.length - 1]
+    independentDefault.history[independentDefault.history.length - 1]!
       .payoutRef,
     undefined,
   );
@@ -8410,7 +8410,7 @@ test("demo shows the payout amount enforcement segment in-process: amount-less c
   const defaultLast =
     requirePayoutAmountDefaultTask.history[
       requirePayoutAmountDefaultTask.history.length - 1
-    ];
+    ]!;
   assert.equal(defaultLast.event, "PAYOUT_COMPLETE");
   assert.equal(defaultLast.seq, 8);
   assert.equal(defaultLast.payoutAmount, undefined);
@@ -8435,7 +8435,7 @@ test("demo shows the payout amount enforcement segment in-process: amount-less c
   const restoredLast =
     requirePayoutAmountRestoredTask.history[
       requirePayoutAmountRestoredTask.history.length - 1
-    ];
+    ]!;
   assert.equal(restoredLast.event, "PAYOUT_COMPLETE");
   assert.equal(restoredLast.seq, 8);
   assert.equal(restoredLast.payoutAmount, 250);
@@ -8469,7 +8469,7 @@ test("demo shows the payout amount enforcement segment in-process: amount-less c
   });
   assert.equal(independentDefault.state, "PAID");
   assert.equal(
-    independentDefault.history[independentDefault.history.length - 1]
+    independentDefault.history[independentDefault.history.length - 1]!
       .payoutAmount,
     undefined,
   );
@@ -8507,7 +8507,7 @@ test("demo shows the payout amount enforcement segment in-process: amount-less c
   });
   assert.equal(independentRestored.state, "PAID");
   assert.equal(
-    independentRestored.history[independentRestored.history.length - 1]
+    independentRestored.history[independentRestored.history.length - 1]!
       .payoutAmount,
     250,
   );
@@ -8565,7 +8565,7 @@ test("demo shows the actor attribution enforcement segment in-process: actor-les
   const defaultLast =
     requireActorDefaultTask.history[
       requireActorDefaultTask.history.length - 1
-    ];
+    ]!;
   assert.equal(defaultLast.event, "PUBLISH");
   assert.equal(defaultLast.seq, 1);
   assert.equal(defaultLast.actor, undefined);
@@ -8580,7 +8580,7 @@ test("demo shows the actor attribution enforcement segment in-process: actor-les
   assert.equal(requireActorStateAfterReject, "DRAFT");
   assert.equal(requireActorHistoryLengthAfterReject, 0);
   const enforcedLast =
-    requireActorTask.history[requireActorTask.history.length - 1];
+    requireActorTask.history[requireActorTask.history.length - 1]!;
   assert.equal(enforcedLast.event, "PUBLISH");
   assert.equal(enforcedLast.seq, 1);
   assert.equal(enforcedLast.actor, "researcher");
@@ -8597,7 +8597,7 @@ test("demo shows the actor attribution enforcement segment in-process: actor-les
   const restoredLast =
     requireActorRestoredTask.history[
       requireActorRestoredTask.history.length - 1
-    ];
+    ]!;
   assert.equal(restoredLast.event, "ACCEPT");
   assert.equal(restoredLast.seq, 2);
   assert.equal(restoredLast.actor, "contributor");
@@ -8612,7 +8612,7 @@ test("demo shows the actor attribution enforcement segment in-process: actor-les
   });
   assert.equal(independentDefault.state, "OPEN");
   assert.equal(
-    independentDefault.history[independentDefault.history.length - 1].actor,
+    independentDefault.history[independentDefault.history.length - 1]!.actor,
     undefined,
   );
   const independentEnforced = new TaskLifecycle("test-ra-enforced", {
@@ -8633,7 +8633,7 @@ test("demo shows the actor attribution enforcement segment in-process: actor-les
   });
   assert.equal(independentEnforced.state, "OPEN");
   assert.equal(
-    independentEnforced.history[independentEnforced.history.length - 1]
+    independentEnforced.history[independentEnforced.history.length - 1]!
       .actor,
     "researcher",
   );
@@ -8657,7 +8657,7 @@ test("demo shows the actor attribution enforcement segment in-process: actor-les
   });
   assert.equal(independentRestored.state, "ACCEPTED");
   assert.equal(
-    independentRestored.history[independentRestored.history.length - 1]
+    independentRestored.history[independentRestored.history.length - 1]!
       .actor,
     "contributor",
   );
@@ -8724,10 +8724,10 @@ test("demo shows the dispatch idempotency key segment in-process: same-key dupli
   );
   assert.equal(idempotencyStaleReturn, "ACCEPTED");
   assert.equal(idempotencyHistoryLengthAfterRetries, 2);
-  assert.equal(idempotencyTask.history[0].event, "PUBLISH");
-  assert.equal(idempotencyTask.history[0].at, "2026-04-02T09:00:00.000Z");
-  assert.equal(idempotencyTask.history[1].event, "ACCEPT");
-  assert.equal(idempotencyTask.history[1].at, "2026-04-02T09:05:00.000Z");
+  assert.equal(idempotencyTask.history[0]!.event, "PUBLISH");
+  assert.equal(idempotencyTask.history[0]!.at, "2026-04-02T09:00:00.000Z");
+  assert.equal(idempotencyTask.history[1]!.event, "ACCEPT");
+  assert.equal(idempotencyTask.history[1]!.at, "2026-04-02T09:05:00.000Z");
   assert.deepEqual(idempotencyTask.toJSON().idempotencyKeys, [
     "demo-idem-publish",
     "demo-idem-accept",
@@ -8737,9 +8737,9 @@ test("demo shows the dispatch idempotency key segment in-process: same-key dupli
   assert.equal(idempotencyRetryTask.history.length, 2);
   assert.equal(idempotencyFailedError, "invalid transition: ACCEPT from DRAFT");
   assert.equal(idempotencyRetryKey, "demo-idem-retry");
-  assert.equal(idempotencyRetryTask.history[0].event, "PUBLISH");
-  assert.equal(idempotencyRetryTask.history[0].at, "2026-04-03T09:05:00.000Z");
-  assert.equal(idempotencyRetryTask.history[1].event, "ACCEPT");
+  assert.equal(idempotencyRetryTask.history[0]!.event, "PUBLISH");
+  assert.equal(idempotencyRetryTask.history[0]!.at, "2026-04-03T09:05:00.000Z");
+  assert.equal(idempotencyRetryTask.history[1]!.event, "ACCEPT");
   // Independent checks built in the test — the demo segment
   // is not self-certifying: fresh tasks driven here under
   // fixed timestamps reproduce every verdict on their own
@@ -8898,15 +8898,15 @@ test("demo shows the keyed audit hash chain segment in-process: correct secret v
   assert.equal(auditSecretWrongVerified, false);
   assert.equal(auditSecretTamperedVerified, false);
   assert.equal(auditSecretUnkeyedVerified, false);
-  assert.equal(auditSecretTask.history[0].prevHash, "GENESIS");
-  assert.equal(auditSecretTask.history[0].event, "PUBLISH");
-  assert.equal(auditSecretTask.history[0].at, "2026-04-04T09:00:00.000Z");
-  assert.equal(auditSecretTask.history[3].event, "SUBMIT");
-  assert.equal(auditSecretTask.history[3].at, "2026-04-04T09:15:00.000Z");
+  assert.equal(auditSecretTask.history[0]!.prevHash, "GENESIS");
+  assert.equal(auditSecretTask.history[0]!.event, "PUBLISH");
+  assert.equal(auditSecretTask.history[0]!.at, "2026-04-04T09:00:00.000Z");
+  assert.equal(auditSecretTask.history[3]!.event, "SUBMIT");
+  assert.equal(auditSecretTask.history[3]!.at, "2026-04-04T09:15:00.000Z");
   for (let i = 1; i < auditSecretTask.history.length; i++) {
     assert.equal(
-      auditSecretTask.history[i].prevHash,
-      auditSecretTask.history[i - 1].hash,
+      auditSecretTask.history[i]!.prevHash,
+      auditSecretTask.history[i - 1]!.hash,
     );
   }
   // Independent checks built in the test — the demo segment
@@ -8943,7 +8943,7 @@ test("demo shows the keyed audit hash chain segment in-process: correct secret v
   );
   assert.equal(verifyHistoryChain(independent.history), false);
   const independentTampered = independent.history.map((e) => ({ ...e }));
-  independentTampered[2] = { ...independentTampered[2], payoutAmount: 999 };
+  independentTampered[2] = { ...independentTampered[2]!, payoutAmount: 999 };
   assert.equal(
     verifyHistoryChain(independentTampered, {
       auditSecret: DEMO_AUDIT_SECRET,
@@ -9060,18 +9060,18 @@ test("demo shows the event-level RBAC segment in-process: allowlisted actors adv
   );
   assert.equal(rolePolicyStateAfterArbitrateRejects, "DISPUTED");
   assert.equal(rolePolicyHistoryLengthAfterArbitrateRejects, 7);
-  assert.equal(rolePolicyTask.history[0].event, "PUBLISH");
-  assert.equal(rolePolicyTask.history[0].actor, "researcher");
-  assert.equal(rolePolicyTask.history[0].at, "2026-04-06T09:00:00.000Z");
-  assert.equal(rolePolicyTask.history[2].actor, undefined);
-  assert.equal(rolePolicyTask.history[7].event, "ARBITRATE_APPROVE");
-  assert.equal(rolePolicyTask.history[7].actor, "senior-moderator");
-  assert.equal(rolePolicyTask.history[7].at, "2026-04-06T09:40:00.000Z");
+  assert.equal(rolePolicyTask.history[0]!.event, "PUBLISH");
+  assert.equal(rolePolicyTask.history[0]!.actor, "researcher");
+  assert.equal(rolePolicyTask.history[0]!.at, "2026-04-06T09:00:00.000Z");
+  assert.equal(rolePolicyTask.history[2]!.actor, undefined);
+  assert.equal(rolePolicyTask.history[7]!.event, "ARBITRATE_APPROVE");
+  assert.equal(rolePolicyTask.history[7]!.actor, "senior-moderator");
+  assert.equal(rolePolicyTask.history[7]!.at, "2026-04-06T09:40:00.000Z");
   assert.equal(rolePolicyDefaultTask.id, "DEMO-030");
   assert.equal(rolePolicyDefaultTask.state, "APPROVED");
   assert.equal(rolePolicyDefaultTask.history.length, 8);
-  assert.equal(rolePolicyDefaultTask.history[7].event, "ARBITRATE_APPROVE");
-  assert.equal(rolePolicyDefaultTask.history[7].actor, undefined);
+  assert.equal(rolePolicyDefaultTask.history[7]!.event, "ARBITRATE_APPROVE");
+  assert.equal(rolePolicyDefaultTask.history[7]!.actor, undefined);
   // Independent checks built in the test — the demo segment
   // is not self-certifying: fresh tasks driven here under
   // the same policy and fixed timestamps reproduce every
@@ -9268,10 +9268,10 @@ test("demo shows the preseeded idempotency keys segment in-process: seeded keys 
   assert.equal(seededIdempotencyNotificationCountAfterNoop, 0);
   assert.equal(seededIdempotencyTask.state, "ACCEPTED");
   assert.equal(seededIdempotencyTask.history.length, 2);
-  assert.equal(seededIdempotencyTask.history[0].event, "PUBLISH");
-  assert.equal(seededIdempotencyTask.history[0].at, "2026-04-07T09:05:00.000Z");
-  assert.equal(seededIdempotencyTask.history[1].event, "ACCEPT");
-  assert.equal(seededIdempotencyTask.history[1].at, "2026-04-07T09:10:00.000Z");
+  assert.equal(seededIdempotencyTask.history[0]!.event, "PUBLISH");
+  assert.equal(seededIdempotencyTask.history[0]!.at, "2026-04-07T09:05:00.000Z");
+  assert.equal(seededIdempotencyTask.history[1]!.event, "ACCEPT");
+  assert.equal(seededIdempotencyTask.history[1]!.at, "2026-04-07T09:10:00.000Z");
   assert.deepEqual(seededIdempotencyNotificationEvents, ["PUBLISH", "ACCEPT"]);
   assert.deepEqual(seededIdempotencySnapshotKeysAfterFreshKeys, [
     "demo-seed-publish",
@@ -9675,7 +9675,7 @@ test("demo shows the payout webhook fan-out timeout override segment in-process:
   const independentOverride = await deliverPayoutWebhookToMany(
     task,
     endpoints.map((ep) =>
-      ep.url === endpoints[1].url
+      ep.url === endpoints[1]!.url
         ? {
             ...ep,
             timeoutMs: 50,
@@ -9709,7 +9709,7 @@ test("demo shows the payout webhook fan-out timeout override segment in-process:
   const independentInvalid = await deliverPayoutWebhookToMany(
     task,
     endpoints.map((ep) =>
-      ep.url === endpoints[2].url ? { ...ep, timeoutMs: 0 } : ep,
+      ep.url === endpoints[2]!.url ? { ...ep, timeoutMs: 0 } : ep,
     ),
     {
       fetchImpl: async (url: string) => {
@@ -9727,9 +9727,9 @@ test("demo shows the payout webhook fan-out timeout override segment in-process:
     },
   );
   assert.deepEqual(independentInvalid, fanoutTimeoutInvalidResult);
-  assert.equal(independentInvalidCalls.get(endpoints[2].url) ?? 0, 0);
-  assert.equal(independentInvalidCalls.get(endpoints[0].url), 1);
-  assert.equal(independentInvalidCalls.get(endpoints[1].url), 1);
+  assert.equal(independentInvalidCalls.get(endpoints[2]!.url) ?? 0, 0);
+  assert.equal(independentInvalidCalls.get(endpoints[0]!.url), 1);
+  assert.equal(independentInvalidCalls.get(endpoints[1]!.url), 1);
   const independentPlain = await deliverPayoutWebhookToMany(task, endpoints, {
     fetchImpl: async () => new Response("{}", { status: 200 }),
     sleepImpl: async () => {},
@@ -9882,7 +9882,7 @@ test("demo shows the payout webhook fan-out limits segment in-process: an over-c
   const independentDeadline = await deliverPayoutWebhookToMany(
     task,
     endpoints.map((ep) =>
-      ep.url === endpoints[1].url
+      ep.url === endpoints[1]!.url
         ? {
             url: ep.url,
             secret: ep.secret,
@@ -10076,7 +10076,7 @@ test("demo shows the payout webhook fan-out concurrency segment in-process: a ca
     }) as never;
     return { fetchImpl, calls, peak: () => peak };
   };
-  const independentCapped = makeCountingFetch(endpoints[0].url);
+  const independentCapped = makeCountingFetch(endpoints[0]!.url);
   const independentCappedResult = await deliverPayoutWebhookToMany(
     task,
     endpoints,
@@ -10218,7 +10218,7 @@ test("demo shows the dispatch expectedSeq segment in-process: a correct guard ad
   assert.equal(expectedSeqEmptyReturn, "OPEN");
   assert.equal(expectedSeqEmptyTask.state, "OPEN");
   assert.equal(expectedSeqEmptyTask.history.length, 1);
-  assert.equal(expectedSeqEmptyTask.history[0].seq, 1);
+  assert.equal(expectedSeqEmptyTask.history[0]!.seq, 1);
   assert.equal(
     expectedSeqNegativeError,
     "invalid dispatch options: expectedSeq must be a non-negative integer, got -1",
@@ -10417,10 +10417,10 @@ test("demo shows the expectedSeq-guarded settlement segment in-process: a stale 
     ],
   );
   assert.equal(
-    settlementGuardTask.history[7].payoutRef,
+    settlementGuardTask.history[7]!.payoutRef,
     "xfer-demo-seq-settle",
   );
-  assert.equal(settlementGuardTask.history[7].payoutAmount, 106.3);
+  assert.equal(settlementGuardTask.history[7]!.payoutAmount, 106.3);
   assert.equal(
     settlementGuardConflictError,
     "dispatch conflict: expected seq 6 but task is at seq 7",
@@ -10621,14 +10621,14 @@ test("demo stale patrol selects only the long-stuck OPEN task and notifies it wi
     patrolTasks.map((t) => t.history.length),
     [1, 1, 8, 0, 5],
   );
-  assert.equal(patrolTasks[0].history[0].at, DEMO_PATROL_STALE_PUBLISH_AT);
-  assert.equal(patrolTasks[1].history[0].at, DEMO_PATROL_EXACT_PUBLISH_AT);
+  assert.equal(patrolTasks[0]!.history[0]!.at, DEMO_PATROL_STALE_PUBLISH_AT);
+  assert.equal(patrolTasks[1]!.history[0]!.at, DEMO_PATROL_EXACT_PUBLISH_AT);
   assert.equal(
-    patrolTasks[2].history[patrolTasks[2].history.length - 1].at,
+    patrolTasks[2]!.history[patrolTasks[2]!.history.length - 1]!.at,
     DEMO_PATROL_TERMINAL_COMPLETE_AT,
   );
   assert.equal(
-    patrolTasks[4].history[patrolTasks[4].history.length - 1].at,
+    patrolTasks[4]!.history[patrolTasks[4]!.history.length - 1]!.at,
     DEMO_PATROL_UNMAPPED_REVIEW_AT,
   );
   // Only the stale OPEN task is selected — exactly-at-budget,
@@ -10641,9 +10641,9 @@ test("demo stale patrol selects only the long-stuck OPEN task and notifies it wi
   // The notify-only disposition attempted exactly that one
   // task, acted, and changed nothing.
   assert.equal(patrolStaleActionResults.length, 1);
-  assert.equal(patrolStaleActionResults[0].task, patrolTasks[0]);
-  assert.equal(patrolStaleActionResults[0].acted, true);
-  assert.equal(patrolStaleActionResults[0].error, undefined);
+  assert.equal(patrolStaleActionResults[0]!.task, patrolTasks[0]);
+  assert.equal(patrolStaleActionResults[0]!.acted, true);
+  assert.equal(patrolStaleActionResults[0]!.error, undefined);
   assert.deepEqual(patrolStaleNotifiedIds, [DEMO_PATROL_STALE_TASK_ID]);
   // The unknown-state configuration error is pinned verbatim.
   assert.equal(patrolStaleConfigError, DEMO_PATROL_STALE_CONFIG_ERROR);
@@ -10687,7 +10687,7 @@ test("demo stale patrol selects only the long-stuck OPEN task and notifies it wi
     now,
   );
   assert.equal(independentResults.length, 1);
-  assert.equal(independentResults[0].acted, true);
+  assert.equal(independentResults[0]!.acted, true);
   assert.deepEqual(independentNotified, ["TEST-PATROL-001"]);
   assert.equal(independentStale.state, "OPEN");
   assert.throws(
@@ -10785,7 +10785,7 @@ test("demo shows the constructor id fail-fast segment: three bad ids are rejecte
   assert.equal(constructorGuardTask.id, DEMO_GUARD_TASK_ID);
   assert.equal(constructorGuardTask.state, "OPEN");
   assert.equal(constructorGuardTask.history.length, 1);
-  assert.equal(constructorGuardTask.history[0].event, "PUBLISH");
+  assert.equal(constructorGuardTask.history[0]!.event, "PUBLISH");
 
   // The printed lines are pinned literals — every word derives from fixed
   // inputs, so they are asserted verbatim.
@@ -10910,11 +10910,11 @@ test("demo shows the history getter immutability segment: push/splice/entry-writ
   assert.throws(() => h.push(forged), TypeError);
   assert.throws(() => h.splice(0, 1), TypeError);
   assert.throws(() => {
-    h[0].note = "forged";
+    h[0]!.note = "forged";
   }, TypeError);
   assert.equal(probe.history.length, 2);
-  assert.equal(probe.history[0].to, "OPEN");
-  assert.equal(probe.history[0].note, undefined);
+  assert.equal(probe.history[0]!.to, "OPEN");
+  assert.equal(probe.history[0]!.note, undefined);
 });
 
 test("demo history immutability segment is deterministic: two runs print byte-identical segment lines", async () => {
@@ -10963,7 +10963,7 @@ test("demo shows the payout webhook Idempotency-Key header segment: both deliver
   assert.equal(
     idempotencyHeaderTask.history[
       idempotencyHeaderTask.history.length - 1
-    ].event,
+    ]!.event,
     "PAYOUT_COMPLETE",
   );
   assert.equal(
@@ -11209,7 +11209,7 @@ test("demo shows the payout webhook X-Event-Id header segment: both deliveries c
   assert.equal(eventIdHeaderTask.state, "PAID");
   assert.equal(eventIdHeaderTask.history.length, 8);
   assert.equal(
-    eventIdHeaderTask.history[eventIdHeaderTask.history.length - 1].event,
+    eventIdHeaderTask.history[eventIdHeaderTask.history.length - 1]!.event,
     "PAYOUT_COMPLETE",
   );
   assert.equal(
@@ -11479,7 +11479,7 @@ test("demo shows the payout webhook jitter backoff segment: jittered waits stay 
   assert.equal(jitterTask.state, "PAID");
   assert.equal(jitterTask.history.length, 8);
   assert.equal(
-    jitterTask.history[jitterTask.history.length - 1].event,
+    jitterTask.history[jitterTask.history.length - 1]!.event,
     "PAYOUT_COMPLETE",
   );
   assert.equal(jitterWebhook.payload.eventId, DEMO_JITTER_EVENT_ID);
@@ -11494,11 +11494,11 @@ test("demo shows the payout webhook jitter backoff segment: jittered waits stay 
   );
   assert.equal(jitterSleeps.length, 2);
   assert.ok(
-    jitterSleeps[0] >= 100 && jitterSleeps[0] <= 1100,
+    jitterSleeps[0]! >= 100 && jitterSleeps[0]! <= 1100,
     `first jittered wait ${jitterSleeps[0]} must fall in [100, 1100]`,
   );
   assert.ok(
-    jitterSleeps[1] >= 200 && jitterSleeps[1] <= 1200,
+    jitterSleeps[1]! >= 200 && jitterSleeps[1]! <= 1200,
     `second jittered wait ${jitterSleeps[1]} must fall in [200, 1200]`,
   );
   assert.equal(jitterCalls, 3);
@@ -11764,16 +11764,16 @@ test("demo shows the stale-task watchdog reminder loop in-process: only the idle
     [DEMO_REMINDER_STALE_TASK_ID],
   );
   assert.equal(watchdogReminderResults.length, 1);
-  assert.equal(watchdogReminderResults[0].task, watchdogReminderTasks[0]);
-  assert.equal(watchdogReminderResults[0].acted, true);
-  assert.equal(watchdogReminderResults[0].error, undefined);
+  assert.equal(watchdogReminderResults[0]!.task, watchdogReminderTasks[0]);
+  assert.equal(watchdogReminderResults[0]!.acted, true);
+  assert.equal(watchdogReminderResults[0]!.error, undefined);
   // A notify-only action appends no audit entry.
-  assert.equal(watchdogReminderResults[0].entry, undefined);
+  assert.equal(watchdogReminderResults[0]!.entry, undefined);
   assert.deepEqual(watchdogReminderNotifiedIds, [DEMO_REMINDER_STALE_TASK_ID]);
   // Stale is not overdue: the stale task's SLA deadline is ahead.
-  assert.equal(isOverdue(watchdogReminderTasks[0], NOW), false);
+  assert.equal(isOverdue(watchdogReminderTasks[0]!, NOW), false);
   assert.equal(
-    watchdogReminderTasks[0].getSlaDeadline("OPEN"),
+    watchdogReminderTasks[0]!.getSlaDeadline("OPEN"),
     DEMO_REMINDER_STALE_DEADLINE,
   );
 
@@ -11842,8 +11842,8 @@ test("demo shows the stale-task watchdog reminder loop in-process: only the idle
     NOW,
   );
   assert.equal(independentResults.length, 1);
-  assert.equal(independentResults[0].acted, true);
-  assert.equal(independentResults[0].entry, undefined);
+  assert.equal(independentResults[0]!.acted, true);
+  assert.equal(independentResults[0]!.entry, undefined);
   assert.deepEqual(independentNotified, ["TEST-REMINDER-001"]);
   assert.deepEqual(
     independentBatch.map((t) => t.state),
@@ -12699,10 +12699,10 @@ test("demo shows the external-ledger reconciliation segment in-process: all five
     ["xfer-rec-04"],
   );
   assert.equal(reconcileAmountMismatch.length, 1);
-  assert.equal(reconcileAmountMismatch[0].task.id, "DEMO-070");
-  assert.equal(reconcileAmountMismatch[0].ledger.payoutRef, "xfer-rec-03");
-  assert.equal(reconcileAmountMismatch[0].taskAmount, 1500);
-  assert.equal(reconcileAmountMismatch[0].ledgerAmount, 1400);
+  assert.equal(reconcileAmountMismatch[0]!.task.id, "DEMO-070");
+  assert.equal(reconcileAmountMismatch[0]!.ledger.payoutRef, "xfer-rec-03");
+  assert.equal(reconcileAmountMismatch[0]!.taskAmount, 1500);
+  assert.equal(reconcileAmountMismatch[0]!.ledgerAmount, 1400);
   assert.deepEqual(
     reconcileUnreconciled.map((t) => t.id),
     ["DEMO-071"],

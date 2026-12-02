@@ -60,7 +60,7 @@ function buildBatch(eventIds: string[]) {
   let n = 0;
   const results = buildPayoutWebhooks(tasks(), BATCH_SECRET, {
     now: NOW,
-    eventIdFactory: () => eventIds[n++],
+    eventIdFactory: () => eventIds[n++]!,
   });
   assert.equal(n, 3, "factory called once per task");
   assert.deepEqual(

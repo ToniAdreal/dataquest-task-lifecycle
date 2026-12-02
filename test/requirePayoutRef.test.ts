@@ -58,7 +58,7 @@ test("enabled: PAYOUT_COMPLETE with a payoutRef passes", () => {
     payoutRef: "xfer-enforced",
   });
   assert.equal(t.state, "PAID");
-  assert.equal(t.history[t.history.length - 1].payoutRef, "xfer-enforced");
+  assert.equal(t.history[t.history.length - 1]!.payoutRef, "xfer-enforced");
 });
 
 test("disabled by default: PAYOUT_COMPLETE without payoutRef stays legal", () => {
@@ -109,7 +109,7 @@ test("rejected dispatch consumes no idempotency key and leaves no seq gap", () =
   });
   assert.equal(t.state, "PAID");
   assert.equal(t.history.length, before + 1);
-  assert.equal(t.history[t.history.length - 1].seq, before + 1);
+  assert.equal(t.history[t.history.length - 1]!.seq, before + 1);
 });
 
 test("the switch is written into the toJSON() snapshot only when on", () => {

@@ -41,7 +41,9 @@ test("payoutRef lands verbatim on REQUEST_PAYOUT and PAYOUT_COMPLETE entries", (
   t.dispatch("REQUEST_PAYOUT", { actor: "contributor", payoutRef: "batch-2026-1006" });
   t.dispatch("PAYOUT_COMPLETE", { actor: "system", payoutRef: "xfer-88f2" });
   assert.equal(t.state, "PAID");
-  const [request, complete] = t.history.slice(-2);
+  const __destructure1533_4 = t.history.slice(-2);
+  const request = __destructure1533_4[0]!;
+  const complete = __destructure1533_4[1]!;
   assert.equal(request.event, "REQUEST_PAYOUT");
   assert.equal(request.payoutRef, "batch-2026-1006");
   assert.equal(complete.event, "PAYOUT_COMPLETE");
@@ -62,7 +64,7 @@ test("payoutRef lands verbatim on REQUEST_PAYOUT and PAYOUT_COMPLETE entries", (
   steps.forEach(([event, actor], i) => {
     t2.dispatch(event, { actor, payoutRef: `batch-${i}`, at: pin(i) });
   });
-  const pinned = t2.history[6];
+  const pinned = t2.history[6]!;
   assert.equal(pinned.event, "REQUEST_PAYOUT");
   assert.equal(pinned.payoutRef, "batch-6");
   assert.equal(pinned.at, "2026-10-06T06:00:00.000Z");
@@ -79,7 +81,7 @@ test("empty-string payoutRef throws invalid dispatch options, no history residue
   assert.equal(t.state, "APPROVED");
   // The next legal dispatch continues at the expected seq (no gap).
   t.dispatch("REQUEST_PAYOUT", { payoutRef: "batch-1" });
-  assert.equal(t.history[t.history.length - 1].seq, before + 1);
+  assert.equal(t.history[t.history.length - 1]!.seq, before + 1);
 });
 
 test("non-string payoutRef throws and leaves no residue", () => {
@@ -110,7 +112,9 @@ test("omitted payoutRef leaves the entry without the key", () => {
   const t = toApproved();
   t.dispatch("REQUEST_PAYOUT", { actor: "contributor" });
   t.dispatch("PAYOUT_COMPLETE", { actor: "system" });
-  const [request, complete] = t.history.slice(-2);
+  const __destructure1533_3 = t.history.slice(-2);
+  const request = __destructure1533_3[0]!;
+  const complete = __destructure1533_3[1]!;
   assert.equal("payoutRef" in request, false);
   assert.equal("payoutRef" in complete, false);
   // toJSON snapshot has no payoutRef key either (unchanged wire shape).
@@ -132,12 +136,12 @@ test("payoutRef survives toJSON()/fromJSON() round-trips", () => {
   t.dispatch("REQUEST_PAYOUT", { actor: "contributor", payoutRef: "batch-42" });
   const json = JSON.stringify(t.toJSON());
   const restored = TaskLifecycle.fromJSON(JSON.parse(json));
-  const entry = restored.history[restored.history.length - 1];
+  const entry = restored.history[restored.history.length - 1]!;
   assert.equal(entry.event, "REQUEST_PAYOUT");
   assert.equal(entry.payoutRef, "batch-42");
   // Continuing to dispatch after rehydration keeps the ref on history.
   restored.dispatch("PAYOUT_COMPLETE", { actor: "system", payoutRef: "xfer-7" });
-  assert.equal(restored.history[restored.history.length - 1].payoutRef, "xfer-7");
+  assert.equal(restored.history[restored.history.length - 1]!.payoutRef, "xfer-7");
   assert.equal(restored.state, "PAID");
 });
 
@@ -147,7 +151,7 @@ test("payoutRef survives fromHistory() replay", () => {
   const log = JSON.parse(JSON.stringify(t.history)) as TaskHistoryEntry[];
   const replayed = TaskLifecycle.fromHistory("payout-8", log);
   assert.equal(replayed.state, "PAYOUT_PENDING");
-  assert.equal(replayed.history[replayed.history.length - 1].payoutRef, "batch-42");
+  assert.equal(replayed.history[replayed.history.length - 1]!.payoutRef, "batch-42");
 });
 
 test("fromJSON rejects snapshots with empty or non-string payoutRef", () => {
@@ -178,11 +182,11 @@ test("parseHistory sanitizes and preserves payoutRef, rejects bad shapes", () =>
   t.dispatch("REQUEST_PAYOUT", { actor: "contributor", payoutRef: "batch-5" });
   const raw = JSON.parse(JSON.stringify(t.history));
   const parsed = parseHistory(raw);
-  assert.equal(parsed[parsed.length - 1].payoutRef, "batch-5");
+  assert.equal(parsed[parsed.length - 1]!.payoutRef, "batch-5");
   // Sanitization: mutating the raw input afterwards does not affect the
   // parsed entries.
   raw[6].payoutRef = "tampered";
-  assert.equal(parsed[6].payoutRef, "batch-5");
+  assert.equal(parsed[6]!.payoutRef, "batch-5");
   // Bad shapes are rejected with a specific message.
   const bad = (ref: unknown) => {
     const copy = JSON.parse(JSON.stringify(raw));
@@ -202,5 +206,5 @@ test("parseHistory sanitizes and preserves payoutRef, rejects bad shapes", () =>
 test("payoutRef is accepted on non-payout events (generic audit metadata)", () => {
   const t = new TaskLifecycle("payout-11");
   t.dispatch("PUBLISH", { actor: "researcher", payoutRef: "weird-but-recorded" });
-  assert.equal(t.history[0].payoutRef, "weird-but-recorded");
+  assert.equal(t.history[0]!.payoutRef, "weird-but-recorded");
 });

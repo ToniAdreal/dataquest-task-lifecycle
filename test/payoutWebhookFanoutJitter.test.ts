@@ -89,7 +89,7 @@ function routerFetch(scripts: Record<string, Array<Response | Error>>): {
     assert.ok(script, `unexpected fetch to ${url}`);
     const n = seen.get(url) ?? 0;
     seen.set(url, n + 1);
-    const step = script[Math.min(n, script.length - 1)];
+    const step = script[Math.min(n, script.length - 1)]!;
     if (step instanceof Error) throw step;
     // Fresh Response per call: a Response body can only be consumed once.
     return new Response(step.body, { status: step.status, headers: step.headers });
@@ -133,10 +133,10 @@ function fourEndpoints() {
     recordingSleep(),
   ];
   const endpoints = [
-    { url: URL_A, secret: SECRET_A, sleepImpl: sleeps[0].sleepImpl },
-    { url: URL_B, secret: SECRET_B, sleepImpl: sleeps[1].sleepImpl },
-    { url: URL_C, secret: SECRET_C, sleepImpl: sleeps[2].sleepImpl },
-    { url: URL_D, secret: SECRET_D, sleepImpl: sleeps[3].sleepImpl },
+    { url: URL_A, secret: SECRET_A, sleepImpl: sleeps[0]!.sleepImpl },
+    { url: URL_B, secret: SECRET_B, sleepImpl: sleeps[1]!.sleepImpl },
+    { url: URL_C, secret: SECRET_C, sleepImpl: sleeps[2]!.sleepImpl },
+    { url: URL_D, secret: SECRET_D, sleepImpl: sleeps[3]!.sleepImpl },
   ];
   return { endpoints, sleeps };
 }
@@ -170,11 +170,11 @@ test("call-level jitterMs spreads every endpoint's retries inside [backoff, back
     // sibling endpoint's concurrent delivery.
     assert.equal(sleep.delays.length, 2, `endpoint ${i} must record exactly its own 2 sleeps`);
     assert.ok(
-      inWindow(sleep.delays[0], 100, 1000),
+      inWindow(sleep.delays[0]!, 100, 1000),
       `endpoint ${i} first delay ${sleep.delays[0]} outside [100, 1100]`,
     );
     assert.ok(
-      inWindow(sleep.delays[1], 200, 1000),
+      inWindow(sleep.delays[1]!, 200, 1000),
       `endpoint ${i} second delay ${sleep.delays[1]} outside [200, 1200]`,
     );
   }
@@ -223,13 +223,13 @@ test("per-endpoint jitterMs overrides the call-level value in both directions", 
   ];
   const endpoints = [
     // Inherits the call-level 1000.
-    { url: URL_A, secret: SECRET_A, sleepImpl: sleeps[0].sleepImpl },
+    { url: URL_A, secret: SECRET_A, sleepImpl: sleeps[0]!.sleepImpl },
     // 0 cancels the call-level jitter: exact schedule.
-    { url: URL_B, secret: SECRET_B, sleepImpl: sleeps[1].sleepImpl, jitterMs: 0 },
+    { url: URL_B, secret: SECRET_B, sleepImpl: sleeps[1]!.sleepImpl, jitterMs: 0 },
     // A wider per-endpoint window wins over the call-level one.
-    { url: URL_C, secret: SECRET_C, sleepImpl: sleeps[2].sleepImpl, jitterMs: 2000 },
+    { url: URL_C, secret: SECRET_C, sleepImpl: sleeps[2]!.sleepImpl, jitterMs: 2000 },
     // A narrower per-endpoint window wins over the call-level one.
-    { url: URL_D, secret: SECRET_D, sleepImpl: sleeps[3].sleepImpl, jitterMs: 500 },
+    { url: URL_D, secret: SECRET_D, sleepImpl: sleeps[3]!.sleepImpl, jitterMs: 500 },
   ];
   const out = await deliverPayoutWebhookToMany(paidTask(), endpoints, {
     fetchImpl,
@@ -239,13 +239,13 @@ test("per-endpoint jitterMs overrides the call-level value in both directions", 
     maxAttempts: 3,
   });
   assert.equal(out.delivered, 4);
-  assert.ok(inWindow(sleeps[0].delays[0], 100, 1000), "inherited: first delay in [100, 1100]");
-  assert.ok(inWindow(sleeps[0].delays[1], 200, 1000), "inherited: second delay in [200, 1200]");
-  assert.deepEqual(sleeps[1].delays, [100, 200], "per-endpoint 0 cancels call-level jitter");
-  assert.ok(inWindow(sleeps[2].delays[0], 100, 2000), "wider override: first delay in [100, 2100]");
-  assert.ok(inWindow(sleeps[2].delays[1], 200, 2000), "wider override: second delay in [200, 2200]");
-  assert.ok(inWindow(sleeps[3].delays[0], 100, 500), "narrower override: first delay in [100, 600]");
-  assert.ok(inWindow(sleeps[3].delays[1], 200, 500), "narrower override: second delay in [200, 700]");
+  assert.ok(inWindow(sleeps[0]!.delays[0]!, 100, 1000), "inherited: first delay in [100, 1100]");
+  assert.ok(inWindow(sleeps[0]!.delays[1]!, 200, 1000), "inherited: second delay in [200, 1200]");
+  assert.deepEqual(sleeps[1]!.delays, [100, 200], "per-endpoint 0 cancels call-level jitter");
+  assert.ok(inWindow(sleeps[2]!.delays[0]!, 100, 2000), "wider override: first delay in [100, 2100]");
+  assert.ok(inWindow(sleeps[2]!.delays[1]!, 200, 2000), "wider override: second delay in [200, 2200]");
+  assert.ok(inWindow(sleeps[3]!.delays[0]!, 100, 500), "narrower override: first delay in [100, 600]");
+  assert.ok(inWindow(sleeps[3]!.delays[1]!, 200, 500), "narrower override: second delay in [200, 700]");
 });
 
 test("sleep records never cross-wire: distinct per-endpoint backoffs stay distinct", async () => {
@@ -268,9 +268,9 @@ test("sleep records never cross-wire: distinct per-endpoint backoffs stay distin
   const secrets = [SECRET_A, SECRET_B, SECRET_C, SECRET_D];
   const endpoints = urls.map((url, i) => ({
     url,
-    secret: secrets[i],
-    sleepImpl: sleeps[i].sleepImpl,
-    backoffMs: backoffs[i],
+    secret: secrets[i]!,
+    sleepImpl: sleeps[i]!.sleepImpl,
+    backoffMs: backoffs[i]!,
   }));
   const out = await deliverPayoutWebhookToMany(paidTask(), endpoints, {
     fetchImpl,
@@ -282,7 +282,7 @@ test("sleep records never cross-wire: distinct per-endpoint backoffs stay distin
   for (const [i, sleep] of sleeps.entries()) {
     assert.deepEqual(
       sleep.delays,
-      [backoffs[i], backoffs[i] * 2],
+      [backoffs[i], backoffs[i]! * 2],
       `endpoint ${i} must record exactly its own backoff schedule`,
     );
   }
@@ -308,10 +308,10 @@ test("jittered fan-out retries actually spread across runs (not silently ignored
     assert.equal(out.delivered, 4);
     for (const sleep of sleeps) {
       assert.equal(sleep.delays.length, 2);
-      assert.ok(inWindow(sleep.delays[0], 100, 1000));
-      assert.ok(inWindow(sleep.delays[1], 200, 1000));
-      observed.add(sleep.delays[0]);
-      observed.add(sleep.delays[1]);
+      assert.ok(inWindow(sleep.delays[0]!, 100, 1000));
+      assert.ok(inWindow(sleep.delays[1]!, 200, 1000));
+      observed.add(sleep.delays[0]!);
+      observed.add(sleep.delays[1]!);
     }
   }
   assert.ok(
@@ -337,7 +337,7 @@ test("jittered fan-out is still one logical event: shared eventId, per-endpoint 
     maxAttempts: 3,
   });
   assert.equal(out.delivered, 4);
-  const calls = [URL_A, URL_B, URL_C, URL_D].map((url) => callsTo(url)[0]);
+  const calls = [URL_A, URL_B, URL_C, URL_D].map((url) => callsTo(url)[0]!);
   const bodies = calls.map(bodyOf);
   for (const body of bodies) {
     assert.equal(JSON.parse(body).eventId, "evt-fanout-jitter-shared");
@@ -348,11 +348,11 @@ test("jittered fan-out is still one logical event: shared eventId, per-endpoint 
   const secrets = [SECRET_A, SECRET_B, SECRET_C, SECRET_D];
   for (const [i, call] of calls.entries()) {
     assert.ok(
-      verifyPayoutWebhook(bodyOf(call), signatureOf(call), secrets[i]),
+      verifyPayoutWebhook(bodyOf(call), signatureOf(call), secrets[i]!),
       `endpoint ${i} delivery verifies under its own secret`,
     );
     assert.equal(
-      verifyPayoutWebhook(bodyOf(call), signatureOf(call), secrets[(i + 1) % 4]),
+      verifyPayoutWebhook(bodyOf(call), signatureOf(call), secrets[(i + 1) % 4]!),
       false,
       "a sibling secret must not verify this endpoint's delivery",
     );
@@ -380,11 +380,11 @@ test("one endpoint's jittered retries never delay or consume a sibling's budget"
     { ok: true, attempts: 1, status: 200 },
     { ok: true, attempts: 1, status: 200 },
   ]);
-  assert.equal(sleeps[0].delays.length, 2, "retrying endpoint slept twice");
-  assert.ok(inWindow(sleeps[0].delays[0], 100, 1000));
-  assert.ok(inWindow(sleeps[0].delays[1], 200, 1000));
+  assert.equal(sleeps[0]!.delays.length, 2, "retrying endpoint slept twice");
+  assert.ok(inWindow(sleeps[0]!.delays[0]!, 100, 1000));
+  assert.ok(inWindow(sleeps[0]!.delays[1]!, 200, 1000));
   for (const i of [1, 2, 3]) {
-    assert.deepEqual(sleeps[i].delays, [], `healthy endpoint ${i} must not sleep at all`);
+    assert.deepEqual(sleeps[i]!.delays, [], `healthy endpoint ${i} must not sleep at all`);
   }
   assert.equal(callsTo(URL_A).length, 3);
   for (const url of [URL_B, URL_C, URL_D]) {

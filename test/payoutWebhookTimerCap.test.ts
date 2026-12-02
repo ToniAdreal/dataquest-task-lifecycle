@@ -108,7 +108,7 @@ function stubFetch(script: Array<Response | Error>): {
   let calls = 0;
   const fetchImpl = (async (_url: string, _init: RequestInit) => {
     calls += 1;
-    const step = script[Math.min(calls - 1, script.length - 1)];
+    const step = script[Math.min(calls - 1, script.length - 1)]!;
     if (step instanceof Error) throw step;
     // Fresh Response per call: a Response body can only be consumed once.
     return new Response(step.body, {

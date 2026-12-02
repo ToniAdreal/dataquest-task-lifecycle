@@ -32,7 +32,7 @@ test("every rendered diagram edge agrees with transition() behavior", () => {
   const rendered = new Map<string, string>();
   for (const line of stateDiagram().split("\n")) {
     const m = /^\s*(\w+) --> (\w+) : (\w+)$/.exec(line);
-    if (m) rendered.set(`${m[1]}|${m[3]}`, m[2]);
+    if (m) rendered.set(`${m[1]}|${m[3]}`, m[2]!);
   }
   const edges = transitionTable();
   assert.equal(rendered.size, edges.length);

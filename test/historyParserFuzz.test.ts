@@ -76,8 +76,8 @@ function assertTimingGuard(
 ): { median: number; worst: number } {
   assert.ok(dts.length > 0, `${label}: no timing samples collected`);
   const sorted = [...dts].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
-  const worst = sorted[sorted.length - 1];
+  const median = sorted[Math.floor(sorted.length / 2)]!;
+  const worst = sorted[sorted.length - 1]!;
   assert.ok(
     median < MAX_MS,
     `${label} median took ${median.toFixed(1)}ms (budget ${MAX_MS}ms)`,
@@ -125,7 +125,7 @@ type Rand = () => number;
 
 function makePicker(rand: Rand) {
   const int = (n: number): number => Math.floor(rand() * n);
-  const pick = <T>(arr: readonly T[]): T => arr[int(arr.length)];
+  const pick = <T>(arr: readonly T[]): T => arr[int(arr.length)]!;
   return { int, pick };
 }
 
@@ -276,13 +276,13 @@ function mutateNdjson(text: string, rand: Rand): string {
       break;
     case 1: {
       const i = int(lines.length);
-      lines.splice(i, 0, lines[i]);
+      lines.splice(i, 0, lines[i]!);
       break;
     }
     case 2: {
       const i = int(lines.length);
       const j = int(lines.length);
-      [lines[i], lines[j]] = [lines[j], lines[i]];
+      [lines[i]!, lines[j]!] = [lines[j]!, lines[i]!];
       break;
     }
     case 3: {
@@ -291,7 +291,7 @@ function mutateNdjson(text: string, rand: Rand): string {
     }
     case 4: {
       const i = int(lines.length);
-      const line = lines[i];
+      const line = lines[i]!;
       if (line.length > 0) {
         const pos = int(line.length);
         const ch = pick('{}[]",:0123456789abz\\'.split(""));
@@ -301,7 +301,7 @@ function mutateNdjson(text: string, rand: Rand): string {
     }
     case 5: {
       const i = int(lines.length);
-      const parsed = JSON.parse(lines[i]) as Record<string, unknown>;
+      const parsed = JSON.parse(lines[i]!) as Record<string, unknown>;
       const mutated = mutateEntries([parsed], rand)[0] as Record<
         string,
         unknown
@@ -311,7 +311,7 @@ function mutateNdjson(text: string, rand: Rand): string {
     }
     case 6: {
       const i = int(lines.length);
-      const parsed = JSON.parse(lines[i]) as Record<string, unknown>;
+      const parsed = JSON.parse(lines[i]!) as Record<string, unknown>;
       parsed[pick(["bogus", "extra", "hashh"])] = 1;
       lines[i] = JSON.stringify(parsed);
       break;
@@ -390,9 +390,9 @@ function assertHistoryFixedPoint(entries: TaskHistoryEntry[]): void {
   entries.forEach((e, i) => {
     assert.equal(e.seq, i + 1);
     if (i === 0) assert.equal(e.from, "DRAFT");
-    else assert.equal(e.from, entries[i - 1].to);
+    else assert.equal(e.from, entries[i - 1]!.to);
   });
-  assert.equal(replay(entries), entries.length ? entries[entries.length - 1].to : "DRAFT");
+  assert.equal(replay(entries), entries.length ? entries[entries.length - 1]!.to : "DRAFT");
 }
 
 function buildCorpora() {

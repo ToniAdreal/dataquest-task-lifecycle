@@ -66,7 +66,7 @@ test("illegal payoutAmount values throw up front and leave no trace", () => {
 test("zero is a legal amount (free work settles with a receipt)", () => {
   const t = toPayoutRequested("free-task");
   t.dispatch("PAYOUT_COMPLETE", { actor: "system", payoutAmount: 0 });
-  assert.equal(t.history[t.history.length - 1].payoutAmount, 0);
+  assert.equal(t.history[t.history.length - 1]!.payoutAmount, 0);
 });
 
 test("valid amount lands verbatim on the entry and in the hash chain", () => {
@@ -76,12 +76,12 @@ test("valid amount lands verbatim on the entry and in the hash chain", () => {
     payoutRef: "xfer-123",
     payoutAmount: 10098.5,
   });
-  const entry = t.history[t.history.length - 1];
+  const entry = t.history[t.history.length - 1]!;
   assert.equal(entry.payoutAmount, 10098.5);
   // The amount is part of the canonical hash input: rewriting it breaks
   // the chain (parseHistory rejects the tampered rehydration).
   const tampered = t.toJSON();
-  tampered.history[tampered.history.length - 1].payoutAmount = 999999;
+  tampered.history[tampered.history.length - 1]!.payoutAmount = 999999;
   assert.throws(
     () => TaskLifecycle.fromJSON(tampered),
     /history hash chain is broken/,
@@ -97,7 +97,7 @@ test("amount survives toJSON()/fromJSON() round-trips", () => {
   });
   const revived = TaskLifecycle.fromJSON(t.toJSON());
   assert.deepEqual(revived.toJSON().history, t.toJSON().history);
-  assert.equal(revived.history[revived.history.length - 1].payoutAmount, 531.5);
+  assert.equal(revived.history[revived.history.length - 1]!.payoutAmount, 531.5);
 });
 
 test("fromJSON rejects malformed payoutAmount in untrusted logs", () => {
@@ -105,7 +105,7 @@ test("fromJSON rejects malformed payoutAmount in untrusted logs", () => {
   t.dispatch("PAYOUT_COMPLETE", { actor: "system", payoutAmount: 10 });
   for (const bad of [-5, Number.NaN, "10", null]) {
     const snapshot = t.toJSON();
-    snapshot.history[snapshot.history.length - 1].payoutAmount =
+    snapshot.history[snapshot.history.length - 1]!.payoutAmount =
       bad as unknown as number;
     assert.throws(
       () => TaskLifecycle.fromJSON(snapshot),
@@ -165,6 +165,6 @@ test("totalPaidOut reads the PAYOUT_COMPLETE entry, not other entries", () => {
   // metadata but never counted toward the payout total.
   const t2 = new TaskLifecycle("amount-on-note");
   t2.dispatch("PUBLISH", { actor: "researcher", payoutAmount: 12345 });
-  assert.equal(t2.history[0].payoutAmount, 12345);
+  assert.equal(t2.history[0]!.payoutAmount, 12345);
   assert.equal(totalPaidOut([t, t2]), 999);
 });

@@ -109,7 +109,7 @@ test("totalQuoted sums the last ACCEPT quote across PAID tasks", () => {
     toPaid("q-d", { quoted: 3750.5, paid: 3750.5 }),
   ];
   assert.equal(totalQuoted(tasks), 16880.5);
-  assert.equal(totalQuoted([tasks[0]]), 10098.5);
+  assert.equal(totalQuoted([tasks[0]!]), 10098.5);
 });
 
 test("PAID task whose ACCEPT carries no quote contributes 0", () => {
@@ -305,7 +305,7 @@ test("non-PAID tasks never trigger the overflow gate", () => {
     const { prevHash: _prevHash, hash: _hash, ...rest } = entry;
     return rest;
   });
-  history[history.length - 1].quotedAmount = 1e308;
+  history[history.length - 1]!.quotedAmount = 1e308;
   const inFlight = TaskLifecycle.fromHistory("in-flight-giant", history);
   assert.equal(inFlight.state, "ACCEPTED");
   assert.equal(

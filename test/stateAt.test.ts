@@ -157,7 +157,7 @@ test("stateAt: the query is a pure read — dispatching afterwards continues", (
   task.dispatch("BEGIN_REVIEW", { at: "2026-03-01T14:00:00.000Z" });
   assert.equal(task.state, "IN_REVIEW");
   assert.equal(task.history.length, 5);
-  assert.equal(task.history[4].seq, 5);
+  assert.equal(task.history[4]!.seq, 5);
   assert.equal(task.stateAt(T13), "SUBMITTED");
   assert.equal(task.stateAt("2026-03-01T14:00:00.000Z"), "IN_REVIEW");
 });

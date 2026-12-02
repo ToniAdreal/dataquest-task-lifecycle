@@ -119,7 +119,7 @@ test("recordAttempt still rejects a non-string error with a named error and reco
 test("recordAttempt with no error still leaves lastError unset", () => {
   const outbox = new PayoutWebhookOutbox({ maxAttempts: 3, now: () => 0 });
   outbox.recordAttempt({ endpoint: ENDPOINT, eventId: EVENT, ok: false });
-  const [entry] = outbox.pending();
+  const entry = outbox.pending()[0]!;
   assert.equal(entry.lastError, undefined);
   assert.equal(entry.attempts, 1);
 });

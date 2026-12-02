@@ -58,7 +58,7 @@ describe("resubmit budget x payoutRef gate", () => {
     assert.equal(resubmitCount(task), 1);
 
     const before = task.history.length;
-    const lastSeq = task.history[before - 1].seq;
+    const lastSeq = task.history[before - 1]!.seq;
     assert.throws(
       () => task.dispatch("PAYOUT_COMPLETE"),
       (err: unknown) => err instanceof Error && err.message === PAYOUT_REF_ERROR,
@@ -67,7 +67,7 @@ describe("resubmit budget x payoutRef gate", () => {
     // Failed dispatch leaves no trace: no history entry, no seq gap, and
     // the RESUBMIT budget (derived from history) is unchanged.
     assert.equal(task.history.length, before);
-    assert.equal(task.history[before - 1].seq, lastSeq);
+    assert.equal(task.history[before - 1]!.seq, lastSeq);
     assert.equal(task.state, "PAYOUT_PENDING");
     assert.equal(resubmitCount(task), 1);
 
@@ -75,8 +75,8 @@ describe("resubmit budget x payoutRef gate", () => {
     task.dispatch("PAYOUT_COMPLETE", { payoutRef: "xfer-resubmit-1" });
     assert.equal(task.state, "PAID");
     assert.equal(task.history.length, before + 1);
-    assert.equal(task.history[before].seq, lastSeq + 1);
-    assert.equal(task.history[before].payoutRef, "xfer-resubmit-1");
+    assert.equal(task.history[before]!.seq, lastSeq + 1);
+    assert.equal(task.history[before]!.payoutRef, "xfer-resubmit-1");
     assert.equal(resubmitCount(task), 1);
   });
 

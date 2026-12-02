@@ -245,7 +245,7 @@ describe("stuckTasks", () => {
     // exactly one EXPIRE entry each.
     assert.deepEqual(
       batch.map((t) => t.history.length),
-      before.map((n, i) => (stuckIds.includes(batch[i].id) ? n : n + 1)),
+      before.map((n, i) => (stuckIds.includes(batch[i]!.id) ? n : n + 1)),
     );
   });
 

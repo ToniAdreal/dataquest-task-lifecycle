@@ -82,7 +82,7 @@ function routerFetch(scripts: Record<string, Array<Response | Error>>): {
     assert.ok(script, `unexpected fetch to ${url}`);
     const n = seen.get(url) ?? 0;
     seen.set(url, n + 1);
-    const step = script[Math.min(n, script.length - 1)];
+    const step = script[Math.min(n, script.length - 1)]!;
     if (step instanceof Error) throw step;
     // Fresh Response per call: a Response body can only be consumed once.
     return new Response(step.body, { status: step.status, headers: step.headers });
@@ -124,8 +124,8 @@ test("legacy + migrated fan-out: identical bodies, each copy verifies under the 
   ]);
   assert.equal(out.delivered, 2);
   assert.equal(out.failed, 0);
-  const [legacyCall] = callsTo(URL_LEGACY);
-  const [migratedCall] = callsTo(URL_MIGRATED);
+  const legacyCall = callsTo(URL_LEGACY)[0]!;
+  const migratedCall = callsTo(URL_MIGRATED)[0]!;
   // Same logical event: identical payload bytes (shared eventId + at)…
   assert.equal(bodyOf(legacyCall), bodyOf(migratedCall));
   assert.equal(JSON.parse(bodyOf(legacyCall)).eventId, "evt-fanout-rotation-1");
@@ -158,8 +158,8 @@ test("secrets do not cross endpoints: neither copy verifies under the other endp
     [URL_LEGACY]: [res(200)],
     [URL_MIGRATED]: [res(200)],
   });
-  const [legacyCall] = callsTo(URL_LEGACY);
-  const [migratedCall] = callsTo(URL_MIGRATED);
+  const legacyCall = callsTo(URL_LEGACY)[0]!;
+  const migratedCall = callsTo(URL_MIGRATED)[0]!;
   assert.equal(verifyPayoutWebhook(bodyOf(legacyCall), signatureOf(legacyCall), NEW_SECRET), false);
   assert.equal(verifyPayoutWebhook(bodyOf(migratedCall), signatureOf(migratedCall), OLD_SECRET), false);
 });
@@ -169,8 +169,8 @@ test("closing the window is per-copy exact: [new] rejects only the legacy copy, 
     [URL_LEGACY]: [res(200)],
     [URL_MIGRATED]: [res(200)],
   });
-  const [legacyCall] = callsTo(URL_LEGACY);
-  const [migratedCall] = callsTo(URL_MIGRATED);
+  const legacyCall = callsTo(URL_LEGACY)[0]!;
+  const migratedCall = callsTo(URL_MIGRATED)[0]!;
   // Window closed to the new secret only: the retired copy fails, the
   // migrated copy still passes.
   assert.equal(
@@ -221,8 +221,8 @@ test("tampered bodies fail closed under the rotation list for both copies", asyn
     [URL_LEGACY]: [res(200)],
     [URL_MIGRATED]: [res(200)],
   });
-  const [legacyCall] = callsTo(URL_LEGACY);
-  const [migratedCall] = callsTo(URL_MIGRATED);
+  const legacyCall = callsTo(URL_LEGACY)[0]!;
+  const migratedCall = callsTo(URL_MIGRATED)[0]!;
   for (const call of [legacyCall, migratedCall]) {
     const tampered = bodyOf(call).replace("4200", "4201");
     assert.notEqual(tampered, bodyOf(call), "tamper fixture must actually change the body");
@@ -240,16 +240,16 @@ test("500 legacy endpoint does not block the migrated endpoint or its rotation v
     [URL_LEGACY]: [res(500)],
     [URL_MIGRATED]: [res(200)],
   });
-  assert.equal(out.results[0].ok, false, "failing endpoint is first, in input order");
-  assert.equal(out.results[0].status, 500);
-  assert.equal(out.results[0].attempts, 3, "default maxAttempts exhausted");
-  assert.match(out.results[0].error ?? "", /500/);
+  assert.equal(out.results[0]!.ok, false, "failing endpoint is first, in input order");
+  assert.equal(out.results[0]!.status, 500);
+  assert.equal(out.results[0]!.attempts, 3, "default maxAttempts exhausted");
+  assert.match(out.results[0]!.error ?? "", /500/);
   assert.deepEqual(out.results[1], { ok: true, attempts: 1, status: 200 });
   assert.equal(out.delivered, 1);
   assert.equal(out.failed, 1);
   assert.equal(callsTo(URL_LEGACY).length, 3, "legacy endpoint exhausted its own retries");
   assert.equal(callsTo(URL_MIGRATED).length, 1, "migrated endpoint was not retried or blocked");
-  const [migratedCall] = callsTo(URL_MIGRATED);
+  const migratedCall = callsTo(URL_MIGRATED)[0]!;
   assert.equal(
     verifyPayoutWebhook(bodyOf(migratedCall), signatureOf(migratedCall), undefined, {
       secrets: [NEW_SECRET, OLD_SECRET],
@@ -263,8 +263,8 @@ test("500 legacy endpoint does not block the migrated endpoint or its rotation v
   const legacyCalls = callsTo(URL_LEGACY);
   assert.equal(
     verifyPayoutWebhook(
-      bodyOf(legacyCalls[legacyCalls.length - 1]),
-      signatureOf(legacyCalls[legacyCalls.length - 1]),
+      bodyOf(legacyCalls[legacyCalls.length - 1]!),
+      signatureOf(legacyCalls[legacyCalls.length - 1]!),
       undefined,
       { secrets: [NEW_SECRET, OLD_SECRET] },
     ),

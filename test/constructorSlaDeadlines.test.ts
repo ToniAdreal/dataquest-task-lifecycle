@@ -164,7 +164,7 @@ test("constructor slaDeadlines: fromHistory re-attaches deadlines and replay con
   restored.dispatch("START_CAPTURE", { actor: "contributor" });
   assert.equal(restored.state, "CAPTURING");
   assert.equal(restored.history.length, 3);
-  assert.equal(restored.history[2].seq, 3);
+  assert.equal(restored.history[2]!.seq, 3);
   assert.equal(isOverdue(restored, NOW), false); // CAPTURING deadline is future
 });
 

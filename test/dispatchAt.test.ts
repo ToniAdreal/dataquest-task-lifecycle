@@ -24,11 +24,11 @@ test("dispatch: injected at lands verbatim in the history entry", () => {
   const t = new TaskLifecycle("t1");
   const at = "2026-03-01T10:00:00.000Z";
   t.dispatch("PUBLISH", { actor: "researcher", at });
-  assert.equal(t.history[0].at, at);
+  assert.equal(t.history[0]!.at, at);
   // A later injected timestamp on the next dispatch works too.
   const at2 = "2026-03-01T11:30:00.000Z";
   t.dispatch("ACCEPT", { actor: "contributor", at: at2 });
-  assert.equal(t.history[1].at, at2);
+  assert.equal(t.history[1]!.at, at2);
 });
 
 test("dispatch: injected at equal to the previous entry's at is allowed", () => {
@@ -36,7 +36,7 @@ test("dispatch: injected at equal to the previous entry's at is allowed", () => 
   const at = "2026-03-01T10:00:00.000Z";
   t.dispatch("PUBLISH", { at });
   t.dispatch("ACCEPT", { at }); // non-decreasing: equal is fine
-  assert.equal(t.history[1].at, at);
+  assert.equal(t.history[1]!.at, at);
 });
 
 test("dispatch: non-canonical ISO at values are rejected", () => {
@@ -84,8 +84,8 @@ test("dispatch: at earlier than the previous entry throws and leaves no trace", 
   assert.equal(t.state, "OPEN");
   assert.equal(t.history.length, 1);
   t.dispatch("ACCEPT", { at: "2026-03-01T12:00:00.000Z" });
-  assert.equal(t.history[1].seq, 2);
-  assert.equal(t.history[1].at, "2026-03-01T12:00:00.000Z");
+  assert.equal(t.history[1]!.seq, 2);
+  assert.equal(t.history[1]!.at, "2026-03-01T12:00:00.000Z");
 });
 
 test("dispatch: at validation is fail-fast, before the transition check", () => {
@@ -104,7 +104,7 @@ test("dispatch: omitting at keeps the wall-clock behaviour", () => {
   const before = Date.now();
   t.dispatch("PUBLISH");
   const after = Date.now();
-  const at = t.history[0].at;
+  const at = t.history[0]!.at;
   const ms = Date.parse(at);
   assert.ok(!Number.isNaN(ms), "entry at must parse");
   assert.equal(

@@ -51,7 +51,7 @@ describe("historyToNdjson", () => {
         );
       }
     }
-    const first = JSON.parse(lines[0]);
+    const first = JSON.parse(lines[0]!);
     // hash-chain fields ride along on every exported line (the chain is
     // part of the entry, so a tampered NDJSON line fails re-import)
     assert.deepEqual(Object.keys(first), [
@@ -291,7 +291,7 @@ describe("historyFromNdjson", () => {
     const task = liveTask();
     const entries = historyFromNdjson(historyToNdjson(task));
     (entries[0] as any).event = "MUTATED";
-    assert.equal(task.history[0].event, "PUBLISH");
-    assert.equal(historyFromNdjson(historyToNdjson(task))[0].event, "PUBLISH");
+    assert.equal(task.history[0]!.event, "PUBLISH");
+    assert.equal(historyFromNdjson(historyToNdjson(task))[0]!.event, "PUBLISH");
   });
 });

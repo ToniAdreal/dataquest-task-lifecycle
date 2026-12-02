@@ -58,7 +58,7 @@ function legacyPaidViaSnapshot(id: string, amount: number): TaskLifecycle {
     delete (entry as Partial<TaskHistoryEntry>).prevHash;
     delete (entry as Partial<TaskHistoryEntry>).hash;
   }
-  snapshot.history[snapshot.history.length - 1].payoutAmount = amount;
+  snapshot.history[snapshot.history.length - 1]!.payoutAmount = amount;
   const revived = TaskLifecycle.fromJSON(snapshot);
   assert.equal(revived.state, "PAID");
   return revived;
@@ -71,7 +71,7 @@ function legacyPaidViaHistory(id: string, amount: number): TaskLifecycle {
     const { prevHash: _prevHash, hash: _hash, ...rest } = entry;
     return rest;
   });
-  history[history.length - 1].payoutAmount = amount;
+  history[history.length - 1]!.payoutAmount = amount;
   const revived = TaskLifecycle.fromHistory(id, history);
   assert.equal(revived.state, "PAID");
   return revived;
@@ -171,7 +171,7 @@ test("non-PAID tasks never trigger the overflow gate", () => {
     const { prevHash: _prevHash, hash: _hash, ...rest } = entry;
     return rest;
   });
-  history[history.length - 1].payoutAmount = 1e308;
+  history[history.length - 1]!.payoutAmount = 1e308;
   const inFlight = TaskLifecycle.fromHistory("in-flight-giant", history);
   assert.equal(inFlight.state, "PAYOUT_PENDING");
   assert.equal(totalPaidOut([inFlight, paidTask("normal", 42.25)]), 42.25);

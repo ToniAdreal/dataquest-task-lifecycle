@@ -68,7 +68,7 @@ function stubFetch(
   const calls: RecordedCall[] = [];
   const fetchImpl = (async (url: string, init: RequestInit) => {
     calls.push({ url, init });
-    const step = script[Math.min(calls.length - 1, script.length - 1)];
+    const step = script[Math.min(calls.length - 1, script.length - 1)]!;
     if (step instanceof Error) throw step;
     // Fresh Response per call: a Response body can only be consumed once.
     return new Response(step.body, {
@@ -109,16 +109,16 @@ test("200 succeeds on the first attempt with the signed body and signature heade
   });
   assert.deepEqual(result, { ok: true, attempts: 1, status: 200 });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, HOOK_URL);
-  assert.equal(calls[0].init.method, "POST");
-  const headers = new Headers(calls[0].init.headers);
+  assert.equal(calls[0]!.url, HOOK_URL);
+  assert.equal(calls[0]!.init.method, "POST");
+  const headers = new Headers(calls[0]!.init.headers);
   assert.equal(headers.get("content-type"), "application/json");
   assert.equal(headers.get("x-hub-signature-256"), webhook.signature);
   // The wire body is byte-identical to what was signed.
-  assert.equal(calls[0].init.body, JSON.stringify(webhook.payload));
+  assert.equal(calls[0]!.init.body, JSON.stringify(webhook.payload));
   assert.ok(
     verifyPayoutWebhook(
-      String(calls[0].init.body),
+      String(calls[0]!.init.body),
       String(headers.get("x-hub-signature-256")),
       SECRET,
     ),

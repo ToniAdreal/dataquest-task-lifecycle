@@ -128,8 +128,8 @@ test("distinct taskIds still build normally", () => {
     );
   }
   assert.notEqual(
-    results[0].webhook?.payload.eventId,
-    results[1].webhook?.payload.eventId,
+    results[0]!.webhook?.payload.eventId,
+    results[1]!.webhook?.payload.eventId,
   );
 });
 
@@ -147,12 +147,12 @@ test("entries with no string id keep their per-task failure, not a duplicate thr
   const malformed = [{}, {}] as unknown as TaskLifecycle[];
   const results = buildPayoutWebhooks(malformed, SECRET, { now: NOW });
   assert.equal(results.length, 2);
-  assert.equal(results[0].taskId, "unknown");
-  assert.equal(results[0].webhook, undefined);
-  assert.ok(results[0].error);
-  assert.equal(results[1].taskId, "unknown");
-  assert.equal(results[1].webhook, undefined);
-  assert.ok(results[1].error);
+  assert.equal(results[0]!.taskId, "unknown");
+  assert.equal(results[0]!.webhook, undefined);
+  assert.ok(results[0]!.error);
+  assert.equal(results[1]!.taskId, "unknown");
+  assert.equal(results[1]!.webhook, undefined);
+  assert.ok(results[1]!.error);
 });
 
 test("the duplicate guard does not change call-level config errors", () => {

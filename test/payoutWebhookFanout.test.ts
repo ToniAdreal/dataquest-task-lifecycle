@@ -73,7 +73,7 @@ function routerFetch(scripts: Record<string, Array<Response | Error>>): {
     assert.ok(script, `unexpected fetch to ${url}`);
     const n = seen.get(url) ?? 0;
     seen.set(url, n + 1);
-    const step = script[Math.min(n, script.length - 1)];
+    const step = script[Math.min(n, script.length - 1)]!;
     if (step instanceof Error) throw step;
     // Fresh Response per call: a Response body can only be consumed once.
     return new Response(step.body, { status: step.status, headers: step.headers });
@@ -110,8 +110,8 @@ test("two endpoints both 200: each receives a body signed with its own secret, v
     { ok: true, attempts: 1, status: 200 },
     { ok: true, attempts: 1, status: 200 },
   ]);
-  const [callA] = callsTo(URL_A);
-  const [callB] = callsTo(URL_B);
+  const callA = callsTo(URL_A)[0]!;
+  const callB = callsTo(URL_B)[0]!;
   // Same logical event: identical payload bytes (shared eventId + at)…
   assert.equal(bodyOf(callA), bodyOf(callB));
   assert.equal(JSON.parse(bodyOf(callA)).eventId, "evt-fanout-1");
@@ -135,9 +135,9 @@ test("one endpoint persistent 500, other succeeds: results stay in input order w
     { fetchImpl, sleepImpl: noSleep, now: NOW, backoffMs: 1 },
   );
   assert.equal(out.results.length, 2);
-  assert.equal(out.results[0].ok, false, "failing endpoint is first, in input order");
-  assert.equal(out.results[0].status, 500);
-  assert.equal(out.results[0].attempts, 3, "default maxAttempts exhausted");
+  assert.equal(out.results[0]!.ok, false, "failing endpoint is first, in input order");
+  assert.equal(out.results[0]!.status, 500);
+  assert.equal(out.results[0]!.attempts, 3, "default maxAttempts exhausted");
   assert.deepEqual(out.results[1], { ok: true, attempts: 1, status: 200 });
   assert.equal(out.delivered, 1);
   assert.equal(out.failed, 1);
@@ -157,8 +157,8 @@ test("secrets do not cross: A's secret cannot verify B's delivery", async () => 
     ],
     { fetchImpl, sleepImpl: noSleep, now: NOW },
   );
-  const [callA] = callsTo(URL_A);
-  const [callB] = callsTo(URL_B);
+  const callA = callsTo(URL_A)[0]!;
+  const callB = callsTo(URL_B)[0]!;
   assert.equal(verifyPayoutWebhook(bodyOf(callB), signatureOf(callB), SECRET_A), false);
   assert.equal(verifyPayoutWebhook(bodyOf(callA), signatureOf(callA), SECRET_B), false);
 });
@@ -202,8 +202,8 @@ test("single endpoint is equivalent to deliverPayoutWebhook", async () => {
   assert.equal(many.delivered, 1);
   assert.equal(many.failed, 0);
   // And the wire bytes are identical too.
-  assert.equal(bodyOf(manyFetch.calls[0]), bodyOf(singleFetch.calls[0]));
-  assert.equal(signatureOf(manyFetch.calls[0]), signatureOf(singleFetch.calls[0]));
+  assert.equal(bodyOf(manyFetch.calls[0]!), bodyOf(singleFetch.calls[0]!));
+  assert.equal(signatureOf(manyFetch.calls[0]!), signatureOf(singleFetch.calls[0]!));
 });
 
 test("retry counts are counted per endpoint independently", async () => {
@@ -241,8 +241,8 @@ test("per-endpoint maxAttempts override applies only to that endpoint", async ()
     ],
     { fetchImpl, sleepImpl: noSleep, now: NOW, backoffMs: 1 },
   );
-  assert.equal(out.results[0].attempts, 1, "override: no retries");
-  assert.equal(out.results[1].attempts, 3, "global default applies");
+  assert.equal(out.results[0]!.attempts, 1, "override: no retries");
+  assert.equal(out.results[1]!.attempts, 3, "global default applies");
   assert.equal(callsTo(URL_A).length, 1);
   assert.equal(callsTo(URL_B).length, 3);
   assert.equal(out.failed, 2);
@@ -258,9 +258,9 @@ test("invalid URL endpoint marks only itself failed and does not throw the whole
     ],
     { fetchImpl, sleepImpl: noSleep, now: NOW },
   );
-  assert.equal(out.results[0].ok, false);
-  assert.equal(out.results[0].attempts, 0, "no request was attempted");
-  assert.match(out.results[0].error ?? "", /cannot deliver payout webhook: invalid url/);
+  assert.equal(out.results[0]!.ok, false);
+  assert.equal(out.results[0]!.attempts, 0, "no request was attempted");
+  assert.match(out.results[0]!.error ?? "", /cannot deliver payout webhook: invalid url/);
   assert.deepEqual(out.results[1], { ok: true, attempts: 1, status: 200 });
   assert.equal(out.delivered, 1);
   assert.equal(out.failed, 1);
@@ -280,9 +280,9 @@ test("network-error endpoint exhausts its own retries while the other endpoint s
     ],
     { fetchImpl, sleepImpl: noSleep, now: NOW, backoffMs: 1 },
   );
-  assert.equal(out.results[0].ok, false);
-  assert.equal(out.results[0].attempts, 3);
-  assert.match(out.results[0].error ?? "", /connection refused/);
+  assert.equal(out.results[0]!.ok, false);
+  assert.equal(out.results[0]!.attempts, 3);
+  assert.match(out.results[0]!.error ?? "", /connection refused/);
   assert.deepEqual(out.results[1], { ok: true, attempts: 1, status: 200 });
   assert.equal(callsTo(URL_A).length, 3);
   assert.equal(out.delivered, 1);
@@ -322,10 +322,10 @@ test("empty-secret endpoint fails only itself: sibling endpoint is unaffected an
   // Documented promise: per-endpoint configuration problems are reported
   // as that endpoint's { ok: false, attempts: 0, error } result and never
   // block or fail the other endpoints.
-  assert.equal(out.results[0].ok, false);
-  assert.equal(out.results[0].attempts, 0, "no request was attempted");
+  assert.equal(out.results[0]!.ok, false);
+  assert.equal(out.results[0]!.attempts, 0, "no request was attempted");
   assert.match(
-    out.results[0].error ?? "",
+    out.results[0]!.error ?? "",
     /cannot build payout webhook: signing secret must not be empty/,
   );
   assert.deepEqual(out.results[1], { ok: true, attempts: 1, status: 200 });

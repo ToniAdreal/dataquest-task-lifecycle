@@ -96,7 +96,7 @@ function legacyPaidViaSnapshot(
     delete (entry as Partial<TaskHistoryEntry>).prevHash;
     delete (entry as Partial<TaskHistoryEntry>).hash;
   }
-  snapshot.history[snapshot.history.length - 1].payoutAmount = amount;
+  snapshot.history[snapshot.history.length - 1]!.payoutAmount = amount;
   const revived = TaskLifecycle.fromJSON(snapshot);
   assert.equal(revived.state, "PAID");
   return revived;
@@ -113,7 +113,7 @@ function legacyPaidViaHistory(
     const { prevHash: _prevHash, hash: _hash, ...rest } = entry;
     return rest;
   });
-  history[history.length - 1].payoutAmount = amount;
+  history[history.length - 1]!.payoutAmount = amount;
   const revived = TaskLifecycle.fromHistory(id, history);
   assert.equal(revived.state, "PAID");
   return revived;

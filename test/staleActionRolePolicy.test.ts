@@ -183,7 +183,7 @@ describe("actOnStaleTasks x rolePolicy", () => {
 
     const results = actOnStaleTasks([refused], undefined, BUDGET, NOW);
     assert.equal(results.length, 1);
-    assert.equal(results[0].acted, false);
+    assert.equal(results[0]!.acted, false);
     assert.equal(refused.history.length, 2);
 
     // The allowlisted actor abandons it manually afterwards; the
@@ -191,7 +191,7 @@ describe("actOnStaleTasks x rolePolicy", () => {
     refused.dispatch("ABANDON", { actor: "ops-lead" });
     assert.equal(refused.state, "ABANDONED");
     assert.equal(refused.history.length, 3);
-    const last = refused.history[refused.history.length - 1];
+    const last = refused.history[refused.history.length - 1]!;
     assert.equal(last.seq, 3);
     assert.equal(last.event, "ABANDON");
     assert.equal(last.from, "ACCEPTED");
@@ -216,9 +216,9 @@ describe("actOnStaleTasks x rolePolicy", () => {
       NOW,
     );
     assert.equal(dispatched.length, 1);
-    assert.equal(dispatched[0].acted, true);
-    assert.equal(dispatched[0].task.state, "ABANDONED");
-    assert.equal(dispatched[0].entry?.actor, "ops-lead");
+    assert.equal(dispatched[0]!.acted, true);
+    assert.equal(dispatched[0]!.task.state, "ABANDONED");
+    assert.equal(dispatched[0]!.entry?.actor, "ops-lead");
 
     // A notify-only custom action appends nothing, so it succeeds with
     // no entry even though the default action would be refused.
@@ -232,11 +232,11 @@ describe("actOnStaleTasks x rolePolicy", () => {
       NOW,
     );
     assert.equal(results.length, 1);
-    assert.equal(results[0].acted, true);
-    assert.equal(results[0].error, undefined);
-    assert.equal(results[0].entry, undefined);
-    assert.equal(results[0].task.state, "ACCEPTED");
-    assert.equal(results[0].task.history.length, 2);
+    assert.equal(results[0]!.acted, true);
+    assert.equal(results[0]!.error, undefined);
+    assert.equal(results[0]!.entry, undefined);
+    assert.equal(results[0]!.task.state, "ACCEPTED");
+    assert.equal(results[0]!.task.history.length, 2);
     assert.deepEqual(notified, ["notify-only"]);
   });
 });

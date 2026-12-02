@@ -60,9 +60,9 @@ test("fromHistory: history is the only source of truth", () => {
   assert.ok(restored.isTerminal);
   // audit fidelity: original timestamps, actors, notes preserved exactly
   assert.deepEqual(restored.history, t.history);
-  assert.equal(restored.history[3].actor, "contributor");
-  assert.equal(restored.history[3].note, "100 images");
-  assert.equal(restored.history[3].at, t.history[3].at);
+  assert.equal(restored.history[3]!.actor, "contributor");
+  assert.equal(restored.history[3]!.note, "100 images");
+  assert.equal(restored.history[3]!.at, t.history[3]!.at);
 });
 
 test("fromHistory: rebuilt task keeps dispatching without seq gaps", () => {
@@ -85,10 +85,10 @@ test("fromHistory: does not retain a reference to the input history", () => {
   const t = happyPath();
   const wire = JSON.parse(JSON.stringify(t.history)) as TaskHistoryEntry[];
   const restored = TaskLifecycle.fromHistory("task-rep-006", wire);
-  wire[0].at = "2000-01-01T00:00:00.000Z";
+  wire[0]!.at = "2000-01-01T00:00:00.000Z";
   wire.pop();
   assert.equal(restored.history.length, 8);
-  assert.equal(restored.history[0].at, t.history[0].at);
+  assert.equal(restored.history[0]!.at, t.history[0]!.at);
 });
 
 test("fromHistory: dispute path restores mid-chain state", () => {
@@ -103,28 +103,28 @@ test("replay: broken from/to chain throws a specific error", () => {
   const t = happyPath();
   const broken = JSON.parse(JSON.stringify(t.history)) as TaskHistoryEntry[];
   // skip one state: entry[2].from no longer continues entry[1].to
-  broken[2] = { ...broken[2], from: "OPEN" };
+  broken[2] = { ...broken[2]!, from: "OPEN" };
   assert.throws(() => replay(broken), /does not continue/);
 });
 
 test("replay: seq gap throws", () => {
   const t = happyPath();
   const bad = JSON.parse(JSON.stringify(t.history)) as TaskHistoryEntry[];
-  bad[1] = { ...bad[1], seq: 99 };
+  bad[1] = { ...bad[1]!, seq: 99 };
   assert.throws(() => replay(bad), /seq must be 2/);
 });
 
 test("replay: chain must start at DRAFT", () => {
   const t = happyPath();
   const bad = JSON.parse(JSON.stringify(t.history)) as TaskHistoryEntry[];
-  bad[0] = { ...bad[0], from: "OPEN" };
+  bad[0] = { ...bad[0]!, from: "OPEN" };
   assert.throws(() => replay(bad), /must start at DRAFT/);
 });
 
 test("replay: illegal edge (to inconsistent with the machine) throws", () => {
   const t = happyPath();
   const bad = JSON.parse(JSON.stringify(t.history)) as TaskHistoryEntry[];
-  bad[1] = { ...bad[1], to: "CAPTURING" }; // ACCEPT from OPEN only leads to ACCEPTED
+  bad[1] = { ...bad[1]!, to: "CAPTURING" }; // ACCEPT from OPEN only leads to ACCEPTED
   assert.throws(() => replay(bad), /cannot lead to/);
 });
 
@@ -163,7 +163,7 @@ test("replay: decreasing timestamps throw", () => {
     delete entry.prevHash;
     delete entry.hash;
   }
-  bad[1] = { ...bad[1], at: "2000-01-01T00:00:00.000Z" };
+  bad[1] = { ...bad[1]!, at: "2000-01-01T00:00:00.000Z" };
   assert.throws(() => replay(bad), /non-decreasing/);
 });
 
@@ -191,8 +191,8 @@ test("replay: equal consecutive timestamps are allowed (same-millisecond events)
   t.dispatch("APPROVE", { actor: "reviewer", at: later(5) });
   t.dispatch("REQUEST_PAYOUT", { actor: "contributor", at: later(6) });
   t.dispatch("PAYOUT_COMPLETE", { actor: "system", at: later(7) });
-  assert.equal(t.history[0].at, at);
-  assert.equal(t.history[1].at, at);
+  assert.equal(t.history[0]!.at, at);
+  assert.equal(t.history[1]!.at, at);
   assert.equal(replay(t.history), "PAID");
   const restored = TaskLifecycle.fromHistory(
     "task-rep-eq-ts",

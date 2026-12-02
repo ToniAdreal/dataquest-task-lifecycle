@@ -173,8 +173,8 @@ test("reconcilePayouts: a genuine 2-decimal difference is still an amountMismatc
     { payoutRef: "xfer-8", payoutAmount: 99.99 },
   ]);
   assert.equal(result.amountMismatch.length, 1);
-  assert.equal(result.amountMismatch[0].taskAmount, 100);
-  assert.equal(result.amountMismatch[0].ledgerAmount, 99.99);
-  assert.equal(result.amountMismatch[0].groupAmount, undefined);
+  assert.equal(result.amountMismatch[0]!.taskAmount, 100);
+  assert.equal(result.amountMismatch[0]!.ledgerAmount, 99.99);
+  assert.equal(result.amountMismatch[0]!.groupAmount, undefined);
   assert.deepEqual(result.matched, []);
 });

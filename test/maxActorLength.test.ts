@@ -63,7 +63,7 @@ function historyWithActor(
   actor: string,
 ): TaskHistoryEntry[] {
   const entries = JSON.parse(JSON.stringify(task.history)) as TaskHistoryEntry[];
-  entries[index].actor = actor;
+  entries[index]!.actor = actor;
   return entries;
 }
 
@@ -86,7 +86,7 @@ test("an actor of exactly 256 characters passes verbatim", () => {
   const t = toApproved();
   t.dispatch("REQUEST_PAYOUT", { actor: atCapActor });
   assert.equal(t.state, "PAYOUT_PENDING");
-  assert.equal(t.history[t.history.length - 1].actor, atCapActor);
+  assert.equal(t.history[t.history.length - 1]!.actor, atCapActor);
 });
 
 test("an actor of 257 characters is rejected", () => {
@@ -176,7 +176,7 @@ test("an overlong rolePolicy name is constructible but never matches", () => {
 test("a max-length actor and a max-length note coexist", () => {
   const t = toApproved();
   t.dispatch("REQUEST_PAYOUT", { actor: atCapActor, note: atCapNote });
-  const entry = t.history[t.history.length - 1];
+  const entry = t.history[t.history.length - 1]!;
   assert.equal(entry.actor, atCapActor);
   assert.equal(entry.note, atCapNote);
 });
@@ -221,7 +221,7 @@ test("fromJSON rejects a snapshot carrying an overlong actor", () => {
   const snapshot = JSON.parse(JSON.stringify(t.toJSON())) as {
     history: TaskHistoryEntry[];
   };
-  snapshot.history[0].actor = overlongActor;
+  snapshot.history[0]!.actor = overlongActor;
   assert.throws(
     () => TaskLifecycle.fromJSON(snapshot),
     /invalid history: entry\[0\]: actor must be at most 256 characters, got 257/,
@@ -256,16 +256,16 @@ test("an actor of exactly 256 characters restores on all four routes", () => {
   const history = JSON.parse(JSON.stringify(t.history)) as TaskHistoryEntry[];
 
   const fromSnapshot = TaskLifecycle.fromJSON(t.toJSON());
-  assert.equal(fromSnapshot.history[6].actor, atCapActor);
+  assert.equal(fromSnapshot.history[6]!.actor, atCapActor);
 
   const fromParsed = parseHistory(history);
-  assert.equal(fromParsed[6].actor, atCapActor);
+  assert.equal(fromParsed[6]!.actor, atCapActor);
 
   const fromReplayed = TaskLifecycle.fromHistory("actorcap-restore", history);
-  assert.equal(fromReplayed.history[6].actor, atCapActor);
+  assert.equal(fromReplayed.history[6]!.actor, atCapActor);
   assert.equal(fromReplayed.state, "PAYOUT_PENDING");
 
   const ndjson = historyToNdjson(t);
   const fromNdjson = historyFromNdjson(ndjson);
-  assert.equal(fromNdjson[6].actor, atCapActor);
+  assert.equal(fromNdjson[6]!.actor, atCapActor);
 });

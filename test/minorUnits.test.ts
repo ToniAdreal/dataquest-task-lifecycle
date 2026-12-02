@@ -116,11 +116,11 @@ test("dispatch rejects sub-cent quotedAmount and leaves no trace", () => {
 test("dispatch still accepts 2-decimal amounts verbatim", () => {
   const t = toPayoutRequested("two-decimals");
   t.dispatch("PAYOUT_COMPLETE", { actor: "system", payoutAmount: 19.99 });
-  assert.equal(t.history[t.history.length - 1].payoutAmount, 19.99);
+  assert.equal(t.history[t.history.length - 1]!.payoutAmount, 19.99);
   const q = new TaskLifecycle("two-decimal-quote");
   q.dispatch("PUBLISH", { actor: "researcher" });
   q.dispatch("ACCEPT", { actor: "contributor", quotedAmount: 0.29 });
-  assert.equal(q.history[q.history.length - 1].quotedAmount, 0.29);
+  assert.equal(q.history[q.history.length - 1]!.quotedAmount, 0.29);
 });
 
 test("totalPaidOut accumulates integer minor units (demo 16349 scenario)", () => {
@@ -164,7 +164,7 @@ test("legacy float history still parses and its webhook still verifies", () => {
     const { prevHash: _prevHash, hash: _hash, ...rest } = entry;
     return rest;
   });
-  const last = history[history.length - 1];
+  const last = history[history.length - 1]!;
   last.payoutAmount = 1234.567;
   const legacy = TaskLifecycle.fromHistory("legacy-float", history);
   assert.equal(legacy.state, "PAID");

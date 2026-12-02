@@ -76,8 +76,8 @@ test("NaN clock throws the config error before any delivery (throwing deliverOne
   // is untouched — still pending with its single seeded attempt.
   assert.equal(calls, 0);
   assert.equal(outbox.pending().length, 1);
-  assert.equal(outbox.pending()[0].attempts, 1);
-  assert.equal(outbox.pending()[0].lastAt, 1000);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
+  assert.equal(outbox.pending()[0]!.lastAt, 1000);
 });
 
 test("NaN clock throws the config error before any delivery (false deliverOne)", async () => {
@@ -98,7 +98,7 @@ test("NaN clock throws the config error before any delivery (false deliverOne)",
   );
   assert.equal(calls, 0);
   assert.equal(outbox.pending().length, 1);
-  assert.equal(outbox.pending()[0].attempts, 1);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("Infinity clock throws the verbatim config error with zero deliveries", async () => {
@@ -118,7 +118,7 @@ test("Infinity clock throws the verbatim config error with zero deliveries", asy
     /retryPayoutWebhookOutbox: now must return a finite number of milliseconds since the epoch, got Infinity/,
   );
   assert.equal(calls, 0);
-  assert.equal(outbox.pending()[0].attempts, 1);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("non-number clock reading throws the verbatim config error", async () => {
@@ -138,7 +138,7 @@ test("non-number clock reading throws the verbatim config error", async () => {
     /retryPayoutWebhookOutbox: now must return a finite number of milliseconds since the epoch, got x/,
   );
   assert.equal(calls, 0);
-  assert.equal(outbox.pending()[0].attempts, 1);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("three pending pairs under a NaN clock: zero deliveries, all untouched", async () => {
@@ -206,8 +206,8 @@ test("clock going bad mid-run fails at the next round boundary, earlier round ke
   assert.equal(reads, 2);
   const pending = outbox.pending();
   assert.equal(pending.length, 1);
-  assert.equal(pending[0].attempts, 2);
-  assert.equal(pending[0].lastAt, 2000);
+  assert.equal(pending[0]!.attempts, 2);
+  assert.equal(pending[0]!.lastAt, 2000);
 });
 
 test("good clock: false and throwing branches keep the normal summary", async () => {
@@ -275,7 +275,7 @@ test("NaN clock dry run still reports wouldRetry and never reads the clock", asy
   });
   assert.equal(clockReads, 0);
   assert.equal(calls, 0);
-  assert.equal(outbox.pending()[0].attempts, 1);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("empty pending list returns an empty summary without reading the clock", async () => {
@@ -333,6 +333,6 @@ test("attempts are stamped with the round-start value, not a mid-round clock mov
   );
   assert.equal(summary.attempted, 1);
   assert.equal(reads, 1);
-  assert.equal(outbox.pending()[0].attempts, 2);
-  assert.equal(outbox.pending()[0].lastAt, 2000);
+  assert.equal(outbox.pending()[0]!.attempts, 2);
+  assert.equal(outbox.pending()[0]!.lastAt, 2000);
 });

@@ -138,7 +138,7 @@ test("actOnStaleTasks: failed tasks are left untouched — state and history unc
   const before = JSON.stringify(stuck.history);
 
   const results = actOnStaleTasks([stuck], undefined, BUDGET, NOW);
-  assert.equal(results[0].acted, false);
+  assert.equal(results[0]!.acted, false);
   assert.equal(stuck.state, "SUBMITTED");
   assert.equal(JSON.stringify(stuck.history), before);
 });
@@ -243,7 +243,7 @@ test("actOnStaleTasks: now is injectable — the same task is fresh earlier, sta
 
   const results = actOnStaleTasks([task], undefined, BUDGET, NOW);
   assert.equal(results.length, 1);
-  assert.equal(results[0].acted, true);
+  assert.equal(results[0]!.acted, true);
   assert.equal(task.state, "ABANDONED");
 });
 
@@ -269,11 +269,11 @@ test("actOnStaleTasks: the default action is an auditable dispatch by actor \"sy
   );
 
   assert.equal(results.length, 1);
-  assert.equal(results[0].acted, true);
+  assert.equal(results[0]!.acted, true);
   assert.equal(t.state, "ABANDONED");
   const history = t.history;
   assert.equal(history.length, historyBefore + 1);
-  const last = history[history.length - 1];
+  const last = history[history.length - 1]!;
   assert.equal(last.event, "ABANDON");
   assert.equal(last.from, "ACCEPTED");
   assert.equal(last.to, "ABANDONED");

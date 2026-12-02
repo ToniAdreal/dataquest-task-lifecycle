@@ -54,7 +54,7 @@ const DRIVE_AT = [
 /** Drive a fresh task to REJECTED. */
 function toRejected(task: TaskLifecycle): void {
   for (const [i, event] of TO_REJECTED.entries()) {
-    task.dispatch(event, { at: DRIVE_AT[i] });
+    task.dispatch(event, { at: DRIVE_AT[i]! });
   }
 }
 
@@ -79,7 +79,7 @@ function exhaustedInRejected(id: string): TaskLifecycle {
   for (const [i, event] of (
     ["SUBMIT", "BEGIN_REVIEW", "REJECT"] as const
   ).entries()) {
-    task.dispatch(event, { at: DRIVE_AT[7 + i] });
+    task.dispatch(event, { at: DRIVE_AT[7 + i]! });
   }
   assert.equal(task.state, "REJECTED");
   return task;
@@ -93,7 +93,7 @@ describe("SLA overdue x RESUBMIT budget", () => {
 
     task.dispatch("EXPIRE", { actor: "system" });
     assert.equal(task.state, "EXPIRED");
-    const last = task.history[task.history.length - 1];
+    const last = task.history[task.history.length - 1]!;
     assert.equal(last.event, "EXPIRE");
     assert.equal(last.from, "CAPTURING");
     assert.equal(last.to, "EXPIRED");
@@ -158,20 +158,20 @@ describe("SLA overdue x RESUBMIT budget", () => {
     const results = expireOverdueTasks([capturing, rejected], NOW);
     assert.equal(results.length, 2);
 
-    assert.equal(results[0].expired, true);
-    assert.equal(results[0].task.state, "EXPIRED");
-    assert.equal(results[0].entry?.event, "EXPIRE");
-    assert.equal(results[0].entry?.to, "EXPIRED");
+    assert.equal(results[0]!.expired, true);
+    assert.equal(results[0]!.task.state, "EXPIRED");
+    assert.equal(results[0]!.entry?.event, "EXPIRE");
+    assert.equal(results[0]!.entry?.to, "EXPIRED");
 
     // REJECTED has no EXPIRE edge: the watchdog must classify that
     // task as unexpirable (no error) and keep going — and the
     // classification must be about the missing edge, not the
     // exhausted budget.
-    assert.equal(results[1].expired, false);
-    assert.equal(results[1].unexpirable, true);
-    assert.equal("error" in results[1], false);
-    assert.equal(results[1].entry, undefined);
-    assert.equal(results[1].task.state, "REJECTED");
+    assert.equal(results[1]!.expired, false);
+    assert.equal(results[1]!.unexpirable, true);
+    assert.equal("error" in results[1]!, false);
+    assert.equal(results[1]!.entry, undefined);
+    assert.equal(results[1]!.task.state, "REJECTED");
   });
 
   it("snapshot round-trip preserves the combination on both sides", () => {

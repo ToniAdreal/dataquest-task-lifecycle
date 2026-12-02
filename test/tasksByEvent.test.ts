@@ -77,7 +77,7 @@ test("tasksByEvent: a task with two matching entries appears exactly once", () =
   const batch = [taskWithHistory("t-many", TO_RESUBMITTED_TWICE)];
   const result = tasksByEvent(batch, "RESUBMIT");
   assert.equal(result.length, 1);
-  assert.equal(result[0].id, "t-many");
+  assert.equal(result[0]!.id, "t-many");
   // Same task object, not a copy.
   assert.equal(result[0], batch[0]);
 });
@@ -147,7 +147,7 @@ test("tasksByEvent: the input array is not mutated", () => {
     before,
   );
   // The returned slice is a new array; pushing to it cannot leak back.
-  result.push(batch[1]);
+  result.push(batch[1]!);
   assert.equal(batch.length, 3);
 });
 

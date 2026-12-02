@@ -72,8 +72,8 @@ test("expiredTasks: agrees with isOverdue for every task in the batch", () => {
     acceptedTask("b"),
     acceptedTask("c"),
   ];
-  tasks[0].setSlaDeadline(PAST);
-  tasks[1].setSlaDeadline(FUTURE);
+  tasks[0]!.setSlaDeadline(PAST);
+  tasks[1]!.setSlaDeadline(FUTURE);
   const found = expiredTasks(tasks, NOW);
   for (const t of tasks) {
     assert.equal(found.includes(t), isOverdue(t, NOW));
@@ -91,6 +91,6 @@ test("expiredTasks: documented watchdog loop expires everything it returns", () 
   for (const task of found) task.dispatch("EXPIRE", { actor: "system" });
   assert.equal(overdue.state, "EXPIRED");
   assert.equal(paid.state, "EXPIRED");
-  assert.equal(overdue.history[overdue.history.length - 1].event, "EXPIRE");
+  assert.equal(overdue.history[overdue.history.length - 1]!.event, "EXPIRE");
   assert.equal(expiredTasks([overdue, paid], NOW).length, 0); // now terminal, no longer picked
 });

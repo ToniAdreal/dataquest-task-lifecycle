@@ -65,9 +65,9 @@ function runWalk(id: string, rand: () => number): WalkResult {
   let steps = 0;
   while (!task.isTerminal && steps < MAX_STEPS) {
     const allowed = allowedEvents(task.state);
-    const event = allowed[Math.floor(rand() * allowed.length)];
+    const event = allowed[Math.floor(rand() * allowed.length)]!;
     const opts: { actor: string; note?: string } = {
-      actor: ACTORS[Math.floor(rand() * ACTORS.length)],
+      actor: ACTORS[Math.floor(rand() * ACTORS.length)]!,
     };
     if (rand() < 0.5) opts.note = `walk ${id} step ${steps}`;
     task.dispatch(event, opts);
@@ -122,9 +122,9 @@ test("deterministic walks: no walk ever deadlocks, history stays intact", () => 
         allowed.length > 0,
         `non-terminal state must offer events (${task.state})`,
       );
-      const event = allowed[Math.floor(rand() * allowed.length)];
+      const event = allowed[Math.floor(rand() * allowed.length)]!;
       task.dispatch(event, {
-        actor: ACTORS[Math.floor(rand() * ACTORS.length)],
+        actor: ACTORS[Math.floor(rand() * ACTORS.length)]!,
       });
       steps++;
     }
@@ -157,7 +157,7 @@ test("deterministic walks: terminal states lock every event", () => {
     let steps = 0;
     while (!task.isTerminal && steps < MAX_STEPS) {
       const allowed = allowedEvents(task.state);
-      task.dispatch(allowed[Math.floor(rand() * allowed.length)]);
+      task.dispatch(allowed[Math.floor(rand() * allowed.length)]!);
       steps++;
     }
     assert.ok(task.isTerminal, `lock-${i} reached a terminal state`);
@@ -180,9 +180,9 @@ test("deterministic walks: fromHistory replays to the same final state", () => {
     let steps = 0;
     while (!task.isTerminal && steps < MAX_STEPS) {
       const allowed = allowedEvents(task.state);
-      const event = allowed[Math.floor(rand() * allowed.length)];
+      const event = allowed[Math.floor(rand() * allowed.length)]!;
       const opts: { actor: string; note?: string } = {
-        actor: ACTORS[Math.floor(rand() * ACTORS.length)],
+        actor: ACTORS[Math.floor(rand() * ACTORS.length)]!,
       };
       if (rand() < 0.5) opts.note = `replay ${i} step ${steps}`;
       task.dispatch(event, opts);

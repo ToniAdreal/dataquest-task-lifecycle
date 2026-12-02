@@ -119,13 +119,13 @@ test("staleActionSubscribe: default ABANDON notifies exactly once with the audit
   const t = acceptedStale("t-notified");
   const { calls } = collect(t);
 
-  const [result] = actOnStaleTasks([t], undefined, BUDGET, NOW);
+  const result = actOnStaleTasks([t], undefined, BUDGET, NOW)[0]!;
 
   assert.equal(result.acted, true);
   assert.equal(t.state, "ABANDONED");
   assert.equal(t.history.length, 3);
   assert.equal(calls.length, 1);
-  const [event, from, to, entry] = calls[0];
+  const [event, from, to, entry] = calls[0]!;
   assert.equal(event, "ABANDON");
   assert.equal(from, "ACCEPTED");
   assert.equal(to, "ABANDONED");
@@ -168,11 +168,11 @@ test("staleActionSubscribe: batch notifies only the acted tasks, each once", () 
   // Only the two stale non-terminal tasks are attempted.
   assert.equal(results.length, 2);
   assert.equal(a.calls.length, 1);
-  assert.equal(a.calls[0][0], "ABANDON");
-  assert.equal(a.calls[0][2], "ABANDONED");
+  assert.equal(a.calls[0]![0], "ABANDON");
+  assert.equal(a.calls[0]![2], "ABANDONED");
   assert.equal(b.calls.length, 1);
-  assert.equal(b.calls[0][0], "ABANDON");
-  assert.equal(b.calls[0][2], "ABANDONED");
+  assert.equal(b.calls[0]![0], "ABANDON");
+  assert.equal(b.calls[0]![2], "ABANDONED");
   // Untouched tasks produce no result entry and no notification.
   assert.equal(c.calls.length, 0);
   assert.equal(d.calls.length, 0);
@@ -217,12 +217,12 @@ test("staleActionSubscribe: policy-refused task notifies nobody and the batch co
   refused.dispatch("ABANDON", { actor: "ops-lead" });
   assert.equal(refused.state, "ABANDONED");
   assert.equal(r.calls.length, 1);
-  assert.equal(r.calls[0][0], "ABANDON");
-  assert.equal(r.calls[0][3].actor, "ops-lead");
+  assert.equal(r.calls[0]![0], "ABANDON");
+  assert.equal(r.calls[0]![3].actor, "ops-lead");
 
   assert.equal(byId(results, "t-allowed").acted, true);
   assert.equal(a.calls.length, 1);
-  assert.equal(a.calls[0][3].actor, "system");
+  assert.equal(a.calls[0]![3].actor, "system");
   assert.equal(byId(results, "t-free").acted, true);
   assert.equal(f.calls.length, 1);
 });
@@ -232,7 +232,7 @@ test("staleActionSubscribe: failed transition notifies nobody and leaves no trac
   const { calls } = collect(stuck);
   const before = JSON.stringify(stuck.history);
 
-  const [result] = actOnStaleTasks([stuck], undefined, BUDGET, NOW);
+  const result = actOnStaleTasks([stuck], undefined, BUDGET, NOW)[0]!;
 
   assert.equal(result.acted, false);
   assert.match(result.error ?? "", /invalid transition: ABANDON from SUBMITTED/);
@@ -277,7 +277,7 @@ test("staleActionSubscribe: unsubscribed listener stays silent while the executo
   unsub();
   assert.equal(t.listenerCount, 0);
 
-  const [result] = actOnStaleTasks([t], undefined, BUDGET, NOW);
+  const result = actOnStaleTasks([t], undefined, BUDGET, NOW)[0]!;
 
   assert.equal(result.acted, true);
   assert.equal(t.state, "ABANDONED");
@@ -292,12 +292,12 @@ test("staleActionSubscribe: a throwing listener does not break the executor acti
   });
   const peer = collect(t);
 
-  const [result] = actOnStaleTasks([t], undefined, BUDGET, NOW);
+  const result = actOnStaleTasks([t], undefined, BUDGET, NOW)[0]!;
 
   assert.equal(result.acted, true);
   assert.equal(t.state, "ABANDONED");
   assert.equal(t.history.length, 3);
   assert.equal(peer.calls.length, 1);
-  assert.equal(peer.calls[0][0], "ABANDON");
-  assert.equal(peer.calls[0][2], "ABANDONED");
+  assert.equal(peer.calls[0]![0], "ABANDON");
+  assert.equal(peer.calls[0]![2], "ABANDONED");
 });

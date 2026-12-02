@@ -604,6 +604,19 @@ change type; no entry describes a feature that is not in the history.
   changes, no new tests (bench rows are not unit-tested by
   convention).
 
+### Changed
+
+- Type strictness: `tsconfig.json` enables `noUncheckedIndexedAccess`
+  (2026-12-02, backlog #1533): every indexed access in `src/`,
+  `bench/` and `test/` is now narrowed at the point the value is
+  provably in range (loop bounds, length guards, fixed fixtures,
+  post-dispatch history reads, modulo cursors) with a non-null
+  assertion, or with an explicit guard where the value can genuinely
+  be absent. Zero behaviour change: no runtime code path changed,
+  `strict` and `exactOptionalPropertyTypes` untouched, test count
+  unchanged (2413 tests). Mutation check: removing one narrowing
+  makes `tsc --noEmit` fail.
+
 ### Fixed
 
 - `parsePayoutRetryAfter` now clamps its returned delay to the Node

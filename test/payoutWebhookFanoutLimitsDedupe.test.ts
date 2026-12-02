@@ -99,7 +99,7 @@ function routerFetch(statusByUrl: Record<string, number>): {
   const calls: RecordedCall[] = [];
   const fetchImpl: PayoutWebhookFetchImpl = async (url, init) => {
     calls.push({ url, init });
-    return new Response("{}", { status: statusByUrl[url] });
+    return new Response("{}", { status: statusByUrl[url]! });
   };
   return { fetchImpl, callsTo: (u) => calls.filter((c) => c.url === u) };
 }
@@ -163,10 +163,10 @@ test("partial fan-out failure: successes record first sightings, the failed endp
   assert.equal(out.delivered, 2);
   assert.equal(out.failed, 1);
   assert.deepEqual(out.results[0], { ok: true, attempts: 1, status: 200 });
-  assert.equal(out.results[1].ok, false);
-  assert.equal(out.results[1].attempts, 2, "500 retries are exhausted, not cut short");
-  assert.equal(out.results[1].status, 500);
-  assert.match(out.results[1].error ?? "", /server responded with status 500/);
+  assert.equal(out.results[1]!.ok, false);
+  assert.equal(out.results[1]!.attempts, 2, "500 retries are exhausted, not cut short");
+  assert.equal(out.results[1]!.status, 500);
+  assert.match(out.results[1]!.error ?? "", /server responded with status 500/);
   assert.deepEqual(out.results[2], { ok: true, attempts: 1, status: 200 });
   assert.equal(callsTo(URL_A).length, 1);
   assert.equal(callsTo(URL_B).length, 2, "the failing endpoint burned both attempts");
@@ -175,8 +175,8 @@ test("partial fan-out failure: successes record first sightings, the failed endp
   const dedupeA = new PayoutEventDedupe();
   const dedupeB = new PayoutEventDedupe();
   const dedupeC = new PayoutEventDedupe();
-  const [callA] = callsTo(URL_A);
-  const [callC] = callsTo(URL_C);
+  const callA = callsTo(URL_A)[0]!;
+  const callC = callsTo(URL_C)[0]!;
   // Successful endpoints' first deliveries are first sightings.
   assert.equal(receive(bodyOf(callA), signatureOf(callA), dedupeA, SECRET_A), "accepted");
   assert.equal(dedupeA.size, 1);
@@ -203,7 +203,7 @@ test("partial fan-out failure: successes record first sightings, the failed endp
   );
   assert.equal(out2.delivered, 1);
   assert.equal(out2.failed, 0);
-  const [recoveredCall] = recovery.callsTo(URL_B);
+  const recoveredCall = recovery.callsTo(URL_B)[0]!;
   assert.equal(
     receive(bodyOf(recoveredCall), signatureOf(recoveredCall), dedupeB, SECRET_B),
     "accepted",

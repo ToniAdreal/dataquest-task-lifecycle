@@ -69,7 +69,7 @@ function withMutatedLastLine(
   mutate: (entry: Record<string, unknown>) => void,
 ): string {
   const lines = text.trim().split("\n");
-  const last = JSON.parse(lines[lines.length - 1]) as Record<string, unknown>;
+  const last = JSON.parse(lines[lines.length - 1]!) as Record<string, unknown>;
   mutate(last);
   lines[lines.length - 1] = JSON.stringify(last);
   return lines.join("\n") + "\n";
@@ -88,7 +88,7 @@ describe("NDJSON x payout fields", () => {
     const rebuilt = TaskLifecycle.fromHistory("ndjson-payout-1b", entries);
     assert.equal(rebuilt.state, "PAID");
     assert.deepEqual([...rebuilt.history], [...task.history]);
-    const last = rebuilt.history[rebuilt.history.length - 1];
+    const last = rebuilt.history[rebuilt.history.length - 1]!;
     assert.equal(last.event, "PAYOUT_COMPLETE");
     assert.equal(last.payoutRef, "xfer-ndjson-1");
     assert.equal(last.payoutAmount, 10098.5);
@@ -106,7 +106,7 @@ describe("NDJSON x payout fields", () => {
       assert.equal("payoutRef" in entry, false);
       assert.equal("payoutAmount" in entry, false);
     }
-    const last = JSON.parse(lines[lines.length - 1]) as Record<
+    const last = JSON.parse(lines[lines.length - 1]!) as Record<
       string,
       unknown
     >;
@@ -139,7 +139,7 @@ describe("NDJSON x payout fields", () => {
     );
     assert.deepEqual([...rebuilt.history], [...task.history]);
     assert.equal(
-      rebuilt.history[rebuilt.history.length - 1].payoutAmount,
+      rebuilt.history[rebuilt.history.length - 1]!.payoutAmount,
       0,
     );
     assert.equal(totalPaidOut([rebuilt]), 0);
@@ -151,7 +151,7 @@ describe("NDJSON x payout fields", () => {
       "ndjson-payout-5b",
       historyFromNdjson(historyToNdjson(task)),
     );
-    const last = rebuilt.history[rebuilt.history.length - 1];
+    const last = rebuilt.history[rebuilt.history.length - 1]!;
     assert.equal(last.payoutAmount, 2500);
     assert.equal(last.payoutRef, undefined);
     assert.equal(rebuilt.state, "PAID");
@@ -163,7 +163,7 @@ describe("NDJSON x payout fields", () => {
       "ndjson-payout-6b",
       historyFromNdjson(historyToNdjson(task)),
     );
-    const last = rebuilt.history[rebuilt.history.length - 1];
+    const last = rebuilt.history[rebuilt.history.length - 1]!;
     assert.equal(last.payoutRef, "xfer-ndjson-6");
     assert.equal(last.payoutAmount, undefined);
     assert.equal(rebuilt.state, "PAID");
@@ -192,7 +192,7 @@ describe("NDJSON x payout fields", () => {
       "ndjson-payout-7c",
       historyFromNdjson(historyToNdjson(rebuilt)),
     );
-    const last = again.history[again.history.length - 1];
+    const last = again.history[again.history.length - 1]!;
     assert.equal(last.payoutRef, "xfer-ndjson-7");
     assert.equal(last.payoutAmount, 3750.5);
     assert.equal(again.state, "PAID");

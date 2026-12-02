@@ -208,7 +208,7 @@ test("reconcile unreconciled group equals the unreconciled screen", () => {
     ["rec-taskonly"],
   );
   assert.equal(reconciled.amountMismatch.length, 1);
-  assert.equal(reconciled.amountMismatch[0].task.id, "rec-mismatch");
+  assert.equal(reconciled.amountMismatch[0]!.task.id, "rec-mismatch");
   assert.deepEqual(
     reconciled.ledgerOnly.map((row) => row.payoutRef),
     ["xfer-ledger-only", "xfer-request", "xfer-reqref", "xfer-ref-no-amount"],

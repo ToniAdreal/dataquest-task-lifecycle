@@ -220,10 +220,10 @@ test("fan-out: bad endpoint secret fails only that endpoint, zero fetch", async 
   );
   assert.equal(result.delivered, 1);
   assert.equal(result.failed, 1);
-  assert.equal(result.results[0].ok, false);
-  assert.equal(result.results[0].attempts, 0);
-  assert.equal(result.results[0].error, WRONG_TYPE_MESSAGE);
-  assert.equal(result.results[1].ok, true);
+  assert.equal(result.results[0]!.ok, false);
+  assert.equal(result.results[0]!.attempts, 0);
+  assert.equal(result.results[0]!.error, WRONG_TYPE_MESSAGE);
+  assert.equal(result.results[1]!.ok, true);
   // Only the good endpoint ever reached fetch: the bad secret fails
   // at build time, before any request is made.
   assert.equal(fetchCalls, 1);

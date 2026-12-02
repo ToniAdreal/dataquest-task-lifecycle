@@ -80,7 +80,7 @@ describe("expireOverdueTasks pins the screening now (#1252)", () => {
 
   it("an explicit at still wins over the screening now", () => {
     const task = openOverdueTask("pinned");
-    const [result] = expireOverdueTasks([task], NOW, LATER_AT);
+    const result = expireOverdueTasks([task], NOW, LATER_AT)[0]!;
 
     assert.equal(result.expired, true);
     assert.equal(result.entry?.at, LATER_AT.toISOString());
@@ -90,11 +90,11 @@ describe("expireOverdueTasks pins the screening now (#1252)", () => {
 
   it("an explicit at as a canonical string still wins", () => {
     const task = openOverdueTask("pinned-string");
-    const [result] = expireOverdueTasks(
+    const result = expireOverdueTasks(
       [task],
       NOW,
       "2026-06-20T08:30:00.000Z",
-    );
+    )[0]!;
 
     assert.equal(result.expired, true);
     assert.equal(result.entry?.at, "2026-06-20T08:30:00.000Z");
@@ -102,14 +102,14 @@ describe("expireOverdueTasks pins the screening now (#1252)", () => {
 
   it("dry run predicts against the same pin: the landed entry matches the rehearsal", () => {
     const dryTask = openOverdueTask("rehearsed");
-    const [dry] = expireOverdueTasks([dryTask], NOW, undefined, {
+    const dry = expireOverdueTasks([dryTask], NOW, undefined, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(dry.wouldExpire, true);
     assert.equal(dry.error, undefined);
 
     const liveTask = openOverdueTask("rehearsed");
-    const [live] = expireOverdueTasks([liveTask], NOW);
+    const live = expireOverdueTasks([liveTask], NOW)[0]!;
     assert.equal(live.expired, true);
     assert.equal(live.entry?.at, NOW.toISOString());
     // The rehearsal agreed with the live run, and the live entry
@@ -130,9 +130,9 @@ describe("expireOverdueTasks pins the screening now (#1252)", () => {
       t.setSlaDeadline(PAST);
       return t;
     };
-    const [dry] = expireOverdueTasks([build()], NOW, undefined, {
+    const dry = expireOverdueTasks([build()], NOW, undefined, {
       dryRun: true,
-    });
+    })[0]!;
     assert.equal(dry.wouldExpire, false);
     assert.match(
       dry.error ?? "",
@@ -140,7 +140,7 @@ describe("expireOverdueTasks pins the screening now (#1252)", () => {
     );
 
     const twin = build();
-    const [live] = expireOverdueTasks([twin], NOW);
+    const live = expireOverdueTasks([twin], NOW)[0]!;
     assert.equal(live.expired, false);
     assert.equal(live.error, dry.error);
     assert.ok(!("entry" in live), "failed outcome must not carry an entry");

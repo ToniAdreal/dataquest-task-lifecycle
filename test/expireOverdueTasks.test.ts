@@ -123,7 +123,7 @@ describe("expireOverdueTasks", () => {
     );
     const results = expireOverdueTasks([t], new Date("2026-07-01T00:00:00.000Z"));
     assert.equal(results.length, 1);
-    assert.equal(results[0].expired, true);
+    assert.equal(results[0]!.expired, true);
   });
 
   it("leaves classified tasks untouched: state and history unchanged", () => {
@@ -133,9 +133,9 @@ describe("expireOverdueTasks", () => {
 
     const results = expireOverdueTasks([stuck], NOW);
     assert.equal(results.length, 1);
-    assert.equal(results[0].expired, false);
-    assert.equal(results[0].unexpirable, true);
-    assert.equal("error" in results[0], false);
+    assert.equal(results[0]!.expired, false);
+    assert.equal(results[0]!.unexpirable, true);
+    assert.equal("error" in results[0]!, false);
     assert.equal(stuck.state, "REJECTED");
     assert.equal(JSON.stringify(stuck.history), before);
   });
@@ -146,10 +146,10 @@ describe("expireOverdueTasks", () => {
     const historyBefore = t.history.length;
 
     const results = expireOverdueTasks([t], NOW);
-    assert.equal(results[0].expired, true);
+    assert.equal(results[0]!.expired, true);
     const history = t.history;
     assert.equal(history.length, historyBefore + 1);
-    const last = history[history.length - 1];
+    const last = history[history.length - 1]!;
     assert.equal(last.event, "EXPIRE");
     assert.equal(last.from, "OPEN");
     assert.equal(last.to, "EXPIRED");

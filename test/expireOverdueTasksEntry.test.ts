@@ -43,7 +43,7 @@ function stuckTask(id: string): TaskLifecycle {
 
 function lastEntry(task: TaskLifecycle) {
   const history = task.history;
-  return history[history.length - 1];
+  return history[history.length - 1]!;
 }
 
 describe("expireOverdueTasks entry (auditable watchdog report)", () => {
@@ -52,7 +52,7 @@ describe("expireOverdueTasks entry (auditable watchdog report)", () => {
     const results = expireOverdueTasks([t], NOW);
 
     assert.equal(results.length, 1);
-    const result = results[0];
+    const result = results[0]!;
     assert.equal(result.expired, true);
     assert.ok(result.entry, "expected entry on success");
 
@@ -67,7 +67,7 @@ describe("expireOverdueTasks entry (auditable watchdog report)", () => {
 
   it("the attached entry describes the EXPIRE transition itself", () => {
     const t = openTask("audit");
-    const [result] = expireOverdueTasks([t], NOW);
+    const result = expireOverdueTasks([t], NOW)[0]!;
 
     assert.equal(result.entry?.event, "EXPIRE");
     assert.equal(result.entry?.from, "OPEN");
@@ -77,7 +77,7 @@ describe("expireOverdueTasks entry (auditable watchdog report)", () => {
 
   it("omits the entry field entirely on an unexpirable task", () => {
     const t = stuckTask("stuck");
-    const [result] = expireOverdueTasks([t], NOW);
+    const result = expireOverdueTasks([t], NOW)[0]!;
 
     assert.equal(result.expired, false);
     assert.equal(result.unexpirable, true);
@@ -90,7 +90,7 @@ describe("expireOverdueTasks entry (auditable watchdog report)", () => {
 
   it("the entry is detached: a fresh read is deep-equal but reference-independent, and writes throw", () => {
     const t = openTask("detached");
-    const [result] = expireOverdueTasks([t], NOW);
+    const result = expireOverdueTasks([t], NOW)[0]!;
     const entry = result.entry!;
     const fresh = lastEntry(t);
 
@@ -118,11 +118,11 @@ describe("expireOverdueTasks entry (auditable watchdog report)", () => {
     const results = expireOverdueTasks([ok, stuck], NOW);
 
     assert.equal(results.length, 2);
-    assert.equal(results[0].expired, true);
-    assert.ok(results[0].entry, "success must carry entry");
-    assert.equal(results[0].entry?.to, "EXPIRED");
-    assert.equal(results[1].expired, false);
-    assert.ok(!("entry" in results[1]), "failure must omit entry");
+    assert.equal(results[0]!.expired, true);
+    assert.ok(results[0]!.entry, "success must carry entry");
+    assert.equal(results[0]!.entry?.to, "EXPIRED");
+    assert.equal(results[1]!.expired, false);
+    assert.ok(!("entry" in results[1]!), "failure must omit entry");
   });
 
   it("a not-overdue task is never attempted and produces no entry", () => {

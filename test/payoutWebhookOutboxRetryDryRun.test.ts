@@ -166,8 +166,8 @@ test("a throwing or failing deliverOne is never called in a dry run", async () =
     wouldRetry: [{ endpoint: A, eventId: EVT_1, wouldRetry: true }],
   });
   // No failure was recorded for the never-made attempt.
-  assert.equal(outbox.pending()[0].attempts, 1);
-  assert.equal(outbox.pending()[0].lastError, "server responded with status 500");
+  assert.equal(outbox.pending()[0]!.attempts, 1);
+  assert.equal(outbox.pending()[0]!.lastError, "server responded with status 500");
 
   // Same for a deliverOne that would return false.
   calls = 0;
@@ -181,7 +181,7 @@ test("a throwing or failing deliverOne is never called in a dry run", async () =
   );
   assert.equal(calls, 0);
   assert.equal(summary2.attempted, 0);
-  assert.equal(outbox.pending()[0].attempts, 1);
+  assert.equal(outbox.pending()[0]!.attempts, 1);
 });
 
 test("dead-lettered pairs are excluded from wouldRetry", async () => {
@@ -383,11 +383,11 @@ test("returned wouldRetry entries are detached from the ledger", async () => {
   );
   assert.equal(summary.wouldRetry?.length, 1);
   // Mutating a returned entry must not touch the ledger.
-  summary.wouldRetry![0].endpoint = "https://forged.example/hooks";
-  summary.wouldRetry![0].eventId = "evt-forged";
+  summary.wouldRetry![0]!.endpoint = "https://forged.example/hooks";
+  summary.wouldRetry![0]!.eventId = "evt-forged";
   assert.equal(outbox.pending().length, 1);
-  assert.equal(outbox.pending()[0].endpoint, A);
-  assert.equal(outbox.pending()[0].eventId, EVT_1);
+  assert.equal(outbox.pending()[0]!.endpoint, A);
+  assert.equal(outbox.pending()[0]!.eventId, EVT_1);
 
   // A second dry run reports the same pair again, freshly built.
   const again = await retryPayoutWebhookOutbox(

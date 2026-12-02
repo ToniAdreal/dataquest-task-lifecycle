@@ -74,26 +74,26 @@ function assertNamesSeq(
 describe("parseHistory names the first broken chain entry", () => {
   it("a tampered middle entry names its seq", () => {
     const tampered = wireClone(chainedTask().history);
-    tampered[2].actor = "mallory";
+    tampered[2]!.actor = "mallory";
     assert.equal(verifyHistoryChain(tampered), false);
     assertNamesSeq(() => parseHistory(tampered), 2, 3);
   });
 
   it("a tampered first entry names seq 1", () => {
     const tampered = wireClone(chainedTask().history);
-    tampered[0].note = "forged spec";
+    tampered[0]!.note = "forged spec";
     assertNamesSeq(() => parseHistory(tampered), 0, 1);
   });
 
   it("a forged stored hash names the entry carrying it", () => {
     const forged = wireClone(chainedTask().history);
-    forged[3].hash = "0".repeat(64);
+    forged[3]!.hash = "0".repeat(64);
     assertNamesSeq(() => parseHistory(forged), 3, 4);
   });
 
   it("a forged prevHash names the entry carrying it", () => {
     const forged = wireClone(chainedTask().history);
-    forged[1].prevHash = "f".repeat(64);
+    forged[1]!.prevHash = "f".repeat(64);
     assertNamesSeq(() => parseHistory(forged), 1, 2);
   });
 
@@ -103,7 +103,7 @@ describe("parseHistory names the first broken chain entry", () => {
     // at index 1, so the from/to continuity check — which runs before
     // the chain check — rejects it and names entry[1] (seq 2), the
     // first entry after the gap. The chain detector agrees.
-    const shortened = [original[0], ...original.slice(2)].map((e, i) => ({
+    const shortened = [original[0]!, ...original.slice(2)].map((e, i) => ({
       ...e,
       seq: i + 1,
     }));
@@ -121,12 +121,12 @@ describe("parseHistory names the first broken chain entry", () => {
     // structural checks pass — the hash chain is what catches the
     // rewrite, at the patched entry (seq 2): its prevHash still
     // points at the deleted entry's hash.
-    const patched = [original[0], ...original.slice(2)].map((e, i) => ({
+    const patched = [original[0]!, ...original.slice(2)].map((e, i) => ({
       ...e,
       seq: i + 1,
     }));
     patched[1] = {
-      ...patched[1],
+      ...patched[1]!,
       event: "ACCEPT",
       from: "OPEN",
       to: "ACCEPTED",
@@ -135,7 +135,7 @@ describe("parseHistory names the first broken chain entry", () => {
     // fires first: the last entry becomes the START_CAPTURE the new
     // ACCEPTED state legally leads to.
     patched[2] = {
-      ...patched[2],
+      ...patched[2]!,
       event: "START_CAPTURE",
       from: "ACCEPTED",
       to: "CAPTURING",
@@ -149,7 +149,7 @@ describe("parseHistory names the first broken chain entry", () => {
     // Swapping the first two entries breaks the "must start at
     // DRAFT" structural check, which runs before the chain check and
     // names entry[0] (seq 1). The chain detector agrees.
-    const reordered = [original[1], original[0], ...original.slice(2)].map(
+    const reordered = [original[1]!, original[0]!, ...original.slice(2)].map(
       (e, i) => ({ ...e, seq: i + 1 }),
     );
     assert.equal(verifyHistoryChain(reordered), false);
@@ -161,7 +161,7 @@ describe("parseHistory names the first broken chain entry", () => {
 
   it("a keyed history tampered with names its seq under the secret", () => {
     const tampered = wireClone(keyedTask().history);
-    tampered[1].actor = "mallory";
+    tampered[1]!.actor = "mallory";
     assert.equal(
       verifyHistoryChain(tampered, { auditSecret: SECRET }),
       false,
@@ -183,8 +183,8 @@ describe("parseHistory names the first broken chain entry", () => {
 describe("parseHistory names the first entry in a mixed log", () => {
   it("a hashless middle entry names its seq", () => {
     const mixed = wireClone(chainedTask().history);
-    delete mixed[2].hash;
-    delete mixed[2].prevHash;
+    delete mixed[2]!.hash;
+    delete mixed[2]!.prevHash;
     assert.equal(verifyHistoryChain(mixed), false);
     assert.throws(
       () => parseHistory(mixed),
@@ -194,8 +194,8 @@ describe("parseHistory names the first entry in a mixed log", () => {
 
   it("a hashless-first log names the first chained entry", () => {
     const mixed = wireClone(chainedTask().history);
-    delete mixed[0].hash;
-    delete mixed[0].prevHash;
+    delete mixed[0]!.hash;
+    delete mixed[0]!.prevHash;
     assert.throws(
       () => parseHistory(mixed),
       /invalid history: entry\[1\]: hash-chain entries must not be mixed with hashless entries at entry seq 2/,
@@ -223,7 +223,7 @@ describe("NDJSON import retags the located chain error with its line", () => {
     const lines = historyToNdjson(task).split("\n");
     // Tamper the seq-3 START_CAPTURE line (index 2), then pad the
     // text with blank lines so the physical line is 5, not 3.
-    const tamperedLine = lines[2].replace(
+    const tamperedLine = lines[2]!.replace(
       '"actor":"contributor-7"',
       '"actor":"mallory"',
     );
@@ -237,7 +237,7 @@ describe("NDJSON import retags the located chain error with its line", () => {
   it("a mixed log imported from NDJSON reports its line and seq", () => {
     const task = chainedTask();
     const lines = historyToNdjson(task).split("\n");
-    const stripped = JSON.parse(lines[2]) as Record<string, unknown>;
+    const stripped = JSON.parse(lines[2]!) as Record<string, unknown>;
     delete stripped.hash;
     delete stripped.prevHash;
     lines[2] = JSON.stringify(stripped);
@@ -262,7 +262,7 @@ describe("legal chains and legacy logs are unchanged", () => {
     assert.equal(verifyHistoryChain(legacy), true);
     const parsed = parseHistory(legacy);
     assert.equal(parsed.length, 4);
-    assert.equal(parsed[0].hash, undefined);
+    assert.equal(parsed[0]!.hash, undefined);
   });
 
   it("an empty history still parses and verifies", () => {

@@ -65,7 +65,7 @@ function stubFetch(script: Array<Response | Error>): {
   const state = { calls: 0 };
   const fetchImpl = (async () => {
     state.calls += 1;
-    const step = script[Math.min(state.calls - 1, script.length - 1)];
+    const step = script[Math.min(state.calls - 1, script.length - 1)]!;
     if (step instanceof Error) throw step;
     return new Response(step.body, { status: step.status, headers: step.headers });
   }) as typeof fetch;
@@ -143,7 +143,8 @@ test("jitterMs spreads each backoff wait inside [backoff, backoff + jitterMs]", 
     });
     assert.equal(result.ok, true);
     assert.equal(delays.length, 2);
-    const [first, second] = delays;
+    const first = delays[0]!;
+    const second = delays[1]!;
     assert.ok(
       first >= 100 && first <= 1100,
       `first delay ${first} outside [100, 1100]`,
@@ -180,7 +181,7 @@ test("a 429 Retry-After hint is waited exactly even with jitterMs set", async ()
   // The hint is the receiver's prescribed time: exact, no jitter.
   assert.equal(delays[0], 30000);
   // The 500 fallback still carries jitter.
-  assert.ok(delays[1] >= 200 && delays[1] <= 1200);
+  assert.ok(delays[1]! >= 200 && delays[1]! <= 1200);
 });
 
 test("invalid jitterMs throws before any request is made", async () => {
@@ -274,7 +275,7 @@ test("deliverPayoutWebhookToMany forwards call-level and per-endpoint jitterMs",
   assert.equal(out.delivered, 2);
   assert.equal(inherited.delays.length, 1);
   assert.ok(
-    inherited.delays[0] >= 100 && inherited.delays[0] <= 1100,
+    inherited.delays[0]! >= 100 && inherited.delays[0]! <= 1100,
     "call-level jitter must reach the endpoint",
   );
   assert.deepEqual(

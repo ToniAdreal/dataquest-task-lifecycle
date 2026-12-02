@@ -66,7 +66,7 @@ function endpointUrls(n: number): string[] {
 const SECRETS = [SECRET_A, SECRET_B, SECRET_C, SECRET_D, SECRET_E];
 
 function endpoints(n: number): { url: string; secret: string }[] {
-  return endpointUrls(n).map((url, i) => ({ url, secret: SECRETS[i] }));
+  return endpointUrls(n).map((url, i) => ({ url, secret: SECRETS[i]! }));
 }
 
 interface EndpointBehaviour {
@@ -247,9 +247,9 @@ test("deadline under a cap aborts the in-flight endpoint and reports queued endp
     // First endpoint hangs until its signal aborts; the other two
     // would answer fast, but the deadline fires before the pool
     // reaches them.
-    [urls[0], { delayMs: 60_000, status: 200 }],
-    [urls[1], { delayMs: 0, status: 200 }],
-    [urls[2], { delayMs: 0, status: 200 }],
+    [urls[0]!, { delayMs: 60_000, status: 200 }],
+    [urls[1]!, { delayMs: 0, status: 200 }],
+    [urls[2]!, { delayMs: 0, status: 200 }],
   ]);
   const counting = makeCountingFetch(byUrl);
   const started = Date.now();
@@ -303,9 +303,9 @@ test("deadline under a cap aborts the in-flight endpoint and reports queued endp
 test("a slow endpoint does not serialize the fast ones behind it, results stay in endpoint order", async () => {
   const urls = endpointUrls(3);
   const byUrl = new Map([
-    [urls[0], { delayMs: 150, status: 200 }],
-    [urls[1], { delayMs: 10, status: 200 }],
-    [urls[2], { delayMs: 10, status: 200 }],
+    [urls[0]!, { delayMs: 150, status: 200 }],
+    [urls[1]!, { delayMs: 10, status: 200 }],
+    [urls[2]!, { delayMs: 10, status: 200 }],
   ]);
   const counting = makeCountingFetch(byUrl);
   const started = Date.now();
@@ -327,8 +327,8 @@ test("a slow endpoint does not serialize the fast ones behind it, results stay i
   assert.ok(out.results.every((r) => r.ok && r.attempts === 1));
   // The third endpoint finished before the slow first one did: it
   // started as soon as the second finished, not after the first.
-  const slowFinishedAt = counting.finishedAt.get(urls[0]) ?? 0;
-  const thirdFinishedAt = counting.finishedAt.get(urls[2]) ?? 0;
+  const slowFinishedAt = counting.finishedAt.get(urls[0]!) ?? 0;
+  const thirdFinishedAt = counting.finishedAt.get(urls[2]!) ?? 0;
   assert.ok(
     thirdFinishedAt < slowFinishedAt,
     "third endpoint must finish before the slow first endpoint",
@@ -338,9 +338,9 @@ test("a slow endpoint does not serialize the fast ones behind it, results stay i
 test("one endpoint failing with 500 never blocks the pool's other endpoints", async () => {
   const urls = endpointUrls(3);
   const byUrl = new Map([
-    [urls[0], { delayMs: 0, status: 200 }],
-    [urls[1], { delayMs: 0, status: 500 }],
-    [urls[2], { delayMs: 0, status: 200 }],
+    [urls[0]!, { delayMs: 0, status: 200 }],
+    [urls[1]!, { delayMs: 0, status: 500 }],
+    [urls[2]!, { delayMs: 0, status: 200 }],
   ]);
   const counting = makeCountingFetch(byUrl);
   const out = await deliverPayoutWebhookToMany(
