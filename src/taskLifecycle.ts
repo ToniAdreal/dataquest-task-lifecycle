@@ -1397,7 +1397,7 @@ export function expireOverdueTasks(
       // The history getter returns frozen detached copies, so the last
       // entry is already the immutable audit record of this dispatch.
       const history = task.history;
-      return { task, expired: true, entry: history[history.length - 1] };
+      return { task, expired: true, entry: history[history.length - 1]! };
     } catch (err) {
       // A missing EXPIRE edge is a classification, not a failure:
       // the task is overdue but unexpirable (DRAFT, REJECTED or
@@ -1515,7 +1515,7 @@ export function staleTasks(
     if (history.length === 0) return false;
     // parseHistory() validates canonical ISO on every append, so this
     // parse cannot fail on entries produced by dispatch()/fromJSON().
-    const enteredAt = Date.parse(history[history.length - 1].at);
+    const enteredAt = Date.parse(history[history.length - 1]!.at);
     if (!Number.isFinite(enteredAt)) return false;
     return nowMs - enteredAt > maxAgeMs;
   });
@@ -1699,7 +1699,7 @@ export function actOnStaleTasks(
       run(task);
       const history = task.history;
       return history.length > before
-        ? { task, acted: true, entry: history[history.length - 1] }
+        ? { task, acted: true, entry: history[history.length - 1]! }
         : { task, acted: true };
     } catch (err) {
       return {
@@ -2200,7 +2200,7 @@ export function parseMinorUnits(text: string): number {
   }
   const fraction = (match[3] ?? "").padEnd(2, "0");
   const total =
-    BigInt(match[2]) * 100n + BigInt(fraction === "" ? "0" : fraction);
+    BigInt(match[2]!) * 100n + BigInt(fraction === "" ? "0" : fraction);
   if (total > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new Error(
       `minor units conversion overflowed: ${JSON.stringify(text)} is too large to represent in minor units`,
@@ -5364,7 +5364,7 @@ export function diffTaskSnapshots(
   for (let i = 0; i < a.history.length; i++) {
     if (
       i >= b.history.length ||
-      canonicalDiffJson(a.history[i]) !== canonicalDiffJson(b.history[i])
+      canonicalDiffJson(a.history[i]!) !== canonicalDiffJson(b.history[i])
     ) {
       throw new Error(
         `snapshot diff failed: history of task ${JSON.stringify(a.id)} diverged at entry ${i + 1} (b is not an append-only extension of a)`,
@@ -5373,7 +5373,7 @@ export function diffTaskSnapshots(
   }
   const appended = b.history.slice(a.history.length);
   let expectedSeq =
-    a.history.length > 0 ? a.history[a.history.length - 1].seq : 0;
+    a.history.length > 0 ? a.history[a.history.length - 1]!.seq : 0;
   for (const entry of appended) {
     expectedSeq += 1;
     if (entry.seq !== expectedSeq) {
@@ -5398,8 +5398,8 @@ export function diffTaskSnapshots(
   }
   if (appended.length > 0) {
     diff.historyAppended = {
-      fromSeq: appended[0].seq,
-      toSeq: appended[appended.length - 1].seq,
+      fromSeq: appended[0]!.seq,
+      toSeq: appended[appended.length - 1]!.seq,
       entries: appended.map((entry) => ({ ...entry })),
     };
   }
@@ -5613,7 +5613,7 @@ function findFirstChainBreak(
   }
   let expectedPrev = GENESIS_PREV_HASH;
   for (let i = 0; i < history.length; i++) {
-    const entry = history[i];
+    const entry = history[i]!;
     if (entry.prevHash !== expectedPrev) return i;
     const canonical = canonicalHistoryEntry(entry);
     const recomputed = hashHistoryEntry(canonical, entry.prevHash!, secret);
@@ -5712,7 +5712,7 @@ function chainHistoryEntries(
   secret?: AuditSecret,
 ): TaskHistoryEntry[] {
   if (history.length === 0) return history;
-  if (history[0].hash !== undefined) return history; // already chained
+  if (history[0]!.hash !== undefined) return history; // already chained
   let prevHash = GENESIS_PREV_HASH;
   return history.map((entry) => {
     const chained: TaskHistoryEntry = { ...entry, prevHash };
@@ -5813,7 +5813,7 @@ export function parseHistory(
       throw new Error(`${tag}: chain must start at DRAFT, got ${from}`);
     }
     if (i > 0) {
-      const prev = entries[i - 1];
+      const prev = entries[i - 1]!;
       if (from !== prev.to) {
         throw new Error(
           `${tag}: from ${from} does not continue previous to ${prev.to}`,
@@ -5991,7 +5991,7 @@ export function parseHistory(
       throw new Error(
         breakIndex === null
           ? "invalid history: history hash chain is broken (an entry was tampered with, deleted, or reordered)"
-          : `invalid history: entry[${breakIndex}]: history hash chain is broken (an entry was tampered with, deleted, or reordered) at entry seq ${entries[breakIndex].seq}`,
+          : `invalid history: entry[${breakIndex}]: history hash chain is broken (an entry was tampered with, deleted, or reordered) at entry seq ${entries[breakIndex]!.seq}`,
       );
     }
   }
@@ -6007,7 +6007,7 @@ export function parseHistory(
  */
 export function replay(history: unknown, opts?: AuditChainOptions): TaskState {
   const entries = parseHistory(history, opts);
-  return entries.length === 0 ? "DRAFT" : entries[entries.length - 1].to;
+  return entries.length === 0 ? "DRAFT" : entries[entries.length - 1]!.to;
 }
 
 /**
@@ -6334,7 +6334,7 @@ function parseSnapshot(snapshot: unknown, auditSecret?: AuditSecret): {
   });
 
   if (history.length > 0) {
-    const last = history[history.length - 1];
+    const last = history[history.length - 1]!;
     if (last.to !== state) {
       throw new Error(
         `invalid snapshot: history ends at ${last.to} but state is ${state}`,
@@ -6784,7 +6784,7 @@ export class TaskLifecycle {
     if (this._history.length === 0) {
       return this._state === state ? 1 : 0;
     }
-    let n = this._history[0].from === state ? 1 : 0;
+    let n = this._history[0]!.from === state ? 1 : 0;
     for (const e of this._history) {
       if (e.to === state) n++;
     }

@@ -1048,7 +1048,7 @@ export function verifyPayoutWebhook(
       return false;
     }
   }
-  const actual = Buffer.from(match[1], "hex");
+  const actual = Buffer.from(match[1]!, "hex");
   // Each candidate is compared in constant time; the first match wins.
   // timingSafeEqual throws on length mismatch; a forged 64-hex string that
   // decodes short (never, given the regex) or long is simply a failure.
@@ -2034,7 +2034,7 @@ export class PayoutEventDedupe {
       const drop = new Set(
         kept
           .map((_, i) => i)
-          .sort((a, b) => kept[a][1] - kept[b][1] || a - b)
+          .sort((a, b) => kept[a]![1] - kept[b]![1] || a - b)
           .slice(0, excess),
       );
       kept = kept.filter((_, i) => !drop.has(i));
@@ -3130,11 +3130,11 @@ export class PayoutWebhookOutbox {
       const drop = new Set(
         all
           .map((_, i) => i)
-          .sort((a, b) => all[a].lastAt - all[b].lastAt || a - b)
+          .sort((a, b) => all[a]!.lastAt - all[b]!.lastAt || a - b)
           .slice(0, excess),
       );
       for (let i = 0; i < all.length; i++) {
-        if (drop.has(i)) outbox.removePair(all[i].endpoint, all[i].eventId);
+        if (drop.has(i)) outbox.removePair(all[i]!.endpoint, all[i]!.eventId);
       }
     }
     return outbox;
@@ -3688,7 +3688,7 @@ export async function retryPayoutWebhookOutbox(
         const index = next;
         next += 1;
         if (index >= entries.length) return;
-        const entry = entries[index];
+        const entry = entries[index]!;
         let ok: boolean;
         try {
           ok = await deliverOne(entry.endpoint, entry.eventId);
@@ -4930,7 +4930,7 @@ export async function deliverPayoutWebhookToMany(
     const settled = await Promise.all(
       endpoints.map((endpoint, index) => deliverOne(endpoint, index)),
     );
-    for (let i = 0; i < settled.length; i++) rawResults[i] = settled[i];
+    for (let i = 0; i < settled.length; i++) rawResults[i] = settled[i]!;
   } else {
     const workerCount = Math.min(opts.maxConcurrency, endpoints.length);
     let next = 0;
@@ -4950,7 +4950,7 @@ export async function deliverPayoutWebhookToMany(
           };
           continue;
         }
-        rawResults[index] = await deliverOne(endpoints[index], index);
+        rawResults[index] = await deliverOne(endpoints[index]!, index);
       }
     };
     await Promise.all(

@@ -350,7 +350,7 @@ export function parseTaskSettlementsCsv(text: string): TaskSettlementsSummary {
   // Trailing blank lines are line-ending noise, not extra rows; a blank
   // record anywhere else changes the record count and fails below.
   while (records.length > 0) {
-    const last = records[records.length - 1];
+    const last = records[records.length - 1]!;
     if (last.length === 1 && last[0] === "") records.pop();
     else break;
   }
@@ -362,18 +362,18 @@ export function parseTaskSettlementsCsv(text: string): TaskSettlementsSummary {
       `expected 2 records (header + 1 data row), got ${records.length}`,
     );
   }
-  const header = records[0];
+  const header = records[0]!;
   if (header.join(",") !== CSV_HEADER) {
     fail(`header must be exactly ${JSON.stringify(CSV_HEADER)}`);
   }
-  const row = records[1];
+  const row = records[1]!;
   if (row.length !== SUMMARY_FIELDS.length) {
     fail(`data row must have ${SUMMARY_FIELDS.length} columns, got ${row.length}`);
   }
   const summary = {} as Record<string, number>;
   for (let i = 0; i < SUMMARY_FIELDS.length; i += 1) {
-    const field = SUMMARY_FIELDS[i];
-    summary[field] = parseCsvInteger(row[i], field);
+    const field = SUMMARY_FIELDS[i]!;
+    summary[field] = parseCsvInteger(row[i]!, field);
   }
   const parsed = summary as unknown as TaskSettlementsSummary;
   assertSummaryShape(parsed, "cannot parse task settlements CSV");

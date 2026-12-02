@@ -37,8 +37,9 @@ export function readmeDiagramInSync(): boolean {
 function main(): void {
   const args = process.argv.slice(2);
   const writeIdx = args.indexOf("--write");
-  if (writeIdx !== -1 && args[writeIdx + 1]) {
-    const target = resolve(process.cwd(), args[writeIdx + 1]);
+  const writeTarget = writeIdx !== -1 ? args[writeIdx + 1] : undefined;
+  if (writeIdx !== -1 && writeTarget) {
+    const target = resolve(process.cwd(), writeTarget);
     writeFileSync(target, MERMAID_SOURCE + "\n", "utf8");
     console.log(`wrote mermaid diagram to ${target}`);
     return;

@@ -684,7 +684,7 @@ function buildQuorum(
           `cannot revoke: signer ${JSON.stringify(signerId)} has not approved`,
         );
       for (let i = log.length - 1; i >= 0; i--)
-        if (log[i].signerId === signerId) log.splice(i, 1);
+        if (log[i]!.signerId === signerId) log.splice(i, 1);
     },
     hasQuorum(): boolean {
       return countedApprovals().length >= threshold;

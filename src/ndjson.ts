@@ -75,7 +75,7 @@ export function historyFromNdjson(
   const lineOf: number[] = []; // lineOf[entryIndex] = 1-based line number
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].replace(/\r$/, "").trim();
+    const line = lines[i]!.replace(/\r$/, "").trim();
     if (line === "") continue;
     try {
       values.push(JSON.parse(line));
