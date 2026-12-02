@@ -12,7 +12,9 @@ history, and payout webhook signing. It is an off-chain reproduction —
 it holds no real money, runs no on-chain code, and moves no payment.
 Its only cryptography is in `node:crypto`: SHA-256 / HMAC-SHA256 for the
 audit hash chain (`src/taskLifecycle.ts`) and HMAC-SHA256 for payout
-webhook signatures (`src/settlementWebhook.ts`).
+webhook signatures (`src/settlementWebhook.ts`), plus Ed25519 signing
+and verification for the opt-in public-key payout webhook path
+(`ed25519=<base64>`, backlog #1547) in the same module.
 
 ## Trust model
 
@@ -43,6 +45,14 @@ webhook signatures (`src/settlementWebhook.ts`).
   the README repeats it: whoever holds the secret can forge
   `sha256=<hex>` signatures. This library does not generate, store, or
   distribute secrets — store the secret like any other API credential.
+  The same holds for the opt-in Ed25519 path (backlog #1547): the
+  sender keeps the private key and publishes the public key, or its
+  `keyId` → key mapping, out of band. A public key is not a secret and
+  can be shared freely, but a receiver that resolves keys from an
+  untrusted directory can be pointed at an attacker's key, so the
+  mapping itself must come from a source the receiver trusts; an
+  unknown `keyId` fails closed (`false`), and a resolver that throws
+  or returns a non-Ed25519-public key fails closed the same way.
   What the library *does* offer is rotation support on the verify side:
   `verifyPayoutWebhook` accepts a `{ secrets: [...] }` candidate set, so
   during the caller's own rotation window signatures made with either
@@ -228,7 +238,11 @@ webhook signatures (`src/settlementWebhook.ts`).
   `verifyPayoutWebhook` (`src/settlementWebhook.ts`) compares with
   `timingSafeEqual`; malformed signatures return `false` rather than
   throwing, so hostile input cannot turn verification into an
-  unhandled exception. Verify over the raw body bytes — the object
+  unhandled exception. The opt-in Ed25519 path (backlog #1547) fails
+  closed the same way — `crypto.verify` over the resolved public
+  key, with an unknown `keyId`, a bad resolver return, or a
+  malformed `ed25519=` body all returning `false` — so a hostile
+  input cannot turn that path into an exception either. Verify over the raw body bytes — the object
   overload re-stringifies with sorted (canonical) key order, so a
   receiver that rebuilds the payload object in a different key order
   still verifies, but raw bytes are the transport-safe path. An empty

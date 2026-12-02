@@ -211,11 +211,11 @@ test("neither secret nor secrets throws a configuration error", () => {
   });
   assert.throws(
     () => verifyPayoutWebhook(JSON.stringify(payload), signature, undefined),
-    /cannot verify payout webhook: a signing secret is required/,
+    /cannot verify payout webhook: a signing secret or public key is required/,
   );
   assert.throws(
     () => verifyPayoutWebhook(JSON.stringify(payload), signature, undefined, {}),
-    /cannot verify payout webhook: a signing secret is required/,
+    /cannot verify payout webhook: a signing secret or public key is required/,
   );
 });
 

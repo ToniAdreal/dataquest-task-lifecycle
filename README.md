@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2456 tests, all local
+npm test   # 2471 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1724,8 +1724,26 @@ remains the receiver's adjudication. Opt-in gate: pass
 `PAID` task whose `PAYOUT_COMPLETE` entry carries no `payoutRef`
 (single build throws; the batch path records it as that task's
 `{ taskId, error }` without blocking the rest). Default off, so
-legacy ref-less `PAID` tasks keep building unchanged. Both entry
-points fail closed on unknown option keys: a typo'd option (say
+legacy ref-less `PAID` tasks keep building unchanged. Public-key
+alternative: pass `{ signingKey: { keyId, privateKey } }` (and
+`undefined` as the positional secret) to sign with Ed25519 instead
+of the shared secret — the signature is then `ed25519=<base64>`
+(the raw 64-byte signature, base64-encoded) over the same canonical
+bytes, the built webhook carries the `keyId`, delivery sends it as
+the `X-Key-Id` header, and the receiver verifies with
+`{ publicKey }` (one key) or `{ keyResolver, keyId }` (look the id
+up per webhook; an unknown id fails closed as `false`, never
+throws). The two credential shapes are mutually exclusive on both
+sides — passing a secret together with a `signingKey`, or a secret
+together with a `publicKey`/`keyResolver`, throws a configuration
+error — and a scheme/credential mismatch (an `ed25519=` signature
+checked against only an HMAC secret, or vice versa) fails closed
+as `false`. Key distribution is the caller's responsibility,
+exactly as HMAC secret distribution is: the sender keeps the
+private key and publishes the public key, or its `keyId` → key
+mapping, out of band. The batch build accepts the same
+`signingKey` option and signs every webhook in the batch under it.
+Both entry points fail closed on unknown option keys: a typo'd option (say
 `requirePayoutAmout` on the build side or `maxAge` on the verify
 side) throws a configuration error naming the key before any signing
 or verification work, instead of silently falling back to the
@@ -3259,7 +3277,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2456 tests covering the happy path, reject→resubmit
+`npm test` runs 2471 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

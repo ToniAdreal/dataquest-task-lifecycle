@@ -128,6 +128,7 @@ export type {
   PayoutWebhookOutboxSnapshot,
   PayoutWebhookOutboxStats,
   PayoutWebhookPayload,
+  PayoutWebhookSigningKey,
   SignedSnapshotExportOptions,
   VerifyPayoutWebhookOptions,
 } from "./settlementWebhook.js";

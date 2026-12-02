@@ -90,9 +90,14 @@ test("build: null secret throws a config error, not a bare TypeError", () => {
 
 test("build: undefined secret throws a config error, not a bare TypeError", () => {
   const task = toPaid("task-secret-undefined");
+  // Backlog #1547: `undefined` is no longer a wrong-typed secret — it
+  // is the legitimate "no HMAC secret" value on the Ed25519 path, so
+  // without a `signingKey` it now reports the missing-credential
+  // error instead of the wrong-type error. The other wrong-type
+  // shapes below still pin the wrong-type message.
   assertConfigError(
     () => buildPayoutWebhook(task, undefined as never),
-    WRONG_TYPE_MESSAGE,
+    "cannot build payout webhook: a signing secret is required (pass 'secret' or 'signingKey')",
   );
 });
 

@@ -8,7 +8,10 @@
  * escrow-state-machine-ts `src/webhooks.ts` (backlog #40): it derives a
  * compact notification payload from a PAID task's audit history and signs
  * it with HMAC-SHA256, using the same `sha256=<hex>` header convention
- * GitHub webhooks use.
+ * GitHub webhooks use — or, opt-in (backlog #1547), with an Ed25519
+ * private key (`ed25519=<base64>`, with the key's `keyId` sent as the
+ * `X-Key-Id` header), for receivers that verify against a published
+ * public key instead of a shared secret.
  *
  * Scope honesty (what this is NOT):
  * - Delivery IS included via {@link deliverPayoutWebhook}: a single-endpoint
@@ -29,6 +32,13 @@
  *   process dies mid-fan-out, the caller reconciles by `eventId`.
  * - Secret distribution is the caller's responsibility. Whoever holds the
  *   secret can forge signatures; store it like any other API credential.
+ *   The same holds for the opt-in Ed25519 path (backlog #1547): the
+ *   sender keeps the private key and publishes the public key (or its
+ *   `keyId` → public-key mapping) to its receivers out of band. A
+ *   public key is not a secret — it can be shared freely — but a
+ *   receiver that resolves keys from an untrusted directory can be
+ *   pointed at an attacker's key, so the mapping itself must come
+ *   from a source the receiver trusts.
  * - `verifyPayoutWebhook` should run over the raw request body bytes. A
  *   parsed object is re-stringified in canonical form (keys sorted
  *   recursively, so a receiver that rebuilds the payload object in a
@@ -64,7 +74,15 @@
  *   batch path, never blocking the rest of the batch).
  */
 
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  KeyObject,
+  randomUUID,
+  sign as cryptoSign,
+  timingSafeEqual,
+  verify as cryptoVerify,
+} from "node:crypto";
 import type { TaskHistoryEntry, TaskLifecycle } from "./taskLifecycle.js";
 
 /**
@@ -150,11 +168,51 @@ export interface PayoutWebhookPayload {
   eventId: string;
 }
 
-/** A signed payout webhook: payload + `sha256=<hex>` signature. */
+/**
+ * A signed payout webhook: payload + signature.
+ *
+ * The signature carries its scheme as a prefix: `sha256=<hex>` for
+ * the default HMAC-SHA256 path, `ed25519=<base64>` for the opt-in
+ * Ed25519 public-key path (backlog #1547). `keyId` is present only on
+ * the Ed25519 path: it names the signing key (the same value
+ * `deliverPayoutWebhook` sends as the `X-Key-Id` header), so the
+ * receiver can resolve the right public key before verifying.
+ */
 export interface PayoutWebhook {
   payload: PayoutWebhookPayload;
-  /** `sha256=<hex>` — same shape as the X-Hub-Signature-256 header. */
+  /**
+   * `sha256=<hex>` (HMAC) or `ed25519=<base64>` (Ed25519) — the same
+   * shape as the `X-Hub-Signature-256` header on the HMAC path.
+   */
   signature: string;
+  /**
+   * Signing-key identifier, Ed25519 path only. Omitted on the HMAC
+   * path (a shared secret has no key to name). A receiver that
+   * verifies through a `keyId` → key resolver reads this value from
+   * the `X-Key-Id` header instead — the header and this field always
+   * carry the same value for one webhook.
+   */
+  keyId?: string;
+}
+
+/**
+ * Opt-in Ed25519 signing key for {@link buildPayoutWebhook}
+ * (backlog #1547): the public-key alternative to the shared HMAC
+ * secret. The sender signs with the private key and publishes the
+ * public key (or its `keyId` → public-key mapping) to its receivers
+ * out of band — key distribution is the caller's responsibility,
+ * exactly as HMAC secret distribution is (see the module docs).
+ * A receiver verifies with `VerifyPayoutWebhookOptions.publicKey`
+ * (single key) or `keyResolver` (per-`keyId` lookup).
+ */
+export interface PayoutWebhookSigningKey {
+  /**
+   * Key identifier, sent as the `X-Key-Id` header on delivery and
+   * returned on the built webhook. Must be a non-empty string.
+   */
+  keyId: string;
+  /** Ed25519 private key (`KeyObject`, `type: "private"`). */
+  privateKey: KeyObject;
 }
 
 /**
@@ -192,6 +250,20 @@ export interface BuildPayoutWebhookOptions {
    * is no reference to carry).
    */
   requirePayoutRef?: boolean;
+  /**
+   * Opt-in Ed25519 signing key (backlog #1547). When present, the
+   * webhook is signed with `crypto.sign(null, body, privateKey)` and
+   * the signature is `ed25519=<base64>` (raw 64-byte signature,
+   * base64-encoded), the built webhook carries the key's `keyId`,
+   * and the positional `secret` must be `undefined` — the two
+   * signing paths are mutually exclusive, so passing both throws a
+   * configuration error. When absent, the HMAC-SHA256 path is used
+   * exactly as before (the positional secret is then required).
+   * The private key is never copied into the payload or the webhook:
+   * only the `keyId` travels, and the public key reaches receivers
+   * out of band.
+   */
+  signingKey?: PayoutWebhookSigningKey;
 }
 
 /** Allowlist of `BuildPayoutWebhookOptions` keys (#1273). */
@@ -199,6 +271,7 @@ const BUILD_PAYOUT_WEBHOOK_OPTION_FIELDS = new Set([
   "now",
   "eventId",
   "requirePayoutRef",
+  "signingKey",
 ]);
 
 /** Allowlist of `VerifyPayoutWebhookOptions` keys (#1273). */
@@ -208,6 +281,9 @@ const VERIFY_PAYOUT_WEBHOOK_OPTION_FIELDS = new Set([
   "maxFutureSkewMs",
   "requireEventId",
   "now",
+  "publicKey",
+  "keyResolver",
+  "keyId",
 ]);
 
 /**
@@ -252,6 +328,110 @@ function assertSecret(secret: unknown): void {
   if (secret.length === 0) {
     throw new Error(
       "cannot build payout webhook: signing secret must not be empty",
+    );
+  }
+}
+
+/**
+ * Shared Ed25519 public-key shape predicate (backlog #1547): a
+ * `KeyObject` holding an Ed25519 *public* key. Used by the verify
+ * path for both the caller-supplied `publicKey` (which throws on a
+ * bad shape — caller configuration) and the resolver's return value
+ * (which fails closed as `false` — untrusted input).
+ */
+function isEd25519PublicKey(key: unknown): key is KeyObject {
+  return (
+    key instanceof KeyObject &&
+    key.type === "public" &&
+    key.asymmetricKeyType === "ed25519"
+  );
+}
+
+/**
+ * Shape guard for the caller-supplied `publicKey` option
+ * (backlog #1547): a non-KeyObject value, a private key, or an
+ * RSA/EC key is a caller bug and throws a configuration error
+ * naming the option, before any verification work — the mirror of
+ * `assertSigningKey` on the build side.
+ */
+function assertEd25519PublicKey(key: unknown, caller: string): void {
+  if (!isEd25519PublicKey(key)) {
+    throw new Error(
+      `${caller}: publicKey must be an Ed25519 public key (KeyObject)`,
+    );
+  }
+}
+
+/**
+ * Resolve the Ed25519 public key for one verification (backlog
+ * #1547): the caller-supplied `publicKey` directly, or the
+ * `keyResolver` called with the `keyId` from the `X-Key-Id` header.
+ * Returns `undefined` — fail-closed, never throws — when there is
+ * nothing to look up (no `keyId` for a resolver), the id is unknown
+ * (the resolver returns `undefined`), or the resolver returns a
+ * value that is not an Ed25519 public key: the resolver is untrusted
+ * input, so its bad return is a verification failure, not a caller
+ * configuration error. A resolver that itself throws is treated the
+ * same way — verification fails, the exception never escapes, so a
+ * hostile or buggy resolver cannot turn verification into an
+ * unhandled exception (the same fail-closed rule as a malformed
+ * signature).
+ */
+function resolveEd25519PublicKey(
+  publicKey: KeyObject | undefined,
+  keyResolver: ((keyId: string) => KeyObject | undefined) | undefined,
+  keyId: string | undefined,
+): KeyObject | undefined {
+  if (publicKey !== undefined) return publicKey;
+  if (keyResolver === undefined || keyId === undefined) return undefined;
+  let resolved: KeyObject | undefined;
+  try {
+    resolved = keyResolver(keyId);
+  } catch {
+    return undefined;
+  }
+  return isEd25519PublicKey(resolved) ? resolved : undefined;
+}
+
+/**
+ * Shape guard for the opt-in Ed25519 signing key (backlog #1547,
+ * mirroring the `quorum.ts` `signerPublicKeys` validation caliber):
+ * the key must be an object with a non-empty string `keyId` and a
+ * `KeyObject` holding an Ed25519 *private* key — anything else (a
+ * public key, an RSA/EC key, a non-KeyObject value) is a caller bug
+ * and throws a configuration error naming the field, before any
+ * signing work. Without this guard a public key dies inside
+ * `crypto.sign` as a bare `TypeError`, and an RSA key would sign
+ * with the wrong algorithm while the `ed25519=` prefix claims
+ * otherwise.
+ */
+function assertSigningKey(signingKey: unknown): asserts signingKey is PayoutWebhookSigningKey {
+  if (
+    signingKey === null ||
+    typeof signingKey !== "object" ||
+    Array.isArray(signingKey)
+  ) {
+    throw new Error(
+      "cannot build payout webhook: signingKey must be an object",
+    );
+  }
+  const key = signingKey as Partial<PayoutWebhookSigningKey>;
+  if (typeof key.keyId !== "string" || key.keyId.length === 0) {
+    throw new Error(
+      "cannot build payout webhook: signingKey.keyId must be a non-empty string",
+    );
+  }
+  if (!(key.privateKey instanceof KeyObject)) {
+    throw new Error(
+      "cannot build payout webhook: signingKey.privateKey must be a KeyObject",
+    );
+  }
+  if (
+    key.privateKey.type !== "private" ||
+    key.privateKey.asymmetricKeyType !== "ed25519"
+  ) {
+    throw new Error(
+      "cannot build payout webhook: signingKey.privateKey must be an Ed25519 private key",
     );
   }
 }
@@ -415,6 +595,14 @@ function quotedAmountFromHistory(task: TaskLifecycle): number | undefined {
 /**
  * Build the signed payout webhook for a PAID task.
  *
+ * Two signing paths, mutually exclusive (backlog #1547): the default
+ * HMAC-SHA256 path signs with the positional `secret` and produces
+ * `sha256=<hex>`; the opt-in Ed25519 path signs with
+ * `options.signingKey` and produces `ed25519=<base64>` plus the key's
+ * `keyId` on the returned webhook. Passing both a secret and a
+ * `signingKey` throws a configuration error, and passing neither
+ * throws too (there is nothing to sign with).
+ *
  * Throws when the task is not PAID, the secret is not a string or
  * Buffer or is empty (#1327), `now` is not a
  * valid timestamp, an injected `eventId` is not a non-empty string (or
@@ -430,7 +618,7 @@ function quotedAmountFromHistory(task: TaskLifecycle): number | undefined {
  */
 export function buildPayoutWebhook(
   task: TaskLifecycle,
-  secret: string | Buffer,
+  secret: string | Buffer | undefined,
   options: BuildPayoutWebhookOptions = {},
 ): PayoutWebhook {
   // A null/non-object task or options is a caller bug (#1330): fail
@@ -456,7 +644,28 @@ export function buildPayoutWebhook(
       `cannot build payout webhook: task ${task.id} is in state ${task.state}, only PAID tasks have a completed settlement to announce`,
     );
   }
-  assertSecret(secret);
+  // Signing-path selection (backlog #1547): exactly one of the HMAC
+  // secret and the Ed25519 signing key must be present. A caller
+  // that passes both has not chosen a path, and a caller that passes
+  // neither has nothing to sign with — both are configuration errors
+  // reported before any signing work, mirroring the verify side's
+  // secret/secrets mutual-exclusion rule.
+  const signingKey = options.signingKey;
+  if (signingKey !== undefined) {
+    if (secret !== undefined) {
+      throw new Error(
+        "cannot build payout webhook: pass either 'secret' or 'signingKey', not both",
+      );
+    }
+    assertSigningKey(signingKey);
+  } else {
+    if (secret === undefined) {
+      throw new Error(
+        "cannot build payout webhook: a signing secret is required (pass 'secret' or 'signingKey')",
+      );
+    }
+    assertSecret(secret);
+  }
 
   const when = options.now === undefined ? new Date() : new Date(options.now);
   if (Number.isNaN(when.getTime())) {
@@ -511,7 +720,20 @@ export function buildPayoutWebhook(
     ...(quotedAmount !== undefined ? { quotedAmount } : {}),
     taskId: task.id,
   };
-  const signature = sign(canonicalJson(payload), secret);
+  const body = canonicalJson(payload);
+  if (signingKey !== undefined) {
+    // Ed25519 path (backlog #1547): the signature is the raw 64-byte
+    // Ed25519 signature, base64-encoded, over exactly the same
+    // canonical bytes the HMAC path signs — so a receiver can verify
+    // either scheme over the same body, and the payload itself is
+    // scheme-independent. `crypto.sign` with a validated Ed25519
+    // private key cannot throw on these inputs.
+    const signature =
+      "ed25519=" +
+      cryptoSign(null, Buffer.from(body, "utf8"), signingKey.privateKey).toString("base64");
+    return { payload, signature, keyId: signingKey.keyId };
+  }
+  const signature = sign(body, secret as string | Buffer);
   return { payload, signature };
 }
 
@@ -557,6 +779,15 @@ export interface BuildPayoutWebhooksOptions {
    * tasks build, ref or not).
    */
   requirePayoutRef?: boolean;
+  /**
+   * Per-task pass-through of
+   * {@link BuildPayoutWebhookOptions.signingKey} (backlog #1547):
+   * when present, every webhook in the batch is Ed25519-signed under
+   * this one key (the positional `secret` must then be `undefined`),
+   * and each built webhook carries the same `keyId`. When absent,
+   * the batch uses the HMAC path exactly as before.
+   */
+  signingKey?: PayoutWebhookSigningKey;
 }
 
 /**
@@ -634,7 +865,7 @@ export type BuildPayoutWebhooksResult =
  */
 export function buildPayoutWebhooks(
   tasks: readonly TaskLifecycle[],
-  secret: string | Buffer,
+  secret: string | Buffer | undefined,
   options: BuildPayoutWebhooksOptions = {},
 ): BuildPayoutWebhooksResult[] {
   if (!Array.isArray(tasks)) {
@@ -652,8 +883,20 @@ export function buildPayoutWebhooks(
   assertOptionsObject(options, "cannot build payout webhooks");
   // Call-level configuration, validated once up front: an empty
   // secret would fail every task identically, so it throws for the
-  // whole batch instead of being recorded per task.
-  assertSecret(secret);
+  // whole batch instead of being recorded per task. The Ed25519 path
+  // (backlog #1547) follows the single build's mutual-exclusion rule:
+  // a signing key and a secret together throw for the whole batch,
+  // and a signing key is validated once here rather than per task.
+  if (options.signingKey !== undefined) {
+    if (secret !== undefined) {
+      throw new Error(
+        "cannot build payout webhooks: pass either 'secret' or 'signingKey', not both",
+      );
+    }
+    assertSigningKey(options.signingKey);
+  } else {
+    assertSecret(secret);
+  }
   if (
     options.eventIdFactory !== undefined &&
     typeof options.eventIdFactory !== "function"
@@ -741,6 +984,9 @@ export function buildPayoutWebhooks(
         ...(eventId !== undefined ? { eventId } : {}),
         ...(options.requirePayoutRef !== undefined
           ? { requirePayoutRef: options.requirePayoutRef }
+          : {}),
+        ...(options.signingKey !== undefined
+          ? { signingKey: options.signingKey }
           : {}),
       });
       const issuedId = webhook.payload.eventId;
@@ -841,11 +1087,58 @@ export interface VerifyPayoutWebhookOptions {
    * caller configuration error.
    */
   now?: Date | string;
+  /**
+   * Opt-in Ed25519 public key for the public-key verification path
+   * (backlog #1547): a single `KeyObject` holding an Ed25519 *public*
+   * key, used when the signature is `ed25519=<base64>`. Mutually
+   * exclusive with the positional `secret` / `secrets` (pass one
+   * credential shape or the other, never both) and with `keyResolver`
+   * (a single key needs no lookup). A non-KeyObject value, or a key
+   * that is not an Ed25519 public key, is a caller configuration
+   * error and throws. The key is never logged or serialized anywhere.
+   */
+  publicKey?: KeyObject;
+  /**
+   * Opt-in per-`keyId` public-key resolver for the Ed25519 path
+   * (backlog #1547): called with the `keyId` from the `X-Key-Id`
+   * header (passed as `opts.keyId`) and must return the Ed25519
+   * public key for that id, or `undefined` when the id is unknown —
+   * an unknown id fails closed as `false`, never throws. The
+   * resolver's return value is validated the same way as
+   * `publicKey` (a non-KeyObject or non-Ed25519-public return fails
+   * closed as `false`, because the resolver is untrusted input, not
+   * caller configuration — unlike `publicKey` itself, which throws).
+   * Mutually exclusive with `publicKey` and with the HMAC secret
+   * shapes. A non-function value is a caller configuration error
+   * and throws.
+   */
+  keyResolver?: (keyId: string) => KeyObject | undefined;
+  /**
+   * The `keyId` the sender published for this webhook (the value of
+   * its `X-Key-Id` header, or the built webhook's `keyId` field).
+   * Only meaningful with `keyResolver`: the resolver is called with
+   * this id. Present without a resolver it is a caller configuration
+   * error and throws (there is nothing to look it up in); present
+   * but not a non-empty string it throws the same way. Absent with
+   * a resolver, verification fails closed as `false` — a webhook
+   * that arrived without a key id has nothing to look up. With
+   * `publicKey` there is exactly one key, so no id is needed.
+   */
+  keyId?: string;
 }
 
 /**
  * Verify a payout webhook signature. Returns `true` only when the
- * signature matches the HMAC-SHA256 of the given body under the secret.
+ * signature matches the body under the credential the caller
+ * supplied: HMAC-SHA256 (`sha256=<hex>`) under the secret, or
+ * Ed25519 (`ed25519=<base64>`, backlog #1547) under `opts.publicKey`
+ * or the key `opts.keyResolver` returns for `opts.keyId`. The
+ * signature's prefix selects the path — a scheme/credential mismatch
+ * (an `ed25519=` signature with only an HMAC secret, or a `sha256=`
+ * signature with only a public key) fails closed as `false` — and
+ * an unknown `keyId` fails closed the same way, never throwing.
+ * The freshness and `eventId` gates below run only after the
+ * signature matches, on either path.
  *
  * This entry point is signature-only by default: the freshness and
  * `eventId` gates below are opt-in, so a legitimately-signed old or
@@ -940,12 +1233,51 @@ export function verifyPayoutWebhook(
   );
   const hasPositional = secret !== undefined;
   const hasSecrets = opts.secrets !== undefined;
+  const hasPublicKey = opts.publicKey !== undefined;
+  const hasKeyResolver = opts.keyResolver !== undefined;
+  const hasKeyId = opts.keyId !== undefined;
   if (hasPositional && hasSecrets) {
     throw new Error(
       "cannot verify payout webhook: pass either 'secret' or 'secrets', not both",
     );
   }
-  let secrets: (string | Buffer)[];
+  // Credential-shape exclusivity (backlog #1547): one verification
+  // path per call — a shared HMAC secret (positional or rotation
+  // list) or an Ed25519 public key (single key or per-keyId
+  // resolver), never both. A caller that passes both has not chosen
+  // a path, and the ambiguity is a configuration error, mirroring
+  // the secret/secrets rule above. `publicKey` and `keyResolver`
+  // are the same choice made twice, so they exclude each other too,
+  // and a `keyId` with no resolver to look it up in is meaningless.
+  if ((hasPositional || hasSecrets) && (hasPublicKey || hasKeyResolver)) {
+    throw new Error(
+      "cannot verify payout webhook: pass either a secret ('secret' or 'secrets') or a public key ('publicKey' or 'keyResolver'), not both",
+    );
+  }
+  if (hasPublicKey && hasKeyResolver) {
+    throw new Error(
+      "cannot verify payout webhook: pass either 'publicKey' or 'keyResolver', not both",
+    );
+  }
+  if (hasKeyId && !hasKeyResolver) {
+    throw new Error(
+      "cannot verify payout webhook: keyId requires keyResolver",
+    );
+  }
+  if (hasKeyId && (typeof opts.keyId !== "string" || opts.keyId.length === 0)) {
+    throw new Error(
+      "cannot verify payout webhook: keyId must be a non-empty string",
+    );
+  }
+  if (hasPublicKey) {
+    assertEd25519PublicKey(opts.publicKey, "cannot verify payout webhook");
+  }
+  if (hasKeyResolver && typeof opts.keyResolver !== "function") {
+    throw new Error(
+      "cannot verify payout webhook: keyResolver must be a function",
+    );
+  }
+  let secrets: (string | Buffer)[] | undefined;
   if (hasSecrets) {
     if (!Array.isArray(opts.secrets)) {
       throw new Error(
@@ -978,9 +1310,9 @@ export function verifyPayoutWebhook(
       );
     }
     secrets = [secret];
-  } else {
+  } else if (!hasPublicKey && !hasKeyResolver) {
     throw new Error(
-      "cannot verify payout webhook: a signing secret is required (pass 'secret' or 'secrets')",
+      "cannot verify payout webhook: a signing secret or public key is required (pass 'secret', 'secrets', 'publicKey', or 'keyResolver')",
     );
   }
   const maxAgeMs = opts.maxAgeMs;
@@ -1027,8 +1359,14 @@ export function verifyPayoutWebhook(
       );
     }
   }
-  const match = /^sha256=([0-9a-f]{64})$/.exec(signature);
-  if (!match) return false;
+  // The signature carries its scheme as a prefix (backlog #1547):
+  // `sha256=<hex>` is the HMAC path, `ed25519=<base64>` the
+  // Ed25519 path. Anything else is malformed and fails closed as
+  // `false` before the body is even canonicalized — a hostile input
+  // can never turn verification into an unhandled exception.
+  const hmacMatch = /^sha256=([0-9a-f]{64})$/.exec(signature);
+  const edMatch = /^ed25519=([A-Za-z0-9+/]+={0,2})$/.exec(signature);
+  if (hmacMatch === null && edMatch === null) return false;
   // An object body that cannot be canonicalized (BigInt values,
   // non-finite numbers, `undefined` values, circular references)
   // can never have produced a matching signature: fail closed as
@@ -1048,18 +1386,55 @@ export function verifyPayoutWebhook(
       return false;
     }
   }
-  const actual = Buffer.from(match[1]!, "hex");
   // Each candidate is compared in constant time; the first match wins.
   // timingSafeEqual throws on length mismatch; a forged 64-hex string that
   // decodes short (never, given the regex) or long is simply a failure.
   let signatureMatches = false;
-  for (const candidate of secrets) {
-    const expected = Buffer.from(
-      createHmac("sha256", candidate).update(bodyString, "utf8").digest(),
+  if (edMatch !== null) {
+    // Ed25519 path (backlog #1547): resolve the public key — the
+    // caller-supplied key, or the resolver looked up by the `keyId`
+    // from the `X-Key-Id` header. An unresolvable key (unknown id,
+    // missing id, bad resolver return) fails closed as `false`,
+    // exactly like a malformed signature. The base64 must decode to
+    // a 64-byte Ed25519 signature: a shorter/longer decode fails
+    // closed instead of throwing inside `crypto.verify`.
+    const publicKey = resolveEd25519PublicKey(
+      opts.publicKey,
+      opts.keyResolver,
+      opts.keyId,
     );
-    if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
-      signatureMatches = true;
-      break;
+    if (publicKey !== undefined) {
+      const signatureBytes = Buffer.from(edMatch[1]!, "base64");
+      if (signatureBytes.length === 64) {
+        try {
+          signatureMatches = cryptoVerify(
+            null,
+            Buffer.from(bodyString, "utf8"),
+            publicKey,
+            signatureBytes,
+          );
+        } catch {
+          signatureMatches = false;
+        }
+      }
+    }
+  } else if (hmacMatch !== null && secrets !== undefined) {
+    // HMAC path: unchanged. When the caller verified with a public
+    // key only, there is no HMAC secret to compare against, so an
+    // `sha256=` signature fails closed here (a scheme/credential
+    // mismatch is a verification failure, never an exception).
+    const actual = Buffer.from(hmacMatch[1]!, "hex");
+    for (const candidate of secrets) {
+      const expected = Buffer.from(
+        createHmac("sha256", candidate).update(bodyString, "utf8").digest(),
+      );
+      if (
+        expected.length === actual.length &&
+        timingSafeEqual(expected, actual)
+      ) {
+        signatureMatches = true;
+        break;
+      }
     }
   }
   if (!signatureMatches) return false;
@@ -4089,7 +4464,10 @@ function defaultSleep(ms: number): Promise<void> {
 
 /**
  * POST a signed payout webhook to `url` as JSON with the
- * `X-Hub-Signature-256: <signature>` header. Every attempt also carries
+ * `X-Hub-Signature-256: <signature>` header. An Ed25519-signed
+ * webhook (backlog #1547) additionally carries an `X-Key-Id:
+ * <keyId>` header, so the receiver can resolve the signing key
+ * before verifying; HMAC webhooks omit it. Every attempt also carries
  * an `Idempotency-Key: <payload eventId>` header and an
  * `X-Event-Id: <payload eventId>` header (the same value as the
  * body's `eventId`, retries included, with no opt-out), so a receiver
@@ -4465,6 +4843,7 @@ export async function deliverPayoutWebhook(
           body,
           timeoutMs,
           composedSignal,
+          webhook.keyId,
         );
       } catch (err) {
         if (composedSignal?.aborted) {
@@ -5008,6 +5387,15 @@ async function postOnce(
   body: string,
   timeoutMs: number,
   externalSignal?: AbortSignal,
+  // Ed25519 key id (backlog #1547): sent as the `X-Key-Id` header
+  // when the webhook was Ed25519-signed, so the receiver can resolve
+  // the right public key before verifying. Absent on the HMAC path
+  // (a shared secret has no key to name) — the header is then omitted
+  // entirely, never sent empty. Like `X-Event-Id`, it is a
+  // transport-layer hint, not covered by the signature: a receiver
+  // must verify the signature over the raw body and treat a header
+  // value that disagrees with the verified body as untrusted.
+  keyId?: string,
 ): Promise<Response> {
   const controller = new AbortController();
   let timedOut = false;
@@ -5053,6 +5441,10 @@ async function postOnce(
         // verified body's eventId — a header value that disagrees
         // with the verified body is untrusted.
         "X-Event-Id": eventId,
+        // Key identifier for the Ed25519 path only (backlog #1547):
+        // the receiver resolves this id to a public key before
+        // verifying. Omitted on the HMAC path.
+        ...(keyId !== undefined ? { "X-Key-Id": keyId } : {}),
       },
       body,
       signal: controller.signal,
