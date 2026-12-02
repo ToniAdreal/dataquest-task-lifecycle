@@ -108,5 +108,10 @@
     "from": "DISPUTED",
     "event": "ARBITRATE_REJECT",
     "to": "REJECTED"
+  },
+  {
+    "from": "DISPUTED",
+    "event": "ARBITRATE_SPLIT",
+    "to": "SPLIT_SETTLED"
   }
 ]

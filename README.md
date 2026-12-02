@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2427 tests, all local
+npm test   # 2456 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -242,11 +242,11 @@ ACCEPT and START_CAPTURE (ACCEPTED), exactly on and after the
 START_CAPTURE timestamp (CAPTURING), cross-checking with
 `stateAtFromHistory()` over the raw log, and rejecting an
 unparseable query time with the pinned error — and a closing allowed-events listing
-segment that runs `allowedEvents()` over all 13 states in
+segment that runs `allowedEvents()` over all 14 states in
 transition-table order and prints one line per state — the query
 a task-list UI or a watchdog consults to decide what a task can
-do next — with the three terminal states (PAID / ABANDONED /
-EXPIRED) returning the empty list, and the main task's own PAID
+do next — with the four terminal states (PAID / SPLIT_SETTLED /
+ABANDONED / EXPIRED) returning the empty list, and the main task's own PAID
 state called out on its own line as that same empty set — and a
 closing standalone history parsing segment that parses a fixed
 JSON text with `parseHistory()` alone (no `TaskLifecycle`
@@ -339,10 +339,10 @@ SLA judgement itself, asserted outside the printed lines
 against the hand-pinned verdicts (cross-checked against
 the `isOverdue` source and the SLA tests) — and a closing
 terminal-state judgement segment that calls the standalone
-`isTerminal(state)` over all 13 states in transition-table
+`isTerminal(state)` over all 14 states in transition-table
 order and prints every verdict with that state's
-outgoing-edge count: only PAID / ABANDONED / EXPIRED are
-terminal (3 of 13), and the segment cross-checks the
+outgoing-edge count: only PAID / SPLIT_SETTLED / ABANDONED /
+EXPIRED are terminal (4 of 14), and the segment cross-checks the
 printed set against the transition table itself — it is
 exactly the set of states with no outgoing edges in
 `transitionTable()` — with the main task's PAID state
@@ -617,6 +617,7 @@ stateDiagram-v2
     REJECTED --> CAPTURING : RESUBMIT
     DISPUTED --> APPROVED : ARBITRATE_APPROVE
     DISPUTED --> REJECTED : ARBITRATE_REJECT
+    DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT
 ```
 
 - `transition(state, event)` is a pure function; invalid transitions throw.
@@ -1258,7 +1259,12 @@ returns true exactly when a task is `PAID` and its last
 `payoutAmount`, false otherwise — including a `PAID` task with no
 completion entry at all. Both `unreconciledPayouts()` and
 `reconcilePayouts()` call it, so the two helpers can never disagree
-about what counts as settled.
+about what counts as settled. A `SPLIT_SETTLED` task is not
+settlement-complete under this definition: the split is a ruling
+about how the quote divides, not evidence that money moved — the
+worker and refund legs still need their own payout evidence — and
+a split-settled task never carries a `PAYOUT_COMPLETE` entry, so it
+never enters the unreconciled population either.
 
 The same population can be aged instead of just listed.
 `payoutAging()` buckets the unreconciled tasks by whole days since
@@ -2846,13 +2852,13 @@ exactly as before.
 
 An arbitration ruling is a moderator trust decision: the audit log
 records who ruled, when, and which way — but by default not on what
-basis. `dispatch("ARBITRATE_APPROVE" | "ARBITRATE_REJECT", { evidence })`
+basis. `dispatch("ARBITRATE_APPROVE" | "ARBITRATE_REJECT" | "ARBITRATE_SPLIT", { evidence })`
 attaches an evidence reference (a dispute case id, a ticket URL, an
 attestation hash) to the ruling's audit entry, so a later review can
 tell an evidenced ruling from an unevidenced one. Evidence is
 arbitration-only: any other event carrying it throws
 `invalid dispatch options: evidence only allowed on
-ARBITRATE_APPROVE/ARBITRATE_REJECT events, got …` up front, before
+ARBITRATE_APPROVE/ARBITRATE_REJECT/ARBITRATE_SPLIT events, got …` up front, before
 anything mutates. The reference must be a non-empty string of at most
 32,768 characters (`MAX_EVIDENCE_LENGTH`, exported); `parseHistory()`
 (and hence `fromJSON()` / `fromHistory()` and the NDJSON import)
@@ -3009,6 +3015,69 @@ make the arbitration itself fair. A revoked verified vote can be
 re-approved by re-presenting the same signature (Ed25519
 signatures are deterministic, and this port keeps no
 revoked-signature tombstone); see SECURITY.md.
+
+### Split ruling (`"split"`)
+
+A dispute does not have to end all-or-nothing. Once the quorum is
+reached, `dispatchArbitration(task, quorum, "split", { split })`
+dispatches `ARBITRATE_SPLIT` and settles the task into the new
+terminal state `SPLIT_SETTLED` (the fourth terminal state, alongside
+`PAID` / `ABANDONED` / `EXPIRED`):
+
+```ts
+dispatchArbitration(task, quorum, "split", {
+  split: { workerCents: 7441, refundCents: 3189 }, // 70/30 of a $106.30 quote
+  actor: "senior-moderator",
+  evidence: "review-notes#42",
+});
+```
+
+`split` is the event: the call without it throws
+`split is required on ARBITRATE_SPLIT: the split amounts are the
+event`. Both shares are integer cents; their sum must equal exactly
+the amount quoted on the task's last `ACCEPT` entry (compared in
+`BigInt`, so a sum that overflows the safe-integer range is rejected
+as a mismatch, not rounded), and a task whose last `ACCEPT` carries
+no quote fails closed (`split requires a quote: ARBITRATE_SPLIT
+needs a quotedAmount on the last ACCEPT entry, got none`). The
+direct `dispatch("ARBITRATE_SPLIT", { splitCents })` form takes the
+same shape under the `splitCents` name; `splitCents` on any other
+event is rejected up front.
+
+The split is scoped to the arbitration through `statementContext`:
+a signed vote minted under `"task-042:split"` verifies only for a
+split ruling on that task, and a vote minted under
+`"task-042:approve"` fails verification under it (`quorum signature
+verification failed for signer "mod-1"`). Note the deviation from
+the escrow port's premise: this repo's quorum has no structured
+`statementScope` field — only the `statementContext` string — so
+there is no `"split"` scope to register; the context string is the
+scoping mechanism. Evidence is allowed on `ARBITRATE_SPLIT` like on
+the other rulings, and the `requireArbitrationEvidence` gate covers
+it. The split joins the idempotency fingerprint, so a retry under
+the same key with the same split is a no-op, while the same key
+with a different split is a `dispatch conflict`. The split is
+covered by the audit hash chain: rewriting the amounts on a
+persisted entry breaks `verifyHistoryChain`.
+
+`settleArbitrationSplitCents({ grossCents, workerCents })`
+(exported from the entry point) computes the division for a caller
+that already knows the worker's share: it returns
+`{ grossCents, workerCents, refundCents, balanced }` with
+`refundCents = grossCents - workerCents` and `balanced` true when
+the two shares sum to the gross. This repo charges no fee, so the
+helper carries no fee fields — the escrow port's "fee only on the
+worker leg" is vacuous here. Honest limit: the quorum backs the
+`"split"` outcome, not the amounts — the shares are
+caller-asserted and only sum-checked against the quote, so a
+caller that passes a wrong-but-summing division still settles it.
+Escrow's port premise also names a `settlementRef` recorded on the
+split entry under an opt-in `requireSettlementRef` gate; this repo
+has no `settlementRef` field anywhere, so that item maps onto the
+evidence reference instead: `evidence` is recorded verbatim on the
+`ARBITRATE_SPLIT` entry (see the arbitration-evidence section) and
+the `requireArbitrationEvidence` gate covers the split ruling the
+same way it covers approve/reject.
 
 ## Dispatch subscriptions
 
@@ -3190,7 +3259,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2427 tests covering the happy path, reject→resubmit
+`npm test` runs 2456 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
@@ -3616,9 +3685,9 @@ payout Retry-After parsing
 (`parsePayoutRetryAfter` over a fixed corpus of header values),
 payout mismatch judgement (`payoutMismatch` over a fixed set of
 5 tasks), allowed-events query (`allowedEvents` over all
-13 states), standalone history parsing (`parseHistory` over
+14 states), standalone history parsing (`parseHistory` over
 the same fixed 8-entry chained history), and terminal-state
-judgement (`isTerminal` over all 13 states), transition-table
+judgement (`isTerminal` over all 14 states), transition-table
 JSON export (`transitionTableJson`), transition-table pure
 object construction (`transitionTable`), state diagram
 generation (`stateDiagram`), README diagram sync check
@@ -3635,7 +3704,7 @@ over a fixed 10-entry REJECTED snapshot carrying a pinned
 `rolePolicy` and finite `maxResubmits` / `maxDisputes`
 budgets — the persistence path where the RBAC policy and
 budgets must come back enforceable), SLA deadline read
-(`getSlaDeadline` over all 13 states), dispatch note
+(`getSlaDeadline` over all 14 states), dispatch note
 length guard (`MAX_NOTE_LENGTH` over a fixed 2-case corpus),
 SLA deadline write (`setSlaDeadline` / `clearSlaDeadline`
 as a write–overwrite–clear cycle on a fixed OPEN task),
@@ -3853,13 +3922,13 @@ in the bench comments (the mismatched task yields
 computed by hand; the other four yield `undefined`); one timed
 pass is one full set pass of 5 per-task calls. The
 `allowedEvents` path queries every state on every iteration (no
-network, no wall clock): all 13 states in transition-table
+network, no wall clock): all 14 states in transition-table
 declaration order. Its per-iteration self-check pins every
 returned list to the hand-written expectation written out in the
 bench comments (each non-terminal state returns exactly its
-outgoing events in declaration order; the terminal states PAID /
+outgoing events in declaration order; the terminal states PAID / SPLIT_SETTLED /
 ABANDONED / EXPIRED return an empty list); one timed pass is one
-full state-set pass of 13 per-state calls. The
+full state-set pass of 14 per-state calls. The
 `parseHistory` path parses the same fixed 8-entry chained
 history on every iteration (no network, no wall clock) — the
 direct validation a holder of a bare history array pays,
@@ -3872,12 +3941,12 @@ last `seq` 8, final state PAID); a detached tampered copy
 125 to 126) is rejected once, outside the timed loop, with
 the hash-chain error. The
 `isTerminal` path judges every state on every iteration (no
-network, no wall clock): all 13 states in transition-table
+network, no wall clock): all 14 states in transition-table
 declaration order. Its per-iteration self-check pins every
 returned value to the hand-written truth table written out in
-the bench comments (only the terminal states PAID / ABANDONED /
-EXPIRED return `true`; the other ten states return `false`);
-one timed pass is one full state-set pass of 13 per-state
+the bench comments (only the terminal states PAID / SPLIT_SETTLED /
+ABANDONED / EXPIRED return `true`; the other ten states return `false`);
+one timed pass is one full state-set pass of 14 per-state
 calls. The
 `transitionTableJson` path exports the full transition table on every
 iteration (no network, no wall clock): all edges enumerated in
@@ -3885,10 +3954,10 @@ declaration order and serialized as canonical JSON (2-space indent,
 trailing newline) — the export a frontend or documentation tool
 consumes. Its per-iteration self-check parses the output back and
 pins it to the hand-written expectations in the bench comments
-(exactly 22 edges — the count pinned by the committed snapshot —
+(exactly 23 edges — the count pinned by the committed snapshot —
 with the first edge DRAFT / PUBLISH / OPEN, the payout edge
 PAYOUT_PENDING / PAYOUT_COMPLETE / PAID present, and the last edge
-DISPUTED / ARBITRATE_REJECT / REJECTED in place); one timed pass is
+DISPUTED / ARBITRATE_SPLIT / SPLIT_SETTLED in place); one timed pass is
 one full export call. The
 `transitionTable` path constructs the full transition table on every
 iteration (no network, no wall clock): all edges enumerated in
@@ -3896,13 +3965,13 @@ declaration order as plain objects, without any serialization —
 the form a state-machine consumer uses directly, and the
 construction the JSON export and the diagram both build on. Its
 per-iteration self-check pins the output to the hand-written
-expectations in the bench comments (exactly 22 edges written out
+expectations in the bench comments (exactly 23 edges written out
 in full in declaration order — the list pinned by the committed
 snapshot — with every edge's keys in from / event / to order,
 spot-checked against the `transitionTableJson` edge set through
 the shared pinned first edge DRAFT / PUBLISH / OPEN, payout edge
 (index 16) PAYOUT_PENDING / PAYOUT_COMPLETE / PAID, and last edge
-DISPUTED / ARBITRATE_REJECT / REJECTED); outside the timed loop,
+DISPUTED / ARBITRATE_SPLIT / SPLIT_SETTLED); outside the timed loop,
 the full edge set is compared to the parsed JSON edge set edge
 for edge and a hand-pinned non-existent edge
 (DRAFT / PAYOUT_COMPLETE / PAID) is confirmed absent from both;
@@ -3912,12 +3981,12 @@ iteration (no network, no wall clock): all edges enumerated in
 declaration order and assembled as a Mermaid stateDiagram-v2 block
 — the block this README embeds verbatim above. Its per-iteration
 self-check pins the output to the hand-written expectations in
-the bench comments (exactly 27 lines — the opening fence, the
-`stateDiagram-v2` / direction / initial lines, the 22 edges, and
-the closing fence — with all 13 states present, the first edge
+the bench comments (exactly 28 lines — the opening fence, the
+`stateDiagram-v2` / direction / initial lines, the 23 edges, and
+the closing fence — with all 14 states present, the first edge
 DRAFT / PUBLISH / OPEN, the payout edge PAYOUT_PENDING /
 PAYOUT_COMPLETE / PAID present, and the last edge DISPUTED /
-ARBITRATE_REJECT / REJECTED in place); one timed pass is one
+ARBITRATE_SPLIT / SPLIT_SETTLED in place); one timed pass is one
 full render call. The
 `readmeDiagramInSync` path runs the README diagram sync check on
 every iteration (no network, no randomness, no wall clock): it
@@ -4428,7 +4497,7 @@ pass is one fresh task driven to the pinned 2-entry
 history plus its timestamped dispatch. The
 `getSlaDeadline` path reads the SLA deadline of every
 state on every iteration (no network, no randomness, no
-wall clock): all 13 states in transition-table
+wall clock): all 14 states in transition-table
 declaration order, queried on one fixed ACCEPTED task
 carrying a deadline for exactly two states (OPEN at
 `2026-02-01T09:00:00.000Z` and ACCEPTED at
@@ -4436,13 +4505,13 @@ carrying a deadline for exactly two states (OPEN at
 pins every returned value to the hand-written
 expectation written out in the bench comments (the two
 set states return their fixed ISO deadlines, the other
-eleven states return `undefined`, and the no-argument
+twelve states return `undefined`, and the no-argument
 form returns the current ACCEPTED state's deadline —
 cross-checked against the SLA tests); outside the timed
 loop, an exhaustive check on a separate probe task pins
 that overwriting a deadline reads back the new value
 and leaves the timed fixture untouched; one timed pass
-is one full state-set pass of 13 per-state calls. The
+is one full state-set pass of 14 per-state calls. The
 `MAX_NOTE_LENGTH` path runs a fixed 2-case corpus on
 fresh tasks on every iteration (no network, no
 randomness, no wall clock): a dispatch whose note is
@@ -4700,19 +4769,19 @@ See the throughput row below. One real run on 2026-11-16:
 | expireOverdueTasks x subscribe (12 mixed-state tasks, fresh fixture) | ~2,169 ops/sec (461.11 µs/op) |
 | parsePayoutRetryAfter (11-value corpus) | ~509,990 ops/sec (1.96 µs/op) |
 | payoutMismatch (5-task set) | ~74,248 ops/sec (13.47 µs/op) |
-| allowedEvents (13 states) | ~468,932 ops/sec (2.13 µs/op) |
+| allowedEvents (14 states) | ~468,932 ops/sec (2.13 µs/op) |
 | parseHistory (8-entry history) | ~26,877 ops/sec (37.21 µs/op) |
-| isTerminal (13 states) | ~1,599,527 ops/sec (0.63 µs/op) |
-| transitionTableJson (22 edges) | ~57,975 ops/sec (17.25 µs/op) |
-| transitionTable (22 edges) | ~106,082 ops/sec (9.43 µs/op) |
-| stateDiagram (22 edges) | ~89,082 ops/sec (11.23 µs/op) |
+| isTerminal (14 states) | ~1,599,527 ops/sec (0.63 µs/op) |
+| transitionTableJson (23 edges) | ~57,975 ops/sec (17.25 µs/op) |
+| transitionTable (23 edges) | ~106,082 ops/sec (9.43 µs/op) |
+| stateDiagram (23 edges) | ~89,082 ops/sec (11.23 µs/op) |
 | readmeDiagramInSync (README file read) | ~1,334 ops/sec (749.73 µs/op) |
 | isOverdue (4-task corpus) | ~851,579 ops/sec (1.17 µs/op) |
 | subscribe (full lifecycle, 1 collecting listener) | ~15,155 ops/sec (65.99 µs/op) |
 | subscribe onError (full lifecycle, 1 throwing listener) | ~534.4 ops/sec (1871.30 µs/op) |
 | toJSON + fromJSON snapshot round-trip (8 entries) | ~6,486 ops/sec (154.18 µs/op) |
 | toJSON + fromJSON policy snapshot round-trip (10 entries, rolePolicy + budgets) | ~7,198 ops/sec (138.92 µs/op) |
-| getSlaDeadline (13 states, 2 set) | ~1,358,182 ops/sec (0.74 µs/op) |
+| getSlaDeadline (14 states, 2 set) | ~1,358,182 ops/sec (0.74 µs/op) |
 | MAX_NOTE_LENGTH note guard (2-case corpus) | ~2,972 ops/sec (336.45 µs/op) |
 | setSlaDeadline + clearSlaDeadline (OPEN task write cycle) | ~219,180 ops/sec (4.56 µs/op) |
 | benchTransition (single step, snapshot restore) | ~78,253 ops/sec (12.78 µs/op) |

@@ -911,7 +911,7 @@ Time travel (stateAt over DEMO-099: PUBLISH -> ACCEPT -> START_CAPTURE at fixed 
   stateAtFromHistory(history, <timestamp>): CAPTURING — the module-level query over the raw log agrees, no instance needed
   stateAt("not-a-date"): invalid stateAt time: expected a canonical ISO-8601 string or a valid Date, got not-a-date (an unparseable query time fails closed before any history is read)
 
-Allowed events by state (allowedEvents over all 13 states):
+Allowed events by state (allowedEvents over all 14 states):
   DRAFT           -> PUBLISH
   OPEN            -> ACCEPT, EXPIRE
   ACCEPTED        -> START_CAPTURE, ABANDON, EXPIRE
@@ -922,7 +922,8 @@ Allowed events by state (allowedEvents over all 13 states):
   PAYOUT_PENDING  -> PAYOUT_COMPLETE, EXPIRE
   PAID            -> (none — terminal)
   REJECTED        -> DISPUTE, RESUBMIT
-  DISPUTED        -> ARBITRATE_APPROVE, ARBITRATE_REJECT
+  DISPUTED        -> ARBITRATE_APPROVE, ARBITRATE_REJECT, ARBITRATE_SPLIT
+  SPLIT_SETTLED   -> (none — terminal)
   ABANDONED       -> (none — terminal)
   EXPIRED         -> (none — terminal)
   main task DEMO-001 (PAID): allowedEvents -> (none) — a terminal task offers no further events, so a task-list UI renders no actions for it
@@ -939,19 +940,19 @@ Standalone history parsing (parseHistory on a fixed external history):
   invalid copy: parseHistory FAILED — invalid history: entry[2]: from OPEN does not continue previous to ACCEPTED (a broken chain is rejected and the original parse is untouched)
 
 Transition table JSON export (transitionTableJson for front-end / docs tooling):
-  transitionTableJson(): 22 edges as canonical JSON (2-space indent, trailing newline; parsed back: 22 edges)
+  transitionTableJson(): 23 edges as canonical JSON (2-space indent, trailing newline; parsed back: 23 edges)
   first edge (index 0): DRAFT --PUBLISH--> OPEN
   payout edge (index 16): PAYOUT_PENDING --PAYOUT_COMPLETE--> PAID
-  last edge (index 21): DISPUTED --ARBITRATE_REJECT--> REJECTED
+  last edge (index 22): DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED
   key order per edge: from, event, to on every edge: true (the canonical field order a consumer can rely on)
 
 State diagram generation (stateDiagram from the transition table):
-  stateDiagram(): 27 lines, 22 edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)
+  stateDiagram(): 28 lines, 23 edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)
   first line: \`\`\`mermaid
   second line: stateDiagram-v2
   initial transition (line 4): [*] --> DRAFT
   first edge (line 5): DRAFT --> OPEN : PUBLISH
-  last edge (line 26): DISPUTED --> REJECTED : ARBITRATE_REJECT
+  last edge (line 27): DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT
   last line: \`\`\`
 
 README diagram sync check (readmeDiagramInSync on this repo's README):
@@ -989,7 +990,7 @@ Standalone overdue judgement (isOverdue on fixed tasks):
   no deadline set: DEMO-019 (ACCEPTED, no SLA deadline) at <timestamp> -> isOverdue: false (a task with no deadline is never overdue)
   terminal state: DEMO-020 (ABANDONED, deadline <timestamp>) at <timestamp> -> isOverdue: false (a finished task is no longer overdue, even past its deadline)
 
-Terminal-state judgement (isTerminal over all 13 states):
+Terminal-state judgement (isTerminal over all 14 states):
   DRAFT           -> isTerminal: false (1 outgoing edge in transitionTable())
   OPEN            -> isTerminal: false (2 outgoing edges in transitionTable())
   ACCEPTED        -> isTerminal: false (3 outgoing edges in transitionTable())
@@ -1000,11 +1001,12 @@ Terminal-state judgement (isTerminal over all 13 states):
   PAYOUT_PENDING  -> isTerminal: false (2 outgoing edges in transitionTable())
   PAID            -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())
   REJECTED        -> isTerminal: false (2 outgoing edges in transitionTable())
-  DISPUTED        -> isTerminal: false (2 outgoing edges in transitionTable())
+  DISPUTED        -> isTerminal: false (3 outgoing edges in transitionTable())
+  SPLIT_SETTLED   -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())
   ABANDONED       -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())
   EXPIRED         -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())
-  terminal states: PAID, ABANDONED, EXPIRED (3 of 13 states)
-  cross-check: the isTerminal set equals the transition table's no-outgoing-edge set (PAID, ABANDONED, EXPIRED): true (every terminal state has no outgoing edges, and every state with no outgoing edges is terminal)
+  terminal states: PAID, SPLIT_SETTLED, ABANDONED, EXPIRED (4 of 14 states)
+  cross-check: the isTerminal set equals the transition table's no-outgoing-edge set (PAID, SPLIT_SETTLED, ABANDONED, EXPIRED): true (every terminal state has no outgoing edges, and every state with no outgoing edges is terminal)
   main task DEMO-001 (PAID): isTerminal: true (the standalone function and the instance getter agree — a finished task offers no further events)
 
 SLA deadline clearing (clearSlaDeadline on a fixed task):
@@ -1366,7 +1368,7 @@ Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dis
 Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):
   DEMO-113 (constructed with requireArbitrationEvidence: true): ARBITRATE_APPROVE with no evidence -> rejected: "arbitration evidence required: dispatch("ARBITRATE_APPROVE") requires a non-empty evidence reference when requireArbitrationEvidence is enabled"; state after rejection: DISPUTED, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
   DEMO-113: ARBITRATE_APPROVE with evidence "review-notes#42" -> APPROVED; audit entry evidence -> "review-notes#42" (recorded verbatim on the ruling's history entry)
-  DEMO-114 (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got PUBLISH"; state after rejection: DRAFT, history entries: 0 (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)
+  DEMO-114 (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT/ARBITRATE_SPLIT events, got PUBLISH"; state after rejection: DRAFT, history entries: 0 (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT / ARBITRATE_SPLIT)
 
 Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):
   DEMO-117: 2-of-3 moderator quorum — mod-1 and mod-2 approved with Ed25519 signatures at <timestamp> (verified: true; mod-2 with evidence "review-notes#117"); threshold 2 reached
@@ -1378,7 +1380,7 @@ Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1187);
+  assert.equal(lines.length, 1189);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -4456,7 +4458,7 @@ test("demo shows the time-travel segment in-process: stateAt over DEMO-099 at fi
     "time-travel segment must follow the replay segment",
   );
   assert.ok(
-    text.indexOf("Allowed events by state (allowedEvents over all 13 states):") > stateAtAt,
+    text.indexOf("Allowed events by state (allowedEvents over all 14 states):") > stateAtAt,
     "allowed-events segment must follow the time-travel segment",
   );
   assert.ok(
@@ -4507,7 +4509,7 @@ test("demo time-travel segment is deterministic: two runs print byte-identical s
       ls.indexOf(
         "Time travel (stateAt over DEMO-099: PUBLISH -> ACCEPT -> START_CAPTURE at fixed 10:00 / 11:00 / 12:00):",
       ) - 1,
-      ls.indexOf("Allowed events by state (allowedEvents over all 13 states):") - 1,
+      ls.indexOf("Allowed events by state (allowedEvents over all 14 states):") - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -4533,7 +4535,7 @@ test("demo event-sourcing segment is byte-identical across two runs (backlog #12
   const segment = (ls: string[]) =>
     ls.slice(
       ls.indexOf("Event-sourcing replay (NDJSON history export + fromHistory replay of DEMO-001):") - 1,
-      ls.indexOf("Allowed events by state (allowedEvents over all 13 states):") - 1,
+      ls.indexOf("Allowed events by state (allowedEvents over all 14 states):") - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -4769,7 +4771,7 @@ test("demo shows the allowed-events listing segment in-process: every state's ev
   // Hand-written expectations — written out here from the
   // transition table, in declaration order, never derived by
   // calling allowedEvents itself. Terminal states (PAID /
-  // ABANDONED / EXPIRED) expect the empty list.
+  // SPLIT_SETTLED / ABANDONED / EXPIRED) expect the empty list.
   const EXPECTED: Array<{ state: string; events: string[] }> = [
     { state: "DRAFT", events: ["PUBLISH"] },
     { state: "OPEN", events: ["ACCEPT", "EXPIRE"] },
@@ -4781,7 +4783,8 @@ test("demo shows the allowed-events listing segment in-process: every state's ev
     { state: "PAYOUT_PENDING", events: ["PAYOUT_COMPLETE", "EXPIRE"] },
     { state: "PAID", events: [] },
     { state: "REJECTED", events: ["DISPUTE", "RESUBMIT"] },
-    { state: "DISPUTED", events: ["ARBITRATE_APPROVE", "ARBITRATE_REJECT"] },
+    { state: "DISPUTED", events: ["ARBITRATE_APPROVE", "ARBITRATE_REJECT", "ARBITRATE_SPLIT"] },
+    { state: "SPLIT_SETTLED", events: [] },
     { state: "ABANDONED", events: [] },
     { state: "EXPIRED", events: [] },
   ];
@@ -4808,7 +4811,7 @@ test("demo shows the allowed-events listing segment in-process: every state's ev
   // followed by the standalone history parsing segment; it
   // prints every state line verbatim.
   const allowedAt = text.indexOf(
-    "Allowed events by state (allowedEvents over all 13 states):",
+    "Allowed events by state (allowedEvents over all 14 states):",
   );
   assert.ok(
     allowedAt >
@@ -4840,16 +4843,16 @@ test("demo shows the allowed-events listing segment in-process: every state's ev
 test("demo allowed-events segment is deterministic: two runs print byte-identical listing lines", async () => {
   const segment = (ls: string[]) =>
     ls.slice(
-      ls.indexOf("Allowed events by state (allowedEvents over all 13 states):"),
+      ls.indexOf("Allowed events by state (allowedEvents over all 14 states):"),
       ls.indexOf("Standalone history parsing (parseHistory on a fixed external history):") - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
   const segA = segment(a.lines);
-  // Header + 13 state lines + the main-task line; every value is
+  // Header + 14 state lines + the main-task line; every value is
   // derived from the transition table alone, so no normalization
   // is needed.
-  assert.equal(segA.length, 15);
+  assert.equal(segA.length, 16);
   assert.deepEqual(segA, segment(b.lines));
   assert.deepEqual(a.allowedEventsByState, b.allowedEventsByState);
   assert.deepEqual(a.mainTaskAllowedEvents, b.mainTaskAllowedEvents);
@@ -4913,7 +4916,7 @@ test("demo shows the standalone history parsing segment in-process: a fixed exte
   );
   assert.ok(
     parseAt >
-      text.indexOf("Allowed events by state (allowedEvents over all 13 states):"),
+      text.indexOf("Allowed events by state (allowedEvents over all 14 states):"),
     "standalone history parsing segment must follow the allowed-events segment",
   );
   assert.ok(
@@ -4971,7 +4974,7 @@ test("demo shows the transition-table JSON export segment in-process: the parsed
     await runDemo();
   const text = lines.join("\n");
 
-  // Hand-written expectations — the full 19-edge table written
+  // Hand-written expectations — the full 23-edge table written
   // out here in declaration order, never derived by calling
   // transitionTableJson itself.
   const EXPECTED = [
@@ -4997,6 +5000,7 @@ test("demo shows the transition-table JSON export segment in-process: the parsed
     { from: "REJECTED", event: "RESUBMIT", to: "CAPTURING" },
     { from: "DISPUTED", event: "ARBITRATE_APPROVE", to: "APPROVED" },
     { from: "DISPUTED", event: "ARBITRATE_REJECT", to: "REJECTED" },
+    { from: "DISPUTED", event: "ARBITRATE_SPLIT", to: "SPLIT_SETTLED" },
   ];
   assert.deepEqual(transitionTableEdges, EXPECTED);
   // Cross-check against the committed snapshot file and the
@@ -5031,10 +5035,10 @@ test("demo shows the transition-table JSON export segment in-process: the parsed
     "transition-table JSON export segment must follow the standalone history parsing segment",
   );
   for (const line of [
-    "  transitionTableJson(): 22 edges as canonical JSON (2-space indent, trailing newline; parsed back: 22 edges)",
+    "  transitionTableJson(): 23 edges as canonical JSON (2-space indent, trailing newline; parsed back: 23 edges)",
     "  first edge (index 0): DRAFT --PUBLISH--> OPEN",
     "  payout edge (index 16): PAYOUT_PENDING --PAYOUT_COMPLETE--> PAID",
-    "  last edge (index 21): DISPUTED --ARBITRATE_REJECT--> REJECTED",
+    "  last edge (index 22): DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED",
   ]) {
     assert.ok(text.includes(line), `missing export line: ${line}`);
   }
@@ -5074,7 +5078,7 @@ test("demo shows the state diagram generation segment in-process: the generated 
     await runDemo();
   const text = lines.join("\n");
 
-  // Hand-written expectations — the full 24-line Mermaid block
+  // Hand-written expectations — the full 28-line Mermaid block
   // written out here line by line, never derived by calling
   // stateDiagram itself.
   const EXPECTED_LINES = [
@@ -5104,15 +5108,16 @@ test("demo shows the state diagram generation segment in-process: the generated 
     "    REJECTED --> CAPTURING : RESUBMIT",
     "    DISPUTED --> APPROVED : ARBITRATE_APPROVE",
     "    DISPUTED --> REJECTED : ARBITRATE_REJECT",
+    "    DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT",
     "```",
   ];
   assert.deepEqual(stateDiagramText.split("\n"), EXPECTED_LINES);
   // The shape the backlog pins: first line is the mermaid fence,
   // the block carries the stateDiagram-v2 header, and the edge
-  // count equals the transition-table snapshot's pinned 22.
+  // count equals the transition-table snapshot's pinned 23.
   assert.equal(stateDiagramText.split("\n")[0], "```mermaid");
   assert.ok(stateDiagramText.includes("stateDiagram-v2"));
-  assert.equal(stateDiagramEdgeCount, 22);
+  assert.equal(stateDiagramEdgeCount, 23);
   assert.equal(stateDiagramEdgeCount, transitionTable().length);
   // Cross-check against the library generator itself and the
   // README-embedded copy — the demo segment is not
@@ -5135,12 +5140,12 @@ test("demo shows the state diagram generation segment in-process: the generated 
     "state diagram generation segment must follow the transition-table JSON export segment",
   );
   for (const line of [
-    "  stateDiagram(): 27 lines, 22 edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)",
+    "  stateDiagram(): 28 lines, 23 edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)",
     "  first line: ```mermaid",
     "  second line: stateDiagram-v2",
     "  initial transition (line 4): [*] --> DRAFT",
     "  first edge (line 5): DRAFT --> OPEN : PUBLISH",
-    "  last edge (line 26): DISPUTED --> REJECTED : ARBITRATE_REJECT",
+    "  last edge (line 27): DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT",
   ]) {
     assert.ok(text.includes(line), `missing diagram line: ${line}`);
   }
@@ -5237,7 +5242,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1187);
+  assert.equal(out.trimEnd().split("\n").length, 1189);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -6342,7 +6347,7 @@ test("demo shows the standalone overdue judgement segment in-process: five bound
   // The terminal-state judgement segment closes the demo
   // after this one (its own test pins the demo's last line).
   assert.ok(
-    text.indexOf("Terminal-state judgement (isTerminal over all 13 states):") >
+    text.indexOf("Terminal-state judgement (isTerminal over all 14 states):") >
       overdueAt,
     "terminal-state judgement segment must follow the standalone overdue judgement segment",
   );
@@ -6352,7 +6357,7 @@ test("demo standalone overdue judgement segment is deterministic: two runs print
   const segment = (ls: string[]) =>
     ls.slice(
       ls.indexOf("Standalone overdue judgement (isOverdue on fixed tasks):"),
-      ls.indexOf("Terminal-state judgement (isTerminal over all 13 states):") - 1,
+      ls.indexOf("Terminal-state judgement (isTerminal over all 14 states):") - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -6366,7 +6371,7 @@ test("demo standalone overdue judgement segment is deterministic: two runs print
   assert.deepEqual(a.overdueStandaloneVerdicts, b.overdueStandaloneVerdicts);
 });
 
-test("demo shows the terminal-state judgement segment in-process: all 13 states with the no-outgoing-edge cross-check", async () => {
+test("demo shows the terminal-state judgement segment in-process: all 14 states with the no-outgoing-edge cross-check", async () => {
   const { task, terminalByState, terminalStates, noOutEdgeStates, lines } =
     await runDemo();
   const text = lines.join("\n");
@@ -6374,7 +6379,7 @@ test("demo shows the terminal-state judgement segment in-process: all 13 states 
   // Hand-written expectations — written out here from the
   // TERMINAL set in src/taskLifecycle.ts and the isTerminal
   // tests, never derived by calling isTerminal itself: only
-  // PAID / ABANDONED / EXPIRED are terminal.
+  // PAID / SPLIT_SETTLED / ABANDONED / EXPIRED are terminal.
   const EXPECTED: Array<{ state: TaskState; terminal: boolean }> = [
     { state: "DRAFT", terminal: false },
     { state: "OPEN", terminal: false },
@@ -6387,26 +6392,27 @@ test("demo shows the terminal-state judgement segment in-process: all 13 states 
     { state: "PAID", terminal: true },
     { state: "REJECTED", terminal: false },
     { state: "DISPUTED", terminal: false },
+    { state: "SPLIT_SETTLED", terminal: true },
     { state: "ABANDONED", terminal: true },
     { state: "EXPIRED", terminal: true },
   ];
   assert.deepEqual(terminalByState, EXPECTED);
-  assert.deepEqual(terminalStates, ["PAID", "ABANDONED", "EXPIRED"]);
-  assert.deepEqual(noOutEdgeStates, ["PAID", "ABANDONED", "EXPIRED"]);
+  assert.deepEqual(terminalStates, ["PAID", "SPLIT_SETTLED", "ABANDONED", "EXPIRED"]);
+  assert.deepEqual(noOutEdgeStates, ["PAID", "SPLIT_SETTLED", "ABANDONED", "EXPIRED"]);
   // Independent checks built in the test — the demo segment
   // is not self-certifying: the standalone function reproduces
   // the same verdicts, and the transition table's own shape
-  // (states with no outgoing edge, 22 edges in total)
+  // (states with no outgoing edge, 23 edges in total)
   // reproduces the same terminal set.
   for (const { state, terminal } of EXPECTED) {
     assert.equal(isTerminal(state), terminal, `state ${state}`);
   }
   const edges = transitionTable();
-  assert.equal(edges.length, 22);
+  assert.equal(edges.length, 23);
   const withOutgoing = new Set(edges.map((e) => e.from));
   assert.deepEqual(
     EXPECTED.map(({ state }) => state).filter((s) => !withOutgoing.has(s)),
-    ["PAID", "ABANDONED", "EXPIRED"],
+    ["PAID", "SPLIT_SETTLED", "ABANDONED", "EXPIRED"],
   );
   assert.equal(task.state, "PAID");
   assert.equal(isTerminal(task.state), true);
@@ -6415,7 +6421,7 @@ test("demo shows the terminal-state judgement segment in-process: all 13 states 
   // segment and prints its lines verbatim (the SLA deadline
   // clearing segment now closes the demo after it).
   const terminalAt = text.indexOf(
-    "Terminal-state judgement (isTerminal over all 13 states):",
+    "Terminal-state judgement (isTerminal over all 14 states):",
   );
   assert.ok(
     terminalAt >
@@ -6433,11 +6439,12 @@ test("demo shows the terminal-state judgement segment in-process: all 13 states 
     "  PAYOUT_PENDING  -> isTerminal: false (2 outgoing edges in transitionTable())",
     "  PAID            -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())",
     "  REJECTED        -> isTerminal: false (2 outgoing edges in transitionTable())",
-    "  DISPUTED        -> isTerminal: false (2 outgoing edges in transitionTable())",
+    "  DISPUTED        -> isTerminal: false (3 outgoing edges in transitionTable())",
+    "  SPLIT_SETTLED   -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())",
     "  ABANDONED       -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())",
     "  EXPIRED         -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())",
-    "  terminal states: PAID, ABANDONED, EXPIRED (3 of 13 states)",
-    "  cross-check: the isTerminal set equals the transition table's no-outgoing-edge set (PAID, ABANDONED, EXPIRED): true (every terminal state has no outgoing edges, and every state with no outgoing edges is terminal)",
+    "  terminal states: PAID, SPLIT_SETTLED, ABANDONED, EXPIRED (4 of 14 states)",
+    "  cross-check: the isTerminal set equals the transition table's no-outgoing-edge set (PAID, SPLIT_SETTLED, ABANDONED, EXPIRED): true (every terminal state has no outgoing edges, and every state with no outgoing edges is terminal)",
     "  main task DEMO-001 (PAID): isTerminal: true (the standalone function and the instance getter agree — a finished task offers no further events)",
   ]) {
     assert.ok(text.includes(line), `missing terminal-state line: ${line}`);
@@ -6459,17 +6466,17 @@ test("demo shows the terminal-state judgement segment in-process: all 13 states 
 test("demo terminal-state judgement segment is deterministic: two runs print byte-identical judgement lines", async () => {
   const segment = (ls: string[]) =>
     ls.slice(
-      ls.indexOf("Terminal-state judgement (isTerminal over all 13 states):"),
+      ls.indexOf("Terminal-state judgement (isTerminal over all 14 states):"),
       ls.indexOf("SLA deadline clearing (clearSlaDeadline on a fixed task):") - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
   const segA = segment(a.lines);
-  // Header + 13 state lines + terminal-set / cross-check /
+  // Header + 14 state lines + terminal-set / cross-check /
   // main-task lines; every value is a hand-pinned constant
   // derived from the transition table alone, so no
   // normalization is needed.
-  assert.equal(segA.length, 17);
+  assert.equal(segA.length, 18);
   assert.deepEqual(segA, segment(b.lines));
   assert.deepEqual(a.terminalByState, b.terminalByState);
   assert.deepEqual(a.terminalStates, b.terminalStates);
@@ -6545,7 +6552,7 @@ test("demo shows the SLA deadline clearing segment in-process: per-state clear r
   );
   assert.ok(
     clearAt >
-      text.indexOf("Terminal-state judgement (isTerminal over all 13 states):"),
+      text.indexOf("Terminal-state judgement (isTerminal over all 14 states):"),
     "SLA deadline clearing segment must follow the terminal-state judgement segment",
   );
   for (const line of [
@@ -13354,7 +13361,7 @@ test("demo shows the arbitration evidence gate segment in-process: an unevidence
   );
   assert.equal(
     arbitrationEvidenceOtherEventError,
-    `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got PUBLISH`,
+    `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT/ARBITRATE_SPLIT events, got PUBLISH`,
   );
   assert.equal(arbitrationEvidenceOtherEventStateAfterReject, "DRAFT");
   assert.equal(arbitrationEvidenceOtherEventHistoryLengthAfterReject, 0);
@@ -13379,7 +13386,7 @@ test("demo shows the arbitration evidence gate segment in-process: an unevidence
   for (const line of [
     `  ${DEMO_ARBITRATION_EVIDENCE_TASK_ID} (constructed with requireArbitrationEvidence: true): ARBITRATE_APPROVE with no evidence -> rejected: "${arbitrationEvidenceMissingError}"; state after rejection: ${arbitrationEvidenceStateAfterReject}, history entries: ${arbitrationEvidenceHistoryLengthAfterReject} (nothing was appended — the gate is fail-fast, checked before the audit entry is written)`,
     `  ${DEMO_ARBITRATION_EVIDENCE_TASK_ID}: ARBITRATE_APPROVE with evidence "${DEMO_ARBITRATION_EVIDENCE}" -> ${arbitrationEvidenceTask.state}; audit entry evidence -> "${arbitrationEvidenceRecorded}" (recorded verbatim on the ruling's history entry)`,
-    `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`,
+    `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT / ARBITRATE_SPLIT)`,
   ]) {
     assert.ok(text.includes(line), `missing arbitration evidence line: ${line}`);
   }

@@ -24,11 +24,17 @@ const ALL_STATES: TaskState[] = [
   "PAID",
   "REJECTED",
   "DISPUTED",
+  "SPLIT_SETTLED",
   "ABANDONED",
   "EXPIRED",
 ];
 
-const TERMINAL_STATES: TaskState[] = ["PAID", "ABANDONED", "EXPIRED"];
+const TERMINAL_STATES: TaskState[] = [
+  "PAID",
+  "SPLIT_SETTLED",
+  "ABANDONED",
+  "EXPIRED",
+];
 
 function snapshotPath(): string {
   // Tests run compiled from dist/test/, so the repo root is two up.
@@ -42,12 +48,12 @@ test("transition table matches the committed JSON snapshot (no accidental edits)
   // Belt and suspenders: structured comparison, not just string equality.
   assert.deepEqual(JSON.parse(snapshot), transitionTable());
   // The snapshot is machine-generated; guard its shape by hand-count too.
-  assert.equal(transitionTable().length, 22);
+  assert.equal(transitionTable().length, 23);
 });
 
 test("allowedEvents(state) covers every event of every state, with no extras", () => {
   const edges = transitionTable();
-  assert.equal(ALL_STATES.length, 13);
+  assert.equal(ALL_STATES.length, 14);
   for (const state of ALL_STATES) {
     const fromTable: TaskEvent[] = edges
       .filter((e) => e.from === state)
@@ -56,9 +62,9 @@ test("allowedEvents(state) covers every event of every state, with no extras", (
   }
 });
 
-test("isTerminal(state) is true only for PAID / ABANDONED / EXPIRED", () => {
+test("isTerminal(state) is true only for PAID / SPLIT_SETTLED / ABANDONED / EXPIRED", () => {
   const terminal = new Set<TaskState>(TERMINAL_STATES);
-  assert.equal(TERMINAL_STATES.length, 3);
+  assert.equal(TERMINAL_STATES.length, 4);
   for (const state of ALL_STATES) {
     assert.equal(isTerminal(state), terminal.has(state), `state ${state}`);
   }

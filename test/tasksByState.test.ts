@@ -56,12 +56,33 @@ function taskInState(id: string, state: TaskState): TaskLifecycle {
       "REJECT",
       "DISPUTE",
     ],
+    SPLIT_SETTLED: [
+      "PUBLISH",
+      "ACCEPT",
+      "START_CAPTURE",
+      "SUBMIT",
+      "BEGIN_REVIEW",
+      "REJECT",
+      "DISPUTE",
+      "ARBITRATE_SPLIT",
+    ],
     ABANDONED: ["PUBLISH", "ACCEPT", "ABANDON"],
     EXPIRED: ["PUBLISH", "EXPIRE"],
   };
   const task = new TaskLifecycle(id);
   for (const event of chains[state]) {
-    task.dispatch(event, { actor: "system" });
+    // ARBITRATE_SPLIT needs the split amounts and a quote on the
+    // last ACCEPT; every other event takes the plain actor.
+    if (event === "ACCEPT") {
+      task.dispatch(event, { actor: "system", quotedAmount: 106.3 });
+    } else if (event === "ARBITRATE_SPLIT") {
+      task.dispatch(event, {
+        actor: "system",
+        splitCents: { workerCents: 7441, refundCents: 3189 },
+      });
+    } else {
+      task.dispatch(event, { actor: "system" });
+    }
   }
   assert.equal(task.state, state);
   return task;
@@ -104,6 +125,22 @@ test("tasksByState: terminal states filter exactly like non-terminal ones", () =
   assert.deepEqual(
     tasksByState(batch, "OPEN").map((t) => t.id),
     ["t-open"],
+  );
+});
+
+test("tasksByState: the new SPLIT_SETTLED terminal state filters like the others", () => {
+  const batch = [
+    taskInState("t-split", "SPLIT_SETTLED"),
+    taskInState("t-paid", "PAID"),
+    taskInState("t-disputed", "DISPUTED"),
+  ];
+  assert.deepEqual(
+    tasksByState(batch, "SPLIT_SETTLED").map((t) => t.id),
+    ["t-split"],
+  );
+  assert.deepEqual(
+    tasksByState(batch, "DISPUTED").map((t) => t.id),
+    ["t-disputed"],
   );
 });
 

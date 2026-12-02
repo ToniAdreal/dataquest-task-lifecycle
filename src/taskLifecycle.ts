@@ -136,6 +136,7 @@ export type TaskState =
   | "PAID"
   | "REJECTED"
   | "DISPUTED"
+  | "SPLIT_SETTLED"
   | "ABANDONED"
   | "EXPIRED";
 
@@ -153,6 +154,7 @@ export type TaskEvent =
   | "DISPUTE"
   | "ARBITRATE_APPROVE"
   | "ARBITRATE_REJECT"
+  | "ARBITRATE_SPLIT"
   | "ABANDON"
   | "EXPIRE";
 
@@ -175,13 +177,19 @@ const TRANSITIONS: Record<TaskState, Partial<Record<TaskEvent, TaskState>>> = {
   PAYOUT_PENDING: { PAYOUT_COMPLETE: "PAID", EXPIRE: "EXPIRED" },
   PAID: {},
   REJECTED: { DISPUTE: "DISPUTED", RESUBMIT: "CAPTURING" },
-  DISPUTED: { ARBITRATE_APPROVE: "APPROVED", ARBITRATE_REJECT: "REJECTED" },
+  DISPUTED: {
+    ARBITRATE_APPROVE: "APPROVED",
+    ARBITRATE_REJECT: "REJECTED",
+    ARBITRATE_SPLIT: "SPLIT_SETTLED",
+  },
+  SPLIT_SETTLED: {},
   ABANDONED: {},
   EXPIRED: {},
 };
 
 const TERMINAL: ReadonlySet<TaskState> = new Set([
   "PAID",
+  "SPLIT_SETTLED",
   "ABANDONED",
   "EXPIRED",
 ]);
@@ -298,7 +306,7 @@ export function allowedEvents(state: TaskState): TaskEvent[] {
  * {@link allowedEvents} (backlog #1367): `Object.hasOwn` (not `in`)
  * so prototype-chain names such as "toString" are rejected as
  * unknown states rather than read off `Object.prototype`. The
- * terminal set is `PAID`, `ABANDONED`, `EXPIRED` — exactly the
+ * terminal set is `PAID`, `SPLIT_SETTLED`, `ABANDONED`, `EXPIRED` — exactly the
  * states with no outgoing edges in {@link transitionTable}.
  */
 export function isTerminal(state: TaskState): boolean {
@@ -620,7 +628,7 @@ export interface NextTaskDeadline {
  * left (the map is caller-managed planning data, so a stale entry
  * still counts here — clear it with `clearSlaDeadline` when it no
  * longer applies). A deadline attached to a terminal state
- * (PAID/ABANDONED/EXPIRED) never counts: the task is done when it
+ * (PAID/SPLIT_SETTLED/ABANDONED/EXPIRED) never counts: the task is done when it
  * gets there, so nothing about that state schedules anything.
  *
  * Only non-terminal tasks qualify, and only deadlines strictly after
@@ -2334,6 +2342,86 @@ function assertTask(task: unknown, fnName: string): asserts task is TaskLifecycl
 }
 
 /**
+ * Arbitrated split settlement, in integer cents (backlog #1541, port
+ * of escrow-state-machine-ts `settleArbitrationSplitCents` minus its
+ * platform-fee leg — this repo has no fee concept, so the worker leg
+ * is paid in full and the remainder is refunded in full).
+ *
+ * Pure arithmetic, no task involved: given the quoted gross in cents
+ * and the arbitrated worker share, return the division
+ * `{ grossCents, workerCents, refundCents, balanced }` where
+ * `refundCents = grossCents - workerCents` and `balanced` is the
+ * conservation verdict (`workerCents + refundCents === grossCents`).
+ * Both inputs must be safe non-negative integer cents and the worker
+ * share must not exceed the gross — anything else throws a caller
+ * error, fail-fast, before any figure is returned. A zero worker
+ * share settles cleanly (full refund); a worker share equal to the
+ * gross settles cleanly (no refund). The dispatch-side sum check in
+ * `dispatch()` enforces the same arithmetic against the live quote;
+ * this helper is the reusable, testable form for reporting and
+ * reconciliation callers.
+ */
+export interface ArbitrationSplitSettlementInputsCents {
+  grossCents: number;
+  workerCents: number;
+}
+
+export interface ArbitrationSplitSettlementCents {
+  grossCents: number;
+  workerCents: number;
+  refundCents: number;
+  balanced: boolean;
+}
+
+export function settleArbitrationSplitCents(
+  inputs: ArbitrationSplitSettlementInputsCents,
+): ArbitrationSplitSettlementCents {
+  if (!isRecord(inputs)) {
+    throw new Error(
+      `invalid settleArbitrationSplitCents: inputs must be an object { grossCents, workerCents }, got ${inputs === null ? "null" : Array.isArray(inputs) ? "array" : typeof inputs}`,
+    );
+  }
+  for (const field of Object.keys(inputs)) {
+    if (field !== "grossCents" && field !== "workerCents") {
+      throw new Error(
+        `invalid settleArbitrationSplitCents: inputs has unknown field "${field}"`,
+      );
+    }
+  }
+  const { grossCents, workerCents } = inputs;
+  if (
+    typeof grossCents !== "number" ||
+    !Number.isSafeInteger(grossCents) ||
+    grossCents < 0
+  ) {
+    throw new Error(
+      `invalid settleArbitrationSplitCents: grossCents must be a non-negative safe integer number of cents, got ${JSON.stringify(grossCents)}`,
+    );
+  }
+  if (
+    typeof workerCents !== "number" ||
+    !Number.isSafeInteger(workerCents) ||
+    workerCents < 0
+  ) {
+    throw new Error(
+      `invalid settleArbitrationSplitCents: workerCents must be a non-negative safe integer number of cents, got ${JSON.stringify(workerCents)}`,
+    );
+  }
+  if (workerCents > grossCents) {
+    throw new Error(
+      `invalid settleArbitrationSplitCents: workerCents must not exceed grossCents, got workerCents ${workerCents} and grossCents ${grossCents}`,
+    );
+  }
+  const refundCents = grossCents - workerCents;
+  return {
+    grossCents,
+    workerCents,
+    refundCents,
+    balanced: workerCents + refundCents === grossCents,
+  };
+}
+
+/**
  * Reconciliation helper: sum the actual settled payout amounts across a
  * batch of `PAID` tasks. For each task it reads the `payoutAmount`
  * recorded on its `PAYOUT_COMPLETE` entry (see {@link DispatchOptions})
@@ -3394,6 +3482,40 @@ export function reconcilePayouts(
   return result;
 }
 
+/**
+ * Arbitrated division of the still-payable quote (backlog #1541, port of
+ * escrow-state-machine-ts #1449): how an `ARBITRATE_SPLIT` dispatch
+ * divides the task's quoted amount between the worker and the refund,
+ * in whole integer cents.
+ *
+ * - `workerCents`: the worker's share of the quote.
+ * - `refundCents`: the refunded share, returned in full.
+ *
+ * The two shares must sum exactly to the remaining payable amount at
+ * dispatch time — the quote on the last `ACCEPT` entry, in minor units
+ * (see {@link toMinorUnits}): a split divides the whole quote, so
+ * after a split nothing stays payable and the task is terminal
+ * (`SPLIT_SETTLED`). Either share may be zero (100/0 pays the worker
+ * in full, 0/100 refunds everything, both still recorded as a split
+ * so the arbitration's intent stays in the audit trail), but a
+ * negative or non-integer share is rejected, as is a sum that does
+ * not match the quote — including overflow: the sum is compared in
+ * `BigInt`, so two safe-integer shares whose sum exceeds
+ * `Number.MAX_SAFE_INTEGER` are rejected as a mismatch instead of
+ * silently rounding to a wrong total.
+ *
+ * Honest limit: the quorum backs the `"split"` outcome, not the
+ * amounts — the shares are caller-asserted and recorded verbatim,
+ * and the dispatch only checks that they sum to the quote. A caller
+ * with dispatch rights can rule any division of the quote; the
+ * split entry is evidence of what was ruled, not proof that the
+ * division is fair (see README "Arbitration quorum").
+ */
+export interface ArbitrationSplitCents {
+  workerCents: number;
+  refundCents: number;
+}
+
 export interface TaskHistoryEntry {
   seq: number;
   event: TaskEvent;
@@ -3461,7 +3583,7 @@ export interface TaskHistoryEntry {
   /**
    * Reference to the evidence behind an arbitration decision — a
    * dispute case id, a ticket URL, an attestation hash — recorded on
-   * `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` entries via
+   * `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` / `ARBITRATE_SPLIT` entries via
    * `dispatch(event, { evidence })`. Evidence is a reference, not a
    * verdict: the library cannot verify that the referenced evidence is
    * real or that it supports the decision; it only guarantees the
@@ -3477,6 +3599,15 @@ export interface TaskHistoryEntry {
    * arbitration dispatch without one is refused outright.
    */
   evidence?: string;
+  /**
+   * Arbitrated split of the still-payable quote — see
+   * {@link ArbitrationSplitCents}. Only present on ARBITRATE_SPLIT
+   * entries (dispatch requires it there and rejects it on any other
+   * event). Recorded verbatim and covered by the hash chain, so a
+   * persisted entry whose split is rewritten breaks
+   * {@link verifyHistoryChain}.
+   */
+  splitCents?: ArbitrationSplitCents;
   /**
    * Hash-chain link to the previous audit entry (see the "Audit-history
    * hash chain" section). `dispatch()` writes both fields on every
@@ -3545,8 +3676,8 @@ export type RolePolicy = Partial<Record<TaskEvent, string[]>>;
  * envelope.
  *
  * `maxDisputes` caps how many appeal rounds — `dispatch("DISPUTE")`
- * (REJECTED → DISPUTED → arbitration → back to REJECTED or on to
- * APPROVED) — a task may run. Same rules as `maxResubmits`: non-negative
+ * (REJECTED → DISPUTED → arbitration → back to REJECTED, on to
+ * APPROVED, or split-settled into SPLIT_SETTLED) — a task may run. Same rules as `maxResubmits`: non-negative
  * integer or `Infinity` (default unlimited, exactly the pre-budget
  * behavior), used count derived from the history, only the finite budget
  * stored in the snapshot envelope. This is the task-level answer to the
@@ -3705,8 +3836,9 @@ export type RolePolicy = Partial<Record<TaskEvent, string[]>>;
  * `invalid option: …` at construction.
  *
  * `requireArbitrationEvidence` is an optional boolean (default
- * `false`): when `true`, `dispatch("ARBITRATE_APPROVE")` and
- * `dispatch("ARBITRATE_REJECT")` without an `evidence` reference throw
+ * `false`): when `true`, `dispatch("ARBITRATE_APPROVE")`,
+ * `dispatch("ARBITRATE_REJECT")`, and `dispatch("ARBITRATE_SPLIT")`
+ * without an `evidence` reference throw
  * `arbitration evidence required: …` and append nothing. This is the
  * opt-in up-front counterpart to the advisory default, under which an
  * unevidenced ruling is legal and the entry simply omits the evidence
@@ -3829,6 +3961,7 @@ const DISPATCH_OPTION_FIELDS = new Set([
   "payoutAmount",
   "quotedAmount",
   "evidence",
+  "splitCents",
   "idempotencyKey",
   "expectedSeq",
 ]);
@@ -3928,11 +4061,14 @@ function assertIdempotencyKeys(
  * The dispatch a consumed idempotency key is bound to (backlog #1424):
  * the event it first executed, plus the payload fields that identify
  * that execution — `actor`, `payoutRef`, `payoutAmount`,
- * `quotedAmount`, `evidence`, each recorded only when the dispatch
+ * `quotedAmount`, `evidence`, `splitCents`, each recorded only when the dispatch
  * carried it. `evidence` belongs here for the same reason `payoutRef`
  * does: the cited basis identifies the arbitration decision, so a
  * retry citing different evidence is a different dispatch, not a
- * redelivery of the first ruling.
+ * redelivery of the first ruling. `splitCents` belongs here for the
+ * same reason: the split amounts ARE the ARBITRATE_SPLIT event, so
+ * a retry dividing the quote differently is a different arbitration,
+ * not a redelivery of the first ruling.
  * `at` and `expectedSeq` are deliberately NOT part of the fingerprint:
  * a legitimate retry may legitimately carry a fresh timestamp or a
  * fresh seq, and binding those would turn a retry into a conflict.
@@ -3953,6 +4089,7 @@ export interface IdempotencyFingerprint {
   payoutAmount?: number;
   quotedAmount?: number;
   evidence?: string;
+  splitCents?: ArbitrationSplitCents;
 }
 
 /** Whitelist of {@link IdempotencyFingerprint} field names. */
@@ -3963,6 +4100,7 @@ const IDEMPOTENCY_FINGERPRINT_FIELDS = new Set([
   "payoutAmount",
   "quotedAmount",
   "evidence",
+  "splitCents",
 ]);
 
 /**
@@ -3984,6 +4122,8 @@ function buildIdempotencyFingerprint(
   if (opts?.quotedAmount !== undefined)
     fingerprint.quotedAmount = opts.quotedAmount;
   if (opts?.evidence !== undefined) fingerprint.evidence = opts.evidence;
+  if (opts?.splitCents !== undefined)
+    fingerprint.splitCents = { ...opts.splitCents };
   return fingerprint;
 }
 
@@ -4005,7 +4145,19 @@ function sameIdempotencyFingerprint(
     a.payoutRef === b.payoutRef &&
     a.payoutAmount === b.payoutAmount &&
     a.quotedAmount === b.quotedAmount &&
-    a.evidence === b.evidence
+    a.evidence === b.evidence &&
+    sameSplitCents(a.splitCents, b.splitCents)
+  );
+}
+
+/** Split comparison for {@link sameIdempotencyFingerprint}. */
+function sameSplitCents(
+  a: ArbitrationSplitCents | undefined,
+  b: ArbitrationSplitCents | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.workerCents === b.workerCents && a.refundCents === b.refundCents
   );
 }
 
@@ -4138,6 +4290,44 @@ function assertIdempotencyKeyFingerprints(
         );
       }
       fingerprint.evidence = raw.evidence;
+    }
+    if (raw.splitCents !== undefined) {
+      const split = raw.splitCents;
+      if (!isRecord(split)) {
+        throw new Error(
+          `${tag}: idempotencyKeyFingerprints[${JSON.stringify(key)}] splitCents must be an object { workerCents, refundCents }, got ${Array.isArray(split) ? "array" : typeof split}`,
+        );
+      }
+      for (const field of Object.keys(split)) {
+        if (field !== "workerCents" && field !== "refundCents") {
+          throw new Error(
+            `${tag}: idempotencyKeyFingerprints[${JSON.stringify(key)}] splitCents has unknown field "${field}"`,
+          );
+        }
+      }
+      const { workerCents, refundCents } = split as {
+        workerCents?: unknown;
+        refundCents?: unknown;
+      };
+      if (
+        typeof workerCents !== "number" ||
+        !Number.isSafeInteger(workerCents) ||
+        workerCents < 0
+      ) {
+        throw new Error(
+          `${tag}: idempotencyKeyFingerprints[${JSON.stringify(key)}] splitCents workerCents must be a non-negative safe integer number of cents, got ${JSON.stringify(workerCents)}`,
+        );
+      }
+      if (
+        typeof refundCents !== "number" ||
+        !Number.isSafeInteger(refundCents) ||
+        refundCents < 0
+      ) {
+        throw new Error(
+          `${tag}: idempotencyKeyFingerprints[${JSON.stringify(key)}] splitCents refundCents must be a non-negative safe integer number of cents, got ${JSON.stringify(refundCents)}`,
+        );
+      }
+      fingerprint.splitCents = { workerCents, refundCents };
     }
     fingerprints.set(key, fingerprint);
   }
@@ -4456,7 +4646,7 @@ export interface DispatchOptions {
   /**
    * Reference to the evidence behind an arbitration decision
    * ({@link TaskHistoryEntry.evidence}). Only accepted on
-   * `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` — any other event carrying
+   * `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` / `ARBITRATE_SPLIT` — any other event carrying
    * it throws `invalid dispatch options: …` up front, before anything
    * mutates. Must be a non-empty string of at most
    * {@link MAX_EVIDENCE_LENGTH} characters when provided; an empty,
@@ -4467,6 +4657,21 @@ export interface DispatchOptions {
    * {@link TaskLifecycleOptions}).
    */
   evidence?: string;
+  /**
+   * Arbitrated split of the still-payable quote
+   * ({@link TaskHistoryEntry.splitCents}). Only accepted on
+   * `ARBITRATE_SPLIT` — any other event carrying it throws
+   * `invalid dispatch options: …` up front, before anything
+   * mutates — and required there: a split without amounts is
+   * accounting noise, not a ruling. Both shares must be safe
+   * non-negative integer cents; their sum must equal the quote on
+   * the last `ACCEPT` entry, compared in `BigInt` (see
+   * {@link ArbitrationSplitCents}). An unknown field inside the
+   * object, a fractional or negative share, or a mismatched sum
+   * throws the same way. The object is copied on dispatch, so a
+   * caller mutating it afterwards cannot rewrite the audit entry.
+   */
+  splitCents?: ArbitrationSplitCents;
   idempotencyKey?: string;
   /**
    * Optimistic-concurrency guard: the history length (last entry's
@@ -4732,6 +4937,7 @@ const HISTORY_ENTRY_FIELDS = new Set([
   "payoutAmount",
   "quotedAmount",
   "evidence",
+  "splitCents",
   "prevHash",
   "hash",
 ]);
@@ -4972,6 +5178,57 @@ function snapshotQuotedAmount(snapshot: TaskSnapshot): number | undefined {
  * `invalid snapshot diff: …` while `parseSnapshot` keeps reporting
  * `invalid snapshot: …`.
  */
+
+/**
+ * Shape validation for an arbitrated split
+ * ({@link ArbitrationSplitCents}): a plain object carrying exactly
+ * `workerCents` and `refundCents`, each a safe non-negative integer
+ * number of cents. Shared by the dispatch shape check, the snapshot
+ * shape check, and `parseHistory` — the sum-against-the-quote check
+ * lives only in dispatch (only it knows the live quote); the
+ * parsers validate shape only, mirroring how `payoutAmount` is
+ * shape-checked on parse but minor-unit-gated only on dispatch.
+ * Anything else throws `<tag>: splitCents …`.
+ */
+function assertSplitCents(
+  value: unknown,
+  tag: string,
+): ArbitrationSplitCents {
+  if (!isRecord(value)) {
+    throw new Error(
+      `${tag}: splitCents must be an object { workerCents, refundCents }, got ${Array.isArray(value) ? "array" : typeof value}`,
+    );
+  }
+  for (const field of Object.keys(value)) {
+    if (field !== "workerCents" && field !== "refundCents") {
+      throw new Error(`${tag}: splitCents has unknown field "${field}"`);
+    }
+  }
+  const { workerCents, refundCents } = value as {
+    workerCents?: unknown;
+    refundCents?: unknown;
+  };
+  if (
+    typeof workerCents !== "number" ||
+    !Number.isSafeInteger(workerCents) ||
+    workerCents < 0
+  ) {
+    throw new Error(
+      `${tag}: splitCents workerCents must be a non-negative safe integer number of cents, got ${JSON.stringify(workerCents)}`,
+    );
+  }
+  if (
+    typeof refundCents !== "number" ||
+    !Number.isSafeInteger(refundCents) ||
+    refundCents < 0
+  ) {
+    throw new Error(
+      `${tag}: splitCents refundCents must be a non-negative safe integer number of cents, got ${JSON.stringify(refundCents)}`,
+    );
+  }
+  return { workerCents, refundCents };
+}
+
 function assertTaskSnapshotShape(snapshot: unknown, tag: string): void {
   if (!isRecord(snapshot)) {
     throw new Error(`${tag}: expected a JSON object`);
@@ -5096,10 +5353,11 @@ function assertTaskSnapshotShape(snapshot: unknown, tag: string): void {
       // snapshot is malformed — it never came from this library.
       if (
         raw.event !== "ARBITRATE_APPROVE" &&
-        raw.event !== "ARBITRATE_REJECT"
+        raw.event !== "ARBITRATE_REJECT" &&
+        raw.event !== "ARBITRATE_SPLIT"
       ) {
         throw new Error(
-          `${entryTag}: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT entries`,
+          `${entryTag}: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT/ARBITRATE_SPLIT entries`,
         );
       }
       if (typeof raw.evidence !== "string" || raw.evidence.length === 0) {
@@ -5112,6 +5370,18 @@ function assertTaskSnapshotShape(snapshot: unknown, tag: string): void {
           `${entryTag}: evidence must be at most ${MAX_EVIDENCE_LENGTH} characters, got ${raw.evidence.length}`,
         );
       }
+    }
+    if (raw.splitCents !== undefined) {
+      // Same bar as parseHistory: a split is an arbitration-only
+      // record, so one on any other event in a stored snapshot is
+      // malformed — it never came from this library. Shape only
+      // (the sum-against-the-quote check lives in dispatch).
+      if (raw.event !== "ARBITRATE_SPLIT") {
+        throw new Error(
+          `${entryTag}: splitCents only allowed on ARBITRATE_SPLIT entries`,
+        );
+      }
+      assertSplitCents(raw.splitCents, entryTag);
     }
     // Hash-chain fields are all-or-nothing per entry, exactly as
     // parseHistory requires — but the chain CONTENT is not
@@ -5550,6 +5820,7 @@ function canonicalHistoryEntry(
   if (entry.payoutAmount !== undefined) obj.payoutAmount = entry.payoutAmount;
   if (entry.quotedAmount !== undefined) obj.quotedAmount = entry.quotedAmount;
   if (entry.evidence !== undefined) obj.evidence = entry.evidence;
+  if (entry.splitCents !== undefined) obj.splitCents = entry.splitCents;
   if (entry.prevHash !== undefined) obj.prevHash = entry.prevHash;
   return JSON.stringify(obj);
 }
@@ -5927,9 +6198,13 @@ export function parseHistory(
       // log is malformed — it never came from this library. An empty,
       // non-string, or overlong reference is malformed the same way:
       // dispatch() caps evidence at MAX_EVIDENCE_LENGTH.
-      if (event !== "ARBITRATE_APPROVE" && event !== "ARBITRATE_REJECT") {
+      if (
+        event !== "ARBITRATE_APPROVE" &&
+        event !== "ARBITRATE_REJECT" &&
+        event !== "ARBITRATE_SPLIT"
+      ) {
         throw new Error(
-          `${tag}: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT entries`,
+          `${tag}: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT/ARBITRATE_SPLIT entries`,
         );
       }
       if (typeof raw.evidence !== "string" || raw.evidence.length === 0) {
@@ -5943,6 +6218,18 @@ export function parseHistory(
         );
       }
       entry.evidence = raw.evidence;
+    }
+    if (raw.splitCents !== undefined) {
+      // Same bar as dispatch(): a split is an arbitration-only
+      // record, so one on any other event in an untrusted log is
+      // malformed — it never came from this library. Shape only
+      // (the sum-against-the-quote check lives in dispatch).
+      if (event !== "ARBITRATE_SPLIT") {
+        throw new Error(
+          `${tag}: splitCents only allowed on ARBITRATE_SPLIT entries`,
+        );
+      }
+      entry.splitCents = assertSplitCents(raw.splitCents, tag);
     }
     // Hash-chain fields are all-or-nothing per entry: one without the
     // other is malformed. Chain CONTENT verification happens after the
@@ -7156,6 +7443,17 @@ export class TaskLifecycle {
         );
       }
     }
+    if (opts?.splitCents !== undefined) {
+      // Shape only here — the event-scope check (split only on
+      // ARBITRATE_SPLIT) and the sum-against-the-quote check run
+      // with the gates below, after the transition check, so a
+      // malformed split still reports its shape error first (before
+      // the transition error, like the other option shapes) while
+      // an unknown event still reports its own transition error.
+      // The event-scope error below must never see a malformed
+      // split, and the sum check must never see a fractional one.
+      assertSplitCents(opts.splitCents, "invalid dispatch options");
+    }
     if (opts?.payoutRef !== undefined) {
       if (typeof opts.payoutRef !== "string" || opts.payoutRef.length === 0) {
         throw new Error(
@@ -7425,14 +7723,20 @@ export class TaskLifecycle {
       // consumed, so a rejected dispatch consumes nothing. The shape
       // (non-empty, within the length cap) was already validated up
       // front with the other option shapes.
-      if (event !== "ARBITRATE_APPROVE" && event !== "ARBITRATE_REJECT") {
+      if (
+        event !== "ARBITRATE_APPROVE" &&
+        event !== "ARBITRATE_REJECT" &&
+        event !== "ARBITRATE_SPLIT"
+      ) {
         throw new Error(
-          `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got ${event}`,
+          `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT/ARBITRATE_SPLIT events, got ${event}`,
         );
       }
     }
     if (
-      (event === "ARBITRATE_APPROVE" || event === "ARBITRATE_REJECT") &&
+      (event === "ARBITRATE_APPROVE" ||
+        event === "ARBITRATE_REJECT" ||
+        event === "ARBITRATE_SPLIT") &&
       this._requireArbitrationEvidence &&
       opts?.evidence === undefined
     ) {
@@ -7447,6 +7751,64 @@ export class TaskLifecycle {
       throw new Error(
         `arbitration evidence required: dispatch("${event}") requires a non-empty evidence reference when requireArbitrationEvidence is enabled`,
       );
+    }
+    if (opts?.splitCents !== undefined && event !== "ARBITRATE_SPLIT") {
+      // A split is an arbitration-only record, like evidence: amounts
+      // on any other event are a caller error, not an annotation —
+      // the audit trail must never record a division for a ruling
+      // that is not a split. Checked here, after the transition /
+      // RBAC / budget checks and before the idempotency key is
+      // consumed, so a rejected dispatch consumes nothing. The shape
+      // was already validated up front with the other option shapes.
+      throw new Error(
+        `invalid dispatch options: splitCents only allowed on ARBITRATE_SPLIT events, got ${event}`,
+      );
+    }
+    if (event === "ARBITRATE_SPLIT") {
+      // Arbitrated split (backlog #1541): the split amounts are the
+      // event — a split without them is accounting noise, so they are
+      // mandatory, not optional like the evidence reference. The two
+      // shares must sum exactly to the remaining payable amount —
+      // the quote on the last ACCEPT entry, in minor units (the same
+      // quote `payoutMismatch` reconciles against): a split divides
+      // the whole quote, so after a split nothing stays payable and
+      // the task is terminal. The quote is read from the audit
+      // history, never from the dispatch options, so a caller cannot
+      // smuggle a matching quote in alongside the split. A task whose
+      // last ACCEPT carries no quote has no defined remainder, so the
+      // split fails closed instead of dividing an unknown amount.
+      // The sum is compared in BigInt, so two safe-integer shares
+      // whose sum overflows Number.MAX_SAFE_INTEGER are rejected as
+      // a mismatch instead of silently rounding to a wrong total.
+      // Checked after the transition and RBAC checks like the
+      // evidence gate above, before anything is appended, so a
+      // rejected split leaves no history residue and consumes no
+      // idempotency key.
+      if (opts?.splitCents === undefined) {
+        throw new Error(
+          "split is required on ARBITRATE_SPLIT: the split amounts are the event",
+        );
+      }
+      let quoted: number | undefined;
+      for (const entry of this._history) {
+        if (entry.event === "ACCEPT") {
+          quoted = entry.quotedAmount;
+        }
+      }
+      if (quoted === undefined) {
+        throw new Error(
+          "split requires a quote: ARBITRATE_SPLIT needs a quotedAmount on the last ACCEPT entry, got none",
+        );
+      }
+      const quotedCents = toMinorUnits(quoted);
+      const splitTotal =
+        BigInt(opts.splitCents.workerCents) +
+        BigInt(opts.splitCents.refundCents);
+      if (splitTotal !== BigInt(quotedCents)) {
+        throw new Error(
+          `split amounts must equal the quoted amount: worker ${opts.splitCents.workerCents} + refund ${opts.splitCents.refundCents} = ${splitTotal} cents but the quote is ${quotedCents} cents`,
+        );
+      }
     }
     // All checks passed: consume the idempotency key exactly once, with the
     // successful append, bound to this dispatch (see the dedupe check
@@ -7482,6 +7844,8 @@ export class TaskLifecycle {
     if (opts?.payoutAmount !== undefined) entry.payoutAmount = opts.payoutAmount;
     if (opts?.quotedAmount !== undefined) entry.quotedAmount = opts.quotedAmount;
     if (opts?.evidence !== undefined) entry.evidence = opts.evidence;
+    if (opts?.splitCents !== undefined)
+      entry.splitCents = { ...opts.splitCents };
     entry.hash = hashHistoryEntry(
       canonicalHistoryEntry(entry),
       prevHash,
@@ -7696,7 +8060,15 @@ export class TaskLifecycle {
       const fingerprints: Record<string, IdempotencyFingerprint> = {};
       for (const [key, fingerprint] of this._idempotencyKeys) {
         if (fingerprint !== undefined) {
-          fingerprints[key] = { ...fingerprint };
+          // Detached copy — the nested splitCents is copied too, so a
+          // caller mutating the returned snapshot cannot rewrite the
+          // binding the live task enforces.
+          fingerprints[key] = {
+            ...fingerprint,
+            ...(fingerprint.splitCents !== undefined
+              ? { splitCents: { ...fingerprint.splitCents } }
+              : {}),
+          };
         }
       }
       if (Object.keys(fingerprints).length > 0) {

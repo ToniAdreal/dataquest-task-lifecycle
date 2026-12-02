@@ -25,8 +25,10 @@ const SEED = 20261005;
  * make the PAID path rarer (a walk must dodge EXPIRE at seven
  * states in a row), and with seed 20261005 the first PAID walk
  * lands at walk 512 — 200 walks never see it. At 2000 walks the
- * seed yields 12 PAID, 451 ABANDONED and 1537 EXPIRED, so the
- * "every terminal state" assertion below keeps a real margin.
+ * seed yields 11 PAID, 452 ABANDONED, 1534 EXPIRED and 3
+ * SPLIT_SETTLED, so the "every terminal state" assertion below
+ * keeps a real margin (SPLIT_SETTLED is the thin edge: the first
+ * split-settled walk lands at walk 621).
  */
 const WALKS = 2000;
 /** Hard step cap per walk — a walk must terminate well before this. */
@@ -58,6 +60,34 @@ interface WalkResult {
   historyLength: number;
 }
 
+/**
+ * Walk dispatch: the two events that need caller-supplied amounts get
+ * them here. Every ACCEPT quotes 106.30, and a split always carries the
+ * 70/30 division (7441/3189) that sums to it — a walk's single ACCEPT
+ * is the last ACCEPT, so ARBITRATE_SPLIT always has a quote to sum
+ * against. Every other event takes the plain actor (plus the walk
+ * note when the caller passes one).
+ */
+function walkDispatch(
+  task: TaskLifecycle,
+  event: TaskEvent,
+  actor: string,
+  note?: string,
+): TaskState {
+  const opts: {
+    actor: string;
+    note?: string;
+    quotedAmount?: number;
+    splitCents?: { workerCents: number; refundCents: number };
+  } = { actor };
+  if (note !== undefined) opts.note = note;
+  if (event === "ACCEPT") opts.quotedAmount = 106.3;
+  if (event === "ARBITRATE_SPLIT") {
+    opts.splitCents = { workerCents: 7441, refundCents: 3189 };
+  }
+  return task.dispatch(event, opts);
+}
+
 /** One random walk over *legal* events only (from allowedEvents). */
 function runWalk(id: string, rand: () => number): WalkResult {
   const task = new TaskLifecycle(id);
@@ -66,11 +96,9 @@ function runWalk(id: string, rand: () => number): WalkResult {
   while (!task.isTerminal && steps < MAX_STEPS) {
     const allowed = allowedEvents(task.state);
     const event = allowed[Math.floor(rand() * allowed.length)]!;
-    const opts: { actor: string; note?: string } = {
-      actor: ACTORS[Math.floor(rand() * ACTORS.length)]!,
-    };
-    if (rand() < 0.5) opts.note = `walk ${id} step ${steps}`;
-    task.dispatch(event, opts);
+    const actor = ACTORS[Math.floor(rand() * ACTORS.length)]!;
+    const note = rand() < 0.5 ? `walk ${id} step ${steps}` : undefined;
+    walkDispatch(task, event, actor, note);
     events.push(event);
     steps++;
   }
@@ -123,9 +151,11 @@ test("deterministic walks: no walk ever deadlocks, history stays intact", () => 
         `non-terminal state must offer events (${task.state})`,
       );
       const event = allowed[Math.floor(rand() * allowed.length)]!;
-      task.dispatch(event, {
-        actor: ACTORS[Math.floor(rand() * ACTORS.length)]!,
-      });
+      walkDispatch(
+        task,
+        event,
+        ACTORS[Math.floor(rand() * ACTORS.length)]!,
+      );
       steps++;
     }
     assert.ok(
@@ -139,12 +169,15 @@ test("deterministic walks: no walk ever deadlocks, history stays intact", () => 
     terminalStates.add(task.state);
     assertHistoryIntegrity(task);
   }
-  // Seed 20261005 covers all three terminal states: the walks are not
+  // Seed 20261005 covers all four terminal states: the walks are not
   // collapsing onto a single path. (Backlog #1428: this needs WALKS =
-  // 2000 — the first PAID walk with this seed lands at walk 512.)
+  // 2000 — the first PAID walk with this seed lands at walk 512.
+  // Backlog #1541: DISPUTED now has a third outgoing edge,
+  // ARBITRATE_SPLIT, so some walks settle SPLIT_SETTLED instead of
+  // continuing to APPROVED or REJECTED.)
   assert.deepEqual(
     [...terminalStates].sort(),
-    ["ABANDONED", "EXPIRED", "PAID"],
+    ["ABANDONED", "EXPIRED", "PAID", "SPLIT_SETTLED"],
     "walks reach every terminal state",
   );
 });
@@ -157,13 +190,28 @@ test("deterministic walks: terminal states lock every event", () => {
     let steps = 0;
     while (!task.isTerminal && steps < MAX_STEPS) {
       const allowed = allowedEvents(task.state);
-      task.dispatch(allowed[Math.floor(rand() * allowed.length)]!);
+      walkDispatch(
+        task,
+        allowed[Math.floor(rand() * allowed.length)]!,
+        ACTORS[Math.floor(rand() * ACTORS.length)]!,
+      );
       steps++;
     }
     assert.ok(task.isTerminal, `lock-${i} reached a terminal state`);
+    // The split amounts are supplied, so the split gates pass and
+    // the transition check is what rejects every event — including
+    // ARBITRATE_SPLIT, whose quote lookup runs after the transition
+    // check (a quoteless terminal task still reports the lock, not
+    // the missing quote).
     for (const event of ALL_EVENTS) {
       assert.throws(
-        () => task.dispatch(event),
+        () =>
+          task.dispatch(
+            event,
+            event === "ARBITRATE_SPLIT"
+              ? { splitCents: { workerCents: 7441, refundCents: 3189 } }
+              : undefined,
+          ),
         /invalid transition/,
         `${event} must be rejected in terminal ${task.state}`,
       );
@@ -181,11 +229,9 @@ test("deterministic walks: fromHistory replays to the same final state", () => {
     while (!task.isTerminal && steps < MAX_STEPS) {
       const allowed = allowedEvents(task.state);
       const event = allowed[Math.floor(rand() * allowed.length)]!;
-      const opts: { actor: string; note?: string } = {
-        actor: ACTORS[Math.floor(rand() * ACTORS.length)]!,
-      };
-      if (rand() < 0.5) opts.note = `replay ${i} step ${steps}`;
-      task.dispatch(event, opts);
+      const actor = ACTORS[Math.floor(rand() * ACTORS.length)]!;
+      const note = rand() < 0.5 ? `replay ${i} step ${steps}` : undefined;
+      walkDispatch(task, event, actor, note);
       steps++;
     }
     const rebuilt = TaskLifecycle.fromHistory(`replay-${i}`, task.history);

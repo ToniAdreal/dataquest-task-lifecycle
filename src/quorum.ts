@@ -53,7 +53,8 @@
  * // Below the threshold this throws
  * // `arbitration requires quorum: 1/5 approvals` and the task stays
  * // DISPUTED; once reached it dispatches ARBITRATE_APPROVE (or
- * // ARBITRATE_REJECT for outcome "reject") and returns the new state.
+ * // ARBITRATE_REJECT for outcome "reject", ARBITRATE_SPLIT for
+ * // outcome "split") and returns the new state.
  * dispatchArbitration(task, quorum, "approve");
  * ```
  *

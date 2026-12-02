@@ -27,6 +27,7 @@ export {
   reconcilePayouts,
   remainingOwed,
   replay,
+  settleArbitrationSplitCents,
   SNAPSHOT_VERSION,
   staleTasks,
   stateAtFromHistory,
@@ -132,6 +133,9 @@ export type {
 } from "./settlementWebhook.js";
 export type {
   ActOnStaleTasksOptions,
+  ArbitrationSplitCents,
+  ArbitrationSplitSettlementCents,
+  ArbitrationSplitSettlementInputsCents,
   AuditChainOptions,
   AuditSecret,
   DispatchOptions,

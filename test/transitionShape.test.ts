@@ -120,4 +120,5 @@ test("legal edges still return the same next state", () => {
   assert.equal(transition("PAYOUT_PENDING", "PAYOUT_COMPLETE"), "PAID");
   assert.equal(transition("REJECTED", "RESUBMIT"), "CAPTURING");
   assert.equal(transition("DISPUTED", "ARBITRATE_APPROVE"), "APPROVED");
+  assert.equal(transition("DISPUTED", "ARBITRATE_SPLIT"), "SPLIT_SETTLED");
 });

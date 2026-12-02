@@ -21,13 +21,14 @@
 
 import {
   TaskLifecycle,
+  type ArbitrationSplitCents,
   type DispatchOptions,
   type TaskState,
 } from "./taskLifecycle.js";
 import type { Quorum } from "./quorum.js";
 
-/** The two arbitration outcomes the DISPUTED state can reach. */
-export type ArbitrationOutcome = "approve" | "reject";
+/** The three arbitration outcomes the DISPUTED state can reach. */
+export type ArbitrationOutcome = "approve" | "reject" | "split";
 
 /**
  * Audit metadata forwarded to the arbitration dispatch.
@@ -40,10 +41,21 @@ export type ArbitrationOutcome = "approve" | "reject";
  *   verbatim. The dispatch's own arbitration-only validation still
  *   applies (evidence on a non-arbitration event is impossible here —
  *   this module only ever dispatches `ARBITRATE_APPROVE` /
- *   `ARBITRATE_REJECT`), and a task constructed with
+ *   `ARBITRATE_REJECT` / `ARBITRATE_SPLIT`), and a task constructed with
  *   `requireArbitrationEvidence: true` still refuses an unevidenced
  *   ruling. An invalid `evidence` (empty, non-string, overlong) throws
  *   before anything is appended.
+ * - `split`: the arbitrated division for outcome `"split"` only
+ *   (`{ workerCents, refundCents }`, whole integer cents — see
+ *   {@link ArbitrationSplitCents}). Forwarded to the dispatch as its
+ *   `splitCents` option, so the dispatch's own validation applies:
+ *   required on `ARBITRATE_SPLIT`, rejected on any other event, and
+ *   the two shares must sum exactly to the quote on the last `ACCEPT`
+ *   entry (BigInt-compared). Carrying `split` with outcome `"approve"`
+ *   or `"reject"` throws the dispatch's split-scope error before
+ *   anything is appended; omitting it with outcome `"split"` throws
+ *   the dispatch's split-required error. The object is copied by the
+ *   dispatch, so mutating it afterwards cannot rewrite the entry.
  * - `idempotencyKey`: a duplicate key makes a repeated arbitration
  *   dispatch a pure no-op (returns the current state, appends nothing).
  *   The key is consumed only when the arbitration dispatch itself
@@ -98,18 +110,31 @@ export type ArbitrationDispatchOptions = Pick<
   "at" | "actor" | "evidence" | "idempotencyKey" | "expectedSeq"
 > & {
   requireVerifiedApprovals?: boolean;
+  /**
+   * Arbitrated division for outcome `"split"` only, forwarded to the
+   * dispatch as its `splitCents` option (see the `split` bullet in the
+   * module docs above). Carrying it with `"approve"` / `"reject"`,
+   * or omitting it with `"split"`, is refused by the dispatch.
+   */
+  split?: ArbitrationSplitCents;
 };
 
 const OUTCOME_EVENTS = {
   approve: "ARBITRATE_APPROVE",
   reject: "ARBITRATE_REJECT",
+  split: "ARBITRATE_SPLIT",
 } as const;
 
 /**
  * Dispatch an arbitration event only if the quorum has been reached.
  *
- * - Outcome must be `"approve"` or `"reject"`; anything else throws a
- *   caller error (nothing is dispatched).
+ * - Outcome must be `"approve"`, `"reject"`, or `"split"`; anything
+ *   else throws a caller error (nothing is dispatched). Outcome
+ *   `"split"` additionally requires `opts.split` — the arbitrated
+ *   division — and `"approve"` / `"reject"` refuse it; the dispatch
+ *   enforces both, so a mismatched combination reports the
+ *   dispatch's own error (split-required or split-scope) with the
+ *   task untouched.
  * - `task` must be a `TaskLifecycle` and `quorum` a `Quorum` (an object
  *   with `hasQuorum()` / `approvalCount()` / `approvals()`); anything
  *   else throws `invalid dispatchArbitration: …` — a null or foreign
@@ -141,20 +166,37 @@ const OUTCOME_EVENTS = {
  *   `opts` carries no `note` field, so there is no note in which a
  *   plain signer could be listed — the gate, not a note, is what
  *   distinguishes verified from plain votes here.
- * - On success, dispatches `ARBITRATE_APPROVE` / `ARBITRATE_REJECT`
- *   and returns the new state.
+ * - On success, dispatches `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` /
+ *   `ARBITRATE_SPLIT` and returns the new state — `APPROVED` /
+ *   `REJECTED`, or `SPLIT_SETTLED` for a split (a terminal state: the
+ *   quote is fully divided, worker share paid and remainder refunded,
+ *   so nothing stays payable).
  * - `opts` optionally forwards retry-safety metadata to that dispatch
  *   (see {@link ArbitrationDispatchOptions}): an injectable audit
  *   timestamp and/or actor, an arbitration-only `evidence` reference,
  *   an `idempotencyKey` that turns a repeated (e.g. timed-out)
  *   arbitration call into a pure no-op instead of an
  *   `invalid transition` failure, and/or an `expectedSeq`
- *   optimistic-concurrency guard. The key is consumed only on a
+ *   optimistic-concurrency guard. For outcome `"split"`, `opts.split`
+ *   is forwarded as the dispatch's `splitCents` (the dispatch
+ *   validates it: required, split-only, shares summing to the quote).
+ *   The key is consumed only on a
  *   successful dispatch — the quorum gate below runs first, so a
  *   below-threshold rejection never "uses up" the key and the caller
  *   can gather approvals and retry with the same key. Omitting `opts`
  *   keeps the exact historical behavior. `requireVerifiedApprovals`
  *   is consumed by the gate and never forwarded to the dispatch.
+ *
+ * Outcome scoping: unlike escrow-state-machine-ts, this repo's quorum
+ * has no structured `statementScope` — votes are bound to one
+ * arbitration through the `statementContext` string (see
+ * `src/quorum.ts`): configure the quorum with e.g.
+ * `"task-042:split"` and a signature minted under `"task-042:approve"`
+ * fails verification under it, so a vote minted for a full approval
+ * cannot be replayed as a vote for a split (and vice versa). The
+ * context is caller configuration, not something this function can
+ * inspect — a quorum built without one binds its votes to the signer
+ * only, exactly as for approve/reject.
  *
  * The task's own transition rules still apply: calling from a state
  * other than DISPUTED fails with the usual `invalid transition` error —
@@ -169,7 +211,7 @@ export function dispatchArbitration(
   const event = OUTCOME_EVENTS[outcome];
   if (event === undefined) {
     throw new Error(
-      `invalid arbitration outcome: ${JSON.stringify(outcome)} (expected "approve" or "reject")`,
+      `invalid arbitration outcome: ${JSON.stringify(outcome)} (expected "approve", "reject", or "split")`,
     );
   }
   if (!(task instanceof TaskLifecycle)) {
@@ -255,12 +297,22 @@ export function dispatchArbitration(
   }
   // `requireVerifiedApprovals` is consumed by the gate above and never
   // forwarded: the dispatch rejects unknown option keys, so strip it
-  // before forwarding the rest. An empty remainder forwards as
-  // `undefined` to preserve the exact no-opts call shape.
-  const { requireVerifiedApprovals: _requireVerifiedApprovals, ...forwardOpts } =
-    opts ?? {};
+  // before forwarding the rest. `split` is forwarded under the
+  // dispatch's own name, `splitCents` (the dispatch validates it:
+  // required on ARBITRATE_SPLIT, refused elsewhere). An empty
+  // remainder forwards as `undefined` to preserve the exact no-opts
+  // call shape.
+  const {
+    requireVerifiedApprovals: _requireVerifiedApprovals,
+    split,
+    ...forwardOpts
+  } = opts ?? {};
+  const dispatchOpts: DispatchOptions =
+    split === undefined
+      ? forwardOpts
+      : { ...forwardOpts, splitCents: split };
   return task.dispatch(
     event,
-    Object.keys(forwardOpts).length === 0 ? undefined : forwardOpts,
+    Object.keys(dispatchOpts).length === 0 ? undefined : dispatchOpts,
   );
 }

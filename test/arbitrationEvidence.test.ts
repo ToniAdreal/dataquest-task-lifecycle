@@ -15,7 +15,7 @@ import {
  * gate (backlog #78) for VERIFY_PASS.
  *
  * Rules under test:
- *  - enabled: ARBITRATE_APPROVE / ARBITRATE_REJECT without `evidence`
+ *  - enabled: ARBITRATE_APPROVE / ARBITRATE_REJECT / ARBITRATE_SPLIT without `evidence`
  *    throws `arbitration evidence required: …` and leaves no history
  *    residue
  *  - enabled: the same dispatch with a non-empty `evidence` passes and
@@ -123,7 +123,7 @@ test("evidence is arbitration-only: other events carrying it throw, gate on or o
     const t = new TaskLifecycle(`arb-ev-7-${opts ? "on" : "off"}`, opts);
     assert.throws(
       () => t.dispatch("PUBLISH", { actor: "researcher", evidence: "case-1" }),
-      /invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE\/ARBITRATE_REJECT events, got PUBLISH/,
+      /invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE\/ARBITRATE_REJECT\/ARBITRATE_SPLIT events, got PUBLISH/,
     );
     assert.equal(t.history.length, 0);
     assert.equal(t.state, "DRAFT");
@@ -240,7 +240,7 @@ test("parseHistory rejects evidence on non-arbitration entries and malformed evi
   smuggled[0]!.evidence = "case-1";
   assert.throws(
     () => parseHistory(smuggled),
-    /invalid history: entry\[0\]: evidence only allowed on ARBITRATE_APPROVE\/ARBITRATE_REJECT entries/,
+    /invalid history: entry\[0\]: evidence only allowed on ARBITRATE_APPROVE\/ARBITRATE_REJECT\/ARBITRATE_SPLIT entries/,
   );
   // Empty evidence on the arbitration entry.
   const emptied = JSON.parse(JSON.stringify(history)) as Record<
@@ -276,7 +276,7 @@ test("fromJSON rejects a snapshot whose history carries smuggled evidence", () =
   snapshot.history[0]!.evidence = "case-1";
   assert.throws(
     () => TaskLifecycle.fromJSON(snapshot),
-    /evidence only allowed on ARBITRATE_APPROVE\/ARBITRATE_REJECT entries/,
+    /evidence only allowed on ARBITRATE_APPROVE\/ARBITRATE_REJECT\/ARBITRATE_SPLIT entries/,
   );
 });
 

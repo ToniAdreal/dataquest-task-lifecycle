@@ -97,10 +97,10 @@
  * `stateAtFromHistory()` agreeing over the raw log and an
  * unparseable query time rejected with the pinned error — and
  * finally an allowed-events listing segment: `allowedEvents(state)`
- * is run over all 13 states in transition-table order and printed
+ * is run over all 14 states in transition-table order and printed
  * as a one-line-per-state overview — the query a task-list UI or a
  * watchdog consults to decide what a task can do next — with the
- * three terminal states (PAID / ABANDONED / EXPIRED) returning the
+ * four terminal states (PAID / SPLIT_SETTLED / ABANDONED / EXPIRED) returning the
  * empty list, and the main task's own PAID state called out on its
  * own line as that same empty set — and finally a standalone
  * history parsing segment: a fixed JSON text carrying the same
@@ -186,9 +186,9 @@
  * branches above show the batch screens built on it) —
  * and finally a terminal-state judgement segment:
  * the standalone `isTerminal(state)` is called over all
- * 13 states in transition-table declaration order and
+ * 14 states in transition-table declaration order and
  * every verdict is printed with that state's outgoing-edge
- * count — only PAID / ABANDONED / EXPIRED are terminal —
+ * count — only PAID / SPLIT_SETTLED / ABANDONED / EXPIRED are terminal —
  * and the printed terminal set is cross-checked against
  * the transition table itself: it is exactly the set of
  * states with no outgoing edges (the branches above only
@@ -619,7 +619,7 @@
  * injected fake fetch received, the Retry-After parsing results
  * for the fixed corpus under the fan-out instant, the
  * NDJSON export of the main task's history and the task replayed
- * from it, the allowed-events listing for all 13 states with the
+ * from it, the allowed-events listing for all 14 states with the
  * main task's own (empty) allowed set, the standalone-parsed
  * external history entries with their main-prefix match verdict
  * and the invalid copy's rejection message, the transition-table
@@ -2516,7 +2516,7 @@ export interface DemoResult {
  * execution branch's three rebuilt tasks with its screening
  * subset and per-task expiry results, the NDJSON export of the main task's history
  * and the task replayed from that export, the allowed-events
- * listing for all 13 states with the main task's own (empty)
+ * listing for all 14 states with the main task's own (empty)
  * allowed set, the standalone-parsed external history entries
  * with their main-prefix match verdict and the invalid copy's
  * rejection message, the transition-table JSON export text with
@@ -5778,7 +5778,7 @@ export async function runDemo(): Promise<DemoResult> {
   // "what can this task do next?" `allowedEvents(state)` answers
   // it from the transition table alone: pure, no task instance, no
   // dispatch, no mutation (no network, no randomness, no wall
-  // clock). All 13 states are listed in transition-table
+  // clock). All 14 states are listed in transition-table
   // declaration order. Hand-written expectations — written out
   // here from the transition table in src/taskLifecycle.ts, never
   // derived by calling allowedEvents itself (the demo tests
@@ -5794,7 +5794,8 @@ export async function runDemo(): Promise<DemoResult> {
   //   PAYOUT_PENDING -> [PAYOUT_COMPLETE]
   //   PAID           -> [] (terminal)
   //   REJECTED       -> [DISPUTE, RESUBMIT]
-  //   DISPUTED       -> [ARBITRATE_APPROVE, ARBITRATE_REJECT]
+  //   DISPUTED       -> [ARBITRATE_APPROVE, ARBITRATE_REJECT, ARBITRATE_SPLIT]
+  //   SPLIT_SETTLED  -> [] (terminal)
   //   ABANDONED      -> [] (terminal)
   //   EXPIRED        -> [] (terminal)
   const ALL_STATES: TaskState[] = [
@@ -5809,6 +5810,7 @@ export async function runDemo(): Promise<DemoResult> {
     "PAID",
     "REJECTED",
     "DISPUTED",
+    "SPLIT_SETTLED",
     "ABANDONED",
     "EXPIRED",
   ];
@@ -5819,7 +5821,7 @@ export async function runDemo(): Promise<DemoResult> {
   const mainTaskAllowedEvents = allowedEvents(task.state);
   lines.push(
     "",
-    "Allowed events by state (allowedEvents over all 13 states):",
+    "Allowed events by state (allowedEvents over all 14 states):",
   );
   for (const { state, events } of allowedEventsByState) {
     lines.push(
@@ -5931,10 +5933,10 @@ export async function runDemo(): Promise<DemoResult> {
   // derived by calling transitionTableJson itself (the demo
   // tests cross-check the full parsed edge list against the
   // committed snapshot as well):
-  //   22 edges in total
+  //   23 edges in total
   //   index 0  (first):  DRAFT --PUBLISH--> OPEN
   //   index 16 (payout): PAYOUT_PENDING --PAYOUT_COMPLETE--> PAID
-  //   index 21 (last):   DISPUTED --ARBITRATE_REJECT--> REJECTED
+  //   index 22 (last):   DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED
   //   every edge carries its keys in from, event, to order
   // The segment is pure: no task instance, no dispatch, no
   // network, no randomness, no wall clock.
@@ -5970,15 +5972,15 @@ export async function runDemo(): Promise<DemoResult> {
   // expectations — written out here from src/taskLifecycle.ts,
   // never derived by calling stateDiagram itself (the demo tests
   // cross-check the full generated block line by line as well):
-  //   27 lines in total, 22 of them edge lines
+  //   28 lines in total, 23 of them edge lines
   //   line 1:  ```mermaid (the opening fence)
   //   line 2:  stateDiagram-v2
   //   line 4:      [*] --> DRAFT (the initial transition)
   //   line 5:      DRAFT --> OPEN : PUBLISH (the first edge)
-  //   line 26:     DISPUTED --> REJECTED : ARBITRATE_REJECT (last edge)
-  //   line 27: ``` (the closing fence)
+  //   line 27:     DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT (last edge)
+  //   line 28: ``` (the closing fence)
   // The edge-line count must equal the transition table's edge
-  // count — the same 22 the committed snapshot pins — and the
+  // count — the same 23 the committed snapshot pins — and the
   // segment asserts that here, outside the printed summary: a
   // diagram whose shape broke would fail the demo itself, not
   // just a test. The segment is pure: no task instance, no
@@ -6429,7 +6431,7 @@ export async function runDemo(): Promise<DemoResult> {
   // allowed-events listing shows its consequence (the empty
   // list) without ever naming the standalone predicate or
   // presenting the full terminal set at once. Here
-  // `isTerminal(state)` is called over all 13 states in
+  // `isTerminal(state)` is called over all 14 states in
   // transition-table declaration order (the `ALL_STATES` list
   // the allowed-events segment built) and every verdict is
   // printed with that state's outgoing-edge count. The
@@ -6448,16 +6450,17 @@ export async function runDemo(): Promise<DemoResult> {
   //   PAYOUT_PENDING -> false (2 outgoing edges)
   //   PAID           -> true  (terminal, 0 outgoing edges)
   //   REJECTED       -> false (2 outgoing edges)
-  //   DISPUTED       -> false (2 outgoing edges)
+  //   DISPUTED       -> false (3 outgoing edges)
+  //   SPLIT_SETTLED  -> true  (terminal, 0 outgoing edges)
   //   ABANDONED      -> true  (terminal, 0 outgoing edges)
   //   EXPIRED        -> true  (terminal, 0 outgoing edges)
   // The outgoing counts are the transition table's own shape
-  // (22 edges in total), and the segment cross-checks the two
+  // (23 edges in total), and the segment cross-checks the two
   // views against each other outside the printed lines: the
   // isTerminal set must equal, state for state, the set of
   // states with no outgoing edge in `transitionTable()`, and
   // the states enumerated from the table (every edge's from
-  // and to) must be exactly the 13 listed. A judgement that
+  // and to) must be exactly the 14 listed. A judgement that
   // drifted from either view would fail the demo itself, not
   // just a test.
   const terminalExpected: Record<TaskState, boolean> = {
@@ -6472,6 +6475,7 @@ export async function runDemo(): Promise<DemoResult> {
     PAID: true,
     REJECTED: false,
     DISPUTED: false,
+    SPLIT_SETTLED: true,
     ABANDONED: true,
     EXPIRED: true,
   };
@@ -6486,7 +6490,8 @@ export async function runDemo(): Promise<DemoResult> {
     PAYOUT_PENDING: 2,
     PAID: 0,
     REJECTED: 2,
-    DISPUTED: 2,
+    DISPUTED: 3,
+    SPLIT_SETTLED: 0,
     ABANDONED: 0,
     EXPIRED: 0,
   };
@@ -6516,29 +6521,29 @@ export async function runDemo(): Promise<DemoResult> {
     terminalStates.length === noOutEdgeStates.length &&
     terminalStates.every((state, i) => state === noOutEdgeStates[i]);
   if (
-    ALL_STATES.length !== 13 ||
-    enumeratedStates.size !== 13 ||
+    ALL_STATES.length !== 14 ||
+    enumeratedStates.size !== 14 ||
     !ALL_STATES.every((state) => enumeratedStates.has(state)) ||
-    terminalEdges.length !== 22 ||
-    terminalByState.length !== 13 ||
+    terminalEdges.length !== 23 ||
+    terminalByState.length !== 14 ||
     !terminalByState.every(
       ({ state, terminal }) => terminal === terminalExpected[state],
     ) ||
     !ALL_STATES.every(
       (state) => outgoingCounts.get(state) === outgoingExpected[state],
     ) ||
-    terminalStates.join(",") !== "PAID,ABANDONED,EXPIRED" ||
+    terminalStates.join(",") !== "PAID,SPLIT_SETTLED,ABANDONED,EXPIRED" ||
     !terminalCrossCheckMatches ||
     isTerminal(task.state) !== true ||
     task.isTerminal !== true
   ) {
     throw new Error(
-      "demo fixture broken: isTerminal judgement does not match the hand-pinned contract (only PAID / ABANDONED / EXPIRED are terminal, the terminal set must equal the transition table's no-outgoing-edge set, and the main task's PAID state must read terminal both ways)",
+      "demo fixture broken: isTerminal judgement does not match the hand-pinned contract (only PAID / SPLIT_SETTLED / ABANDONED / EXPIRED are terminal, the terminal set must equal the transition table's no-outgoing-edge set, and the main task's PAID state must read terminal both ways)",
     );
   }
   lines.push(
     "",
-    "Terminal-state judgement (isTerminal over all 13 states):",
+    "Terminal-state judgement (isTerminal over all 14 states):",
   );
   for (const { state, terminal } of terminalByState) {
     const outgoing = outgoingCounts.get(state) ?? 0;
@@ -12271,8 +12276,8 @@ export async function runDemo(): Promise<DemoResult> {
   //     advisory default); its PUBLISH carrying evidence is
   //     rejected with the pinned arbitration-only error —
   //     evidence is only allowed on ARBITRATE_APPROVE /
-  //     ARBITRATE_REJECT, gate on or off — leaving DRAFT /
-  //     0 entries.
+  //     ARBITRATE_REJECT / ARBITRATE_SPLIT, gate on or off —
+  //     leaving DRAFT / 0 entries.
   // Hand-written expectations — written out here from the
   // arbitrationEvidence tests and the taskLifecycle source,
   // never derived by calling dispatch itself. The segment
@@ -12344,7 +12349,7 @@ export async function runDemo(): Promise<DemoResult> {
       ?.event !== "ARBITRATE_APPROVE" ||
     arbitrationEvidenceRecorded !== DEMO_ARBITRATION_EVIDENCE ||
     arbitrationEvidenceOtherEventError !==
-      `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got PUBLISH` ||
+      `invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT/ARBITRATE_SPLIT events, got PUBLISH` ||
     arbitrationEvidenceOtherEventStateAfterReject !== "DRAFT" ||
     arbitrationEvidenceOtherEventHistoryLengthAfterReject !== 0
   ) {
@@ -12357,7 +12362,7 @@ export async function runDemo(): Promise<DemoResult> {
     "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
     `  ${DEMO_ARBITRATION_EVIDENCE_TASK_ID} (constructed with requireArbitrationEvidence: true): ARBITRATE_APPROVE with no evidence -> rejected: "${arbitrationEvidenceMissingError}"; state after rejection: ${arbitrationEvidenceStateAfterReject}, history entries: ${arbitrationEvidenceHistoryLengthAfterReject} (nothing was appended — the gate is fail-fast, checked before the audit entry is written)`,
     `  ${DEMO_ARBITRATION_EVIDENCE_TASK_ID}: ARBITRATE_APPROVE with evidence "${DEMO_ARBITRATION_EVIDENCE}" -> ${arbitrationEvidenceTask.state}; audit entry evidence -> "${arbitrationEvidenceRecorded}" (recorded verbatim on the ruling's history entry)`,
-    `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`,
+    `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT / ARBITRATE_SPLIT)`,
   );
 
   // Signed quorum snapshot segment (closing, backlog #1539): the

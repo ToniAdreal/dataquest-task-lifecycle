@@ -11,9 +11,9 @@ import {
 /**
  * Quorum-gated arbitration dispatch (backlog #1509): `dispatchArbitration`
  * refuses to rule on a DISPUTED task until the M-of-N quorum is reached,
- * then forwards ARBITRATE_APPROVE / ARBITRATE_REJECT with the caller's
- * audit metadata — the dataquest mirror of escrow-state-machine-ts's
- * `src/arbitration.ts`.
+ * then forwards ARBITRATE_APPROVE / ARBITRATE_REJECT / ARBITRATE_SPLIT
+ * with the caller's audit metadata — the dataquest mirror of
+ * escrow-state-machine-ts's `src/arbitration.ts`.
  *
  * Rules under test:
  *  - below threshold: throws `arbitration requires quorum: n/m
@@ -184,7 +184,7 @@ test("invalid outcome and foreign task/quorum throw caller errors", () => {
         q,
         "release" as unknown as "approve",
       ),
-    /invalid arbitration outcome: "release" \(expected "approve" or "reject"\)/,
+    /invalid arbitration outcome: "release" \(expected "approve", "reject", or "split"\)/,
   );
   assert.throws(
     () =>

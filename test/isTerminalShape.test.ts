@@ -23,8 +23,8 @@ import type { TaskState } from "../src/index.js";
  *  - prototype-chain names such as "toString" are rejected as
  *    unknown states rather than read off `Object.prototype`
  *  - state matching is case-sensitive ("paid" is not "PAID")
- *  - the full 13-state truth table: PAID / ABANDONED / EXPIRED are
- *    terminal, the other ten states are not
+ *  - the full 14-state truth table: PAID / SPLIT_SETTLED / ABANDONED /
+ *    EXPIRED are terminal, the other ten states are not
  *  - the instance getter agrees with the pure function on every
  *    state a live task can reach
  *  - the terminal set is exactly the set of states with no outgoing
@@ -43,6 +43,7 @@ const ALL_STATES: TaskState[] = [
   "PAID",
   "REJECTED",
   "DISPUTED",
+  "SPLIT_SETTLED",
   "ABANDONED",
   "EXPIRED",
 ];
@@ -59,6 +60,7 @@ const EXPECTED: Record<TaskState, boolean> = {
   PAID: true,
   REJECTED: false,
   DISPUTED: false,
+  SPLIT_SETTLED: true,
   ABANDONED: true,
   EXPIRED: true,
 };
@@ -118,19 +120,20 @@ test("state matching is case-sensitive", () => {
   );
 });
 
-test("full thirteen-state truth table", () => {
+test("full fourteen-state truth table", () => {
   for (const state of ALL_STATES) {
     assert.equal(isTerminal(state), EXPECTED[state], state);
   }
 });
 
-test("terminal states are exactly PAID, ABANDONED, EXPIRED", () => {
+test("terminal states are exactly PAID, SPLIT_SETTLED, ABANDONED, EXPIRED", () => {
   assert.equal(isTerminal("PAID"), true);
+  assert.equal(isTerminal("SPLIT_SETTLED"), true);
   assert.equal(isTerminal("ABANDONED"), true);
   assert.equal(isTerminal("EXPIRED"), true);
   assert.equal(
     ALL_STATES.filter((state) => isTerminal(state)).length,
-    3,
+    4,
   );
 });
 
@@ -179,6 +182,25 @@ test("instance getter agrees with the pure function on every state", () => {
     check(abandoned);
   }
 
+  // DRAFT -> ... -> DISPUTED -> SPLIT_SETTLED (quoted, 70/30 split).
+  const splitSettled = new TaskLifecycle("is-terminal-split-settled");
+  splitSettled.dispatch("PUBLISH");
+  splitSettled.dispatch("ACCEPT", { quotedAmount: 106.3 });
+  for (const event of [
+    "START_CAPTURE",
+    "SUBMIT",
+    "BEGIN_REVIEW",
+    "REJECT",
+    "DISPUTE",
+  ] as const) {
+    splitSettled.dispatch(event);
+    check(splitSettled);
+  }
+  splitSettled.dispatch("ARBITRATE_SPLIT", {
+    splitCents: { workerCents: 7441, refundCents: 3189 },
+  });
+  check(splitSettled);
+
   // DRAFT -> OPEN -> EXPIRED.
   const expired = new TaskLifecycle("is-terminal-expired");
   for (const event of ["PUBLISH", "EXPIRE"] as const) {
@@ -192,7 +214,12 @@ test("terminal set equals the states with no outgoing edges", () => {
     transitionTable().map((edge) => edge.from),
   );
   const noOutgoing = ALL_STATES.filter((state) => !withEdges.has(state));
-  assert.deepEqual(noOutgoing, ["PAID", "ABANDONED", "EXPIRED"]);
+  assert.deepEqual(noOutgoing, [
+    "PAID",
+    "SPLIT_SETTLED",
+    "ABANDONED",
+    "EXPIRED",
+  ]);
   for (const state of ALL_STATES) {
     assert.equal(isTerminal(state), !withEdges.has(state), state);
   }

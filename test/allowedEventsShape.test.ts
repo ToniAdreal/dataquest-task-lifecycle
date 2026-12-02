@@ -98,11 +98,13 @@ test("all thirteen states return their pre-guard event lists", () => {
   assert.deepEqual(allowedEvents("DISPUTED"), [
     "ARBITRATE_APPROVE",
     "ARBITRATE_REJECT",
+    "ARBITRATE_SPLIT",
   ]);
 });
 
 test("terminal states return an empty array", () => {
   assert.deepEqual(allowedEvents("PAID"), []);
+  assert.deepEqual(allowedEvents("SPLIT_SETTLED"), []);
   assert.deepEqual(allowedEvents("ABANDONED"), []);
   assert.deepEqual(allowedEvents("EXPIRED"), []);
 });
@@ -120,6 +122,7 @@ test("every listed event is a legal edge from that state", () => {
     "PAID",
     "REJECTED",
     "DISPUTED",
+    "SPLIT_SETTLED",
     "ABANDONED",
     "EXPIRED",
   ] as const;
