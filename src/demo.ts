@@ -2933,7 +2933,7 @@ export async function runDemo(): Promise<DemoResult> {
     `  shared eventId: ${FANOUT_EVENT_ID}, shared at: ${FANOUT_NOW.toISOString()} (one logical event for all endpoints)`,
   );
   fanoutResult.results.forEach((r, i) => {
-    const ep = fanoutEndpoints[i];
+    const ep = fanoutEndpoints[i]!;
     lines.push(
       r.ok
         ? `  ${ep.name} (${ep.url}): ok attempts=${r.attempts} status=${r.status}`
@@ -2947,7 +2947,7 @@ export async function runDemo(): Promise<DemoResult> {
     (ep) => fanoutCalls.find((c) => c.url === ep.url)!,
   );
   const fanoutSharedEvent =
-    fanoutFirstCalls.every((c) => c.body === fanoutFirstCalls[0].body) &&
+    fanoutFirstCalls.every((c) => c.body === fanoutFirstCalls[0]!.body) &&
     fanoutFirstCalls.every(
       (c) =>
         (JSON.parse(c.body) as { eventId?: string }).eventId ===
@@ -3316,7 +3316,7 @@ export async function runDemo(): Promise<DemoResult> {
   lines.push("", "Minor-unit display branch (formatMinorUnits over the settlement amounts):");
   for (let i = 0; i < FORMAT_MINOR_UNITS_CASES.length; i++) {
     lines.push(
-      `  formatMinorUnits(${FORMAT_MINOR_UNITS_CASES[i].display}) = "${formatMinorUnitsCases[i].formatted}"`,
+      `  formatMinorUnits(${FORMAT_MINOR_UNITS_CASES[i]!.display}) = "${formatMinorUnitsCases[i]!.formatted}"`,
     );
   }
   lines.push(
@@ -3473,7 +3473,7 @@ export async function runDemo(): Promise<DemoResult> {
   ];
   for (let i = 0; i < parseMinorUnitsRejected.length; i++) {
     lines.push(
-      `  parseMinorUnits(${JSON.stringify(parseMinorUnitsRejected[i].input)}) rejected: ${parseMinorUnitsRejected[i].error} (${PARSE_MINOR_UNITS_REJECTION_NOTES[i]})`,
+      `  parseMinorUnits(${JSON.stringify(parseMinorUnitsRejected[i]!.input)}) rejected: ${parseMinorUnitsRejected[i]!.error} (${PARSE_MINOR_UNITS_REJECTION_NOTES[i]})`,
     );
   }
   lines.push(
@@ -3855,7 +3855,7 @@ export async function runDemo(): Promise<DemoResult> {
     `  ${"PUBLISH".padEnd(15)} ${listenerCountFrom.padEnd(12)} -> ${listenerCountTo}  (researcher)`,
   );
   lines.push(
-    `  surviving listener heard ${listenerCountKept.length} notification(s): PUBLISH ${listenerCountKept[0].from} -> ${listenerCountKept[0].to} (entry seq ${listenerCountKept[0].seq}); departed listener heard ${listenerCountDropped.length}`,
+    `  surviving listener heard ${listenerCountKept.length} notification(s): PUBLISH ${listenerCountKept[0]!.from} -> ${listenerCountKept[0]!.to} (entry seq ${listenerCountKept[0]!.seq}); departed listener heard ${listenerCountDropped.length}`,
   );
   unsubscribeKeptListener();
   lines.push(
@@ -3952,7 +3952,7 @@ export async function runDemo(): Promise<DemoResult> {
   const staleFound = staleTasks(staleDwellTasks, STALE_BUDGETS, STALE_BRANCH_NOW);
   const staleExpiredFound = expiredTasks(staleDwellTasks, STALE_BRANCH_NOW);
   for (const t of staleDwellTasks) {
-    const enteredAt = t.history[t.history.length - 1].at;
+    const enteredAt = t.history[t.history.length - 1]!.at;
     const dwellMs = STALE_BRANCH_NOW.getTime() - Date.parse(enteredAt);
     const dwellDays = dwellMs / DAY_MS;
     const budget = STALE_BUDGETS[t.state as keyof typeof STALE_BUDGETS];
@@ -4212,7 +4212,7 @@ export async function runDemo(): Promise<DemoResult> {
     "excluded: no deadline on any state",
   ];
   for (let i = 0; i < nextSlaTasks.length; i++) {
-    const t = nextSlaTasks[i];
+    const t = nextSlaTasks[i]!;
     lines.push(
       `  ${t.id}: state ${t.state}, current-state deadline ${t.getSlaDeadline(t.state) ?? "none"} -> ${nextSlaVerdicts[i]}`,
     );
@@ -4275,7 +4275,7 @@ export async function runDemo(): Promise<DemoResult> {
     "excluded: no deadline on any state",
   ];
   for (let i = 0; i < nextSlaTasks.length; i++) {
-    const t = nextSlaTasks[i];
+    const t = nextSlaTasks[i]!;
     const wholeMap = nextTaskDeadline([t], NEXT_SLA_BRANCH_NOW);
     lines.push(
       `  ${t.id}: state ${t.state}, earliest whole-map deadline ${wholeMap === undefined ? "none" : `${wholeMap.deadline} (${wholeMap.state})`} -> ${nextTaskVerdicts[i]}`,
@@ -5425,7 +5425,7 @@ export async function runDemo(): Promise<DemoResult> {
     entry: TaskHistoryEntry;
   }> = [];
   for (const r of expireExecutionResults) {
-    const lastEntry = r.task.history[r.task.history.length - 1];
+    const lastEntry = r.task.history[r.task.history.length - 1]!;
     if (r.expired) {
       if (
         r.entry === undefined ||
@@ -5465,7 +5465,7 @@ export async function runDemo(): Promise<DemoResult> {
     .map((r) => r.task.id);
   const expireSetsAgree =
     expireActedIds.length === expireExecutionFound.length &&
-    expireActedIds.every((id, i) => id === expireExecutionFound[i].id);
+    expireActedIds.every((id, i) => id === expireExecutionFound[i]!.id);
   lines.push(
     `  screening vs execution: expiredTasks subset [${expireExecutionFound.map((t) => t.id).join(", ")}] == expireOverdueTasks acted set [${expireActedIds.join(", ")}]: ${expireSetsAgree} (same tasks, same batch order)`,
   );
@@ -5847,7 +5847,7 @@ export async function runDemo(): Promise<DemoResult> {
     ...entry,
   }));
   parsedHistoryInvalidCopy[2] = {
-    ...parsedHistoryInvalidCopy[2],
+    ...parsedHistoryInvalidCopy[2]!,
     from: "OPEN",
   };
   try {
@@ -5960,8 +5960,8 @@ export async function runDemo(): Promise<DemoResult> {
     `  stateDiagram(): ${stateDiagramLines.length} lines, ${stateDiagramEdgeCount} edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)`,
     `  first line: ${stateDiagramLines[0]}`,
     `  second line: ${stateDiagramLines[1]}`,
-    `  initial transition (line 4): ${stateDiagramLines[3].trim()}`,
-    `  first edge (line 5): ${stateDiagramEdgeLines[0].trim()}`,
+    `  initial transition (line 4): ${stateDiagramLines[3]!.trim()}`,
+    `  first edge (line 5): ${stateDiagramEdgeLines[0]!.trim()}`,
     `  last edge (line ${stateDiagramLines.length - 1}): ${stateDiagramEdgeLines.at(-1)!.trim()}`,
     `  last line: ${stateDiagramLines.at(-1)}`,
   );
@@ -6554,8 +6554,8 @@ export async function runDemo(): Promise<DemoResult> {
     at: "2026-03-25T07:05:00.000Z",
   });
   slaClearTask.setSlaDeadline(slaClearDeadline);
-  slaClearTask.setSlaDeadline(slaClearOtherDeadlines[0], "CAPTURING");
-  slaClearTask.setSlaDeadline(slaClearOtherDeadlines[1], "SUBMITTED");
+  slaClearTask.setSlaDeadline(slaClearOtherDeadlines[0]!, "CAPTURING");
+  slaClearTask.setSlaDeadline(slaClearOtherDeadlines[1]!, "SUBMITTED");
   const slaClearOverdueBefore = isOverdue(slaClearTask, slaClearNow);
   slaClearTask.clearSlaDeadline("ACCEPTED");
   const slaClearAcceptedAfterStateClear =
@@ -6653,8 +6653,8 @@ export async function runDemo(): Promise<DemoResult> {
   const singleDeliveryBodyVerifies =
     singleDeliveryCalls.length > 0 &&
     verifyPayoutWebhook(
-      singleDeliveryCalls[0].body,
-      singleDeliveryCalls[0].signature,
+      singleDeliveryCalls[0]!.body,
+      singleDeliveryCalls[0]!.signature,
       DEMO_WEBHOOK_SECRET,
     );
   if (
@@ -6664,10 +6664,10 @@ export async function runDemo(): Promise<DemoResult> {
     singleDeliveryResult.error !== undefined ||
     singleDeliveryCalls.length !== 2 ||
     singleDeliveryCalls.some((c) => c.url !== singleDeliveryEndpoint) ||
-    singleDeliveryCalls[0].body !== singleDeliveryCalls[1].body ||
-    singleDeliveryCalls[0].signature !== webhook.signature ||
-    singleDeliveryCalls[1].signature !== webhook.signature ||
-    singleDeliveryCalls[0].body !== JSON.stringify(webhook.payload) ||
+    singleDeliveryCalls[0]!.body !== singleDeliveryCalls[1]!.body ||
+    singleDeliveryCalls[0]!.signature !== webhook.signature ||
+    singleDeliveryCalls[1]!.signature !== webhook.signature ||
+    singleDeliveryCalls[0]!.body !== JSON.stringify(webhook.payload) ||
     !singleDeliveryBodyVerifies
   ) {
     throw new Error(
@@ -6679,7 +6679,7 @@ export async function runDemo(): Promise<DemoResult> {
     "Single-target payout webhook delivery (deliverPayoutWebhook to 1 endpoint, fake fetch — no real network):",
     `  endpoint: ${singleDeliveryEndpoint} (the main task's signed payout webhook, delivered on its own — no fan-out)`,
     `  delivery: ok attempts=${singleDeliveryResult.attempts} status=${singleDeliveryResult.status} (the first attempt answered 500 and the retry succeeded; a 429 Retry-After hint would have set that retry's delay, clamped to maxRetryDelayMs — the 500 fell back to exponential backoff, here backoffMs 0 with a no-op sleep, so nothing really waited)`,
-    `  wire check: ${singleDeliveryCalls.length} POSTs captured with byte-identical bodies: ${singleDeliveryCalls[0].body === singleDeliveryCalls[1].body} (a retry re-POSTs the same signed body under the same eventId, so a receiver deduplicates it)`,
+    `  wire check: ${singleDeliveryCalls.length} POSTs captured with byte-identical bodies: ${singleDeliveryCalls[0]!.body === singleDeliveryCalls[1]!.body} (a retry re-POSTs the same signed body under the same eventId, so a receiver deduplicates it)`,
     `  signature check: verifyPayoutWebhook over the captured wire body: ${singleDeliveryBodyVerifies} (the X-Hub-Signature-256 header captured on the wire verifies under the demo secret)`,
   );
 
@@ -6769,9 +6769,9 @@ export async function runDemo(): Promise<DemoResult> {
     onErrorTask.history.length !== 3 ||
     onErrorTask.history.some(
       (h, i) =>
-        h.event !== ONERROR_EXPECTED[i].event ||
-        h.from !== ONERROR_EXPECTED[i].from ||
-        h.to !== ONERROR_EXPECTED[i].to,
+        h.event !== ONERROR_EXPECTED[i]!.event ||
+        h.from !== ONERROR_EXPECTED[i]!.from ||
+        h.to !== ONERROR_EXPECTED[i]!.to,
     ) ||
     JSON.stringify(onErrorProbeResults) !== JSON.stringify(["OPEN", "ACCEPTED"]) ||
     onErrorProbeTask.state !== "ACCEPTED" ||
@@ -6785,7 +6785,7 @@ export async function runDemo(): Promise<DemoResult> {
     "",
     "Subscribe onError error routing (a throwing listener routed to onError):",
     `  listener: ${onErrorTask.id} carries 1 listener that throws Error("demo listener failure") on every notification, subscribed with a collecting onError hook`,
-    `  routed errors: onError received ${onErrorReports.length} report(s); first report: event=${onErrorReports[0].event} from=${onErrorReports[0].from} to=${onErrorReports[0].to} error="${onErrorReports[0].message}" (the dispatch context handed to the hook)`,
+    `  routed errors: onError received ${onErrorReports.length} report(s); first report: event=${onErrorReports[0]!.event} from=${onErrorReports[0]!.from} to=${onErrorReports[0]!.to} error="${onErrorReports[0]!.message}" (the dispatch context handed to the hook)`,
     `  dispatch unaffected: all ${onErrorDispatchResults.length} dispatches returned normally (${onErrorDispatchResults.join(", ")}) and the audit history holds all ${onErrorTask.history.length} entries — a failing listener is isolated, never breaking dispatch`,
     `  final state: ${onErrorTask.state} (terminal: ${onErrorTask.isTerminal})`,
   );
@@ -6996,7 +6996,7 @@ export async function runDemo(): Promise<DemoResult> {
     );
   const dedupeSignedSnapshotTamperedEnvelope: PayoutEventDedupeSignedSnapshotEnvelope =
     JSON.parse(JSON.stringify(dedupeSignedSnapshot)) as PayoutEventDedupeSignedSnapshotEnvelope;
-  dedupeSignedSnapshotTamperedEnvelope.snapshot.entries[0][1] =
+  dedupeSignedSnapshotTamperedEnvelope.snapshot.entries[0]![1] =
     DEDUPE_SIGNED_SNAPSHOT_START_MS + 1;
   let dedupeSignedSnapshotTamperedError = "";
   try {
@@ -7143,11 +7143,11 @@ export async function runDemo(): Promise<DemoResult> {
   ];
   const dedupeStatsOutcomes: boolean[] = [];
   dedupeStatsOutcomes.push(
-    dedupeStatsDedupe.checkAndRecord(DEDUPE_STATS_EVENT_IDS[0]),
+    dedupeStatsDedupe.checkAndRecord(DEDUPE_STATS_EVENT_IDS[0]!),
   );
   dedupeStatsSnapshots.push(dedupeStatsDedupe.stats());
   dedupeStatsOutcomes.push(
-    dedupeStatsDedupe.checkAndRecord(DEDUPE_STATS_EVENT_IDS[0]),
+    dedupeStatsDedupe.checkAndRecord(DEDUPE_STATS_EVENT_IDS[0]!),
   );
   dedupeStatsSnapshots.push(dedupeStatsDedupe.stats());
   for (const eventId of DEDUPE_STATS_EVENT_IDS.slice(1)) {
@@ -7182,10 +7182,10 @@ export async function runDemo(): Promise<DemoResult> {
   lines.push(
     "",
     "Payout dedupe stats observability (PayoutEventDedupe.stats() counters over a pinned script):",
-    `  dedupe (fixed clock ${new Date(DEDUPE_STATS_START_MS).toISOString()}, TTL ${DEDUPE_STATS_TTL_MS} ms, maxEntries ${DEDUPE_STATS_MAX_ENTRIES}): initial stats ${fmtDedupeStats(dedupeStatsSnapshots[0])} — no delivery seen yet`,
-    `  eventId ${DEDUPE_STATS_EVENT_IDS[0]} — checkAndRecord: ${dedupeStatsOutcomes[0]} (new event) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[1])}; again: ${dedupeStatsOutcomes[1]} (duplicate) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[2])}`,
-    `  eventId ${DEDUPE_STATS_EVENT_IDS[1]} — checkAndRecord: ${dedupeStatsOutcomes[2]} (new event) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[3])}; eventId ${DEDUPE_STATS_EVENT_IDS[2]} — checkAndRecord: ${dedupeStatsOutcomes[3]} (new event) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[4])} (store full)`,
-    `  eventId ${DEDUPE_STATS_EVENT_IDS[3]} — checkAndRecord: ${dedupeStatsOutcomes[4]} (new event, evicts least recently seen ${DEDUPE_STATS_EVENT_IDS[0]}) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[5])}`,
+    `  dedupe (fixed clock ${new Date(DEDUPE_STATS_START_MS).toISOString()}, TTL ${DEDUPE_STATS_TTL_MS} ms, maxEntries ${DEDUPE_STATS_MAX_ENTRIES}): initial stats ${fmtDedupeStats(dedupeStatsSnapshots[0]!)} — no delivery seen yet`,
+    `  eventId ${DEDUPE_STATS_EVENT_IDS[0]} — checkAndRecord: ${dedupeStatsOutcomes[0]} (new event) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[1]!)}; again: ${dedupeStatsOutcomes[1]} (duplicate) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[2]!)}`,
+    `  eventId ${DEDUPE_STATS_EVENT_IDS[1]} — checkAndRecord: ${dedupeStatsOutcomes[2]} (new event) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[3]!)}; eventId ${DEDUPE_STATS_EVENT_IDS[2]} — checkAndRecord: ${dedupeStatsOutcomes[3]} (new event) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[4]!)} (store full)`,
+    `  eventId ${DEDUPE_STATS_EVENT_IDS[3]} — checkAndRecord: ${dedupeStatsOutcomes[4]} (new event, evicts least recently seen ${DEDUPE_STATS_EVENT_IDS[0]}) -> stats ${fmtDedupeStats(dedupeStatsSnapshots[5]!)}`,
     `  detached copy: mutating a returned stats() object (hits set to 999) leaves the store's stats unchanged at ${fmtDedupeStats(dedupeStatsAfterMutation)} — the snapshot is a copy, not a live view`,
   );
 
@@ -7345,8 +7345,8 @@ export async function runDemo(): Promise<DemoResult> {
   const retryAfterDeliveryBodyVerifies =
     retryAfterDeliveryCalls.length > 0 &&
     verifyPayoutWebhook(
-      retryAfterDeliveryCalls[0].body,
-      retryAfterDeliveryCalls[0].signature,
+      retryAfterDeliveryCalls[0]!.body,
+      retryAfterDeliveryCalls[0]!.signature,
       DEMO_WEBHOOK_SECRET,
     );
   if (
@@ -7359,10 +7359,10 @@ export async function runDemo(): Promise<DemoResult> {
     retryAfterDeliveryCalls.some(
       (c) => c.url !== retryAfterDeliveryEndpoint,
     ) ||
-    retryAfterDeliveryCalls[0].body !== retryAfterDeliveryCalls[1].body ||
-    retryAfterDeliveryCalls[0].signature !== webhook.signature ||
-    retryAfterDeliveryCalls[1].signature !== webhook.signature ||
-    retryAfterDeliveryCalls[0].body !== JSON.stringify(webhook.payload) ||
+    retryAfterDeliveryCalls[0]!.body !== retryAfterDeliveryCalls[1]!.body ||
+    retryAfterDeliveryCalls[0]!.signature !== webhook.signature ||
+    retryAfterDeliveryCalls[1]!.signature !== webhook.signature ||
+    retryAfterDeliveryCalls[0]!.body !== JSON.stringify(webhook.payload) ||
     !retryAfterDeliveryBodyVerifies
   ) {
     throw new Error(
@@ -7375,7 +7375,7 @@ export async function runDemo(): Promise<DemoResult> {
     `  endpoint: ${retryAfterDeliveryEndpoint} (the main task's signed payout webhook, delivered on its own — no fan-out)`,
     `  first answer: 429 with Retry-After: 30 (parsed hint 30000 ms, clamped to maxRetryDelayMs 5000) -> recorded sleep: [${retryAfterDeliverySleeps.join(", ")}] ms (the recording sleepImpl received exactly the clamped hint — exponential backoff, here backoffMs 100, never ran, and nothing really waited)`,
     `  delivery: ok attempts=${retryAfterDeliveryResult.attempts} status=${retryAfterDeliveryResult.status} (the retry after the clamped wait succeeded)`,
-    `  wire check: ${retryAfterDeliveryCalls.length} POSTs captured with byte-identical bodies: ${retryAfterDeliveryCalls[0].body === retryAfterDeliveryCalls[1].body} (a retry re-POSTs the same signed body under the same eventId, so a receiver deduplicates it); signature check: verifyPayoutWebhook over the captured wire body: ${retryAfterDeliveryBodyVerifies} (the X-Hub-Signature-256 header captured on the wire verifies under the demo secret)`,
+    `  wire check: ${retryAfterDeliveryCalls.length} POSTs captured with byte-identical bodies: ${retryAfterDeliveryCalls[0]!.body === retryAfterDeliveryCalls[1]!.body} (a retry re-POSTs the same signed body under the same eventId, so a receiver deduplicates it); signature check: verifyPayoutWebhook over the captured wire body: ${retryAfterDeliveryBodyVerifies} (the X-Hub-Signature-256 header captured on the wire verifies under the demo secret)`,
   );
 
   // Payout webhook secret rotation segment (closing): every
@@ -7995,11 +7995,11 @@ export async function runDemo(): Promise<DemoResult> {
     at: "2026-03-31T09:35:00.000Z",
   });
   const requirePayoutRefLastEntry =
-    requirePayoutRefTask.history[requirePayoutRefTask.history.length - 1];
+    requirePayoutRefTask.history[requirePayoutRefTask.history.length - 1]!;
   const requirePayoutRefDefaultLastEntry =
     requirePayoutRefDefaultTask.history[
       requirePayoutRefDefaultTask.history.length - 1
-    ];
+    ]!;
   if (
     requirePayoutRefError !==
       "payout reference required: PAYOUT_COMPLETE must carry a non-empty payoutRef when requirePayoutRef is enabled" ||
@@ -8135,11 +8135,11 @@ export async function runDemo(): Promise<DemoResult> {
   const requirePayoutAmountDefaultLastEntry =
     requirePayoutAmountDefaultTask.history[
       requirePayoutAmountDefaultTask.history.length - 1
-    ];
+    ]!;
   const requirePayoutAmountRestoredLastEntry =
     requirePayoutAmountRestoredTask.history[
       requirePayoutAmountRestoredTask.history.length - 1
-    ];
+    ]!;
   if (
     requirePayoutAmountDefaultTask.state !== "PAID" ||
     requirePayoutAmountDefaultTask.history.length !== 8 ||
@@ -8264,13 +8264,13 @@ export async function runDemo(): Promise<DemoResult> {
     at: "2026-04-09T09:10:00.000Z",
   });
   const requireActorDefaultLastEntry =
-    requireActorDefaultTask.history[requireActorDefaultTask.history.length - 1];
+    requireActorDefaultTask.history[requireActorDefaultTask.history.length - 1]!;
   const requireActorLastEntry =
-    requireActorTask.history[requireActorTask.history.length - 1];
+    requireActorTask.history[requireActorTask.history.length - 1]!;
   const requireActorRestoredLastEntry =
     requireActorRestoredTask.history[
       requireActorRestoredTask.history.length - 1
-    ];
+    ]!;
   if (
     requireActorDefaultTask.state !== "OPEN" ||
     requireActorDefaultTask.history.length !== 1 ||
@@ -8439,10 +8439,10 @@ export async function runDemo(): Promise<DemoResult> {
     idempotencyHistoryLengthAfterRetries !== 2 ||
     idempotencyTask.state !== "ACCEPTED" ||
     idempotencyTask.history.length !== 2 ||
-    idempotencyTask.history[0].event !== "PUBLISH" ||
-    idempotencyTask.history[0].at !== "2026-04-02T09:00:00.000Z" ||
-    idempotencyTask.history[1].event !== "ACCEPT" ||
-    idempotencyTask.history[1].at !== "2026-04-02T09:05:00.000Z" ||
+    idempotencyTask.history[0]!.event !== "PUBLISH" ||
+    idempotencyTask.history[0]!.at !== "2026-04-02T09:00:00.000Z" ||
+    idempotencyTask.history[1]!.event !== "ACCEPT" ||
+    idempotencyTask.history[1]!.at !== "2026-04-02T09:05:00.000Z" ||
     idempotencyNotificationEvents.length !== 2 ||
     idempotencyNotificationEvents[0] !== "PUBLISH" ||
     idempotencyNotificationEvents[1] !== "ACCEPT" ||
@@ -8450,9 +8450,9 @@ export async function runDemo(): Promise<DemoResult> {
     idempotencyRetryHistoryLengthAfterFailure !== 0 ||
     idempotencyRetryTask.state !== "ACCEPTED" ||
     idempotencyRetryTask.history.length !== 2 ||
-    idempotencyRetryTask.history[0].event !== "PUBLISH" ||
-    idempotencyRetryTask.history[0].at !== "2026-04-03T09:05:00.000Z" ||
-    idempotencyRetryTask.history[1].event !== "ACCEPT"
+    idempotencyRetryTask.history[0]!.event !== "PUBLISH" ||
+    idempotencyRetryTask.history[0]!.at !== "2026-04-03T09:05:00.000Z" ||
+    idempotencyRetryTask.history[1]!.event !== "ACCEPT"
   ) {
     throw new Error(
       "demo fixture broken: dispatch idempotency keys do not match the hand-pinned contract (a repeated key with the same event and payload must return the current state with no history append and no listener notification, the same key under a different event must be rejected with the pinned dispatch conflict instead of silently reporting success, a stale replay of the same dispatch must still return the current state without throwing, a failed dispatch must consume no key so the corrected retry under the same key succeeds, and a keyless dispatch must append normally)",
@@ -8528,7 +8528,7 @@ export async function runDemo(): Promise<DemoResult> {
     (entry) => ({ ...entry }),
   );
   auditSecretTamperedHistory[2] = {
-    ...auditSecretTamperedHistory[2],
+    ...auditSecretTamperedHistory[2]!,
     payoutAmount: 999,
   };
   const auditSecretTamperedVerified = verifyHistoryChain(
@@ -8541,14 +8541,14 @@ export async function runDemo(): Promise<DemoResult> {
   if (
     auditSecretTask.state !== "SUBMITTED" ||
     auditSecretTask.history.length !== 4 ||
-    auditSecretTask.history[0].prevHash !== GENESIS_PREV_HASH ||
-    auditSecretTask.history[1].prevHash !== auditSecretTask.history[0].hash ||
-    auditSecretTask.history[2].prevHash !== auditSecretTask.history[1].hash ||
-    auditSecretTask.history[3].prevHash !== auditSecretTask.history[2].hash ||
-    auditSecretTask.history[0].event !== "PUBLISH" ||
-    auditSecretTask.history[0].at !== "2026-04-04T09:00:00.000Z" ||
-    auditSecretTask.history[3].event !== "SUBMIT" ||
-    auditSecretTask.history[3].at !== "2026-04-04T09:15:00.000Z" ||
+    auditSecretTask.history[0]!.prevHash !== GENESIS_PREV_HASH ||
+    auditSecretTask.history[1]!.prevHash !== auditSecretTask.history[0]!.hash ||
+    auditSecretTask.history[2]!.prevHash !== auditSecretTask.history[1]!.hash ||
+    auditSecretTask.history[3]!.prevHash !== auditSecretTask.history[2]!.hash ||
+    auditSecretTask.history[0]!.event !== "PUBLISH" ||
+    auditSecretTask.history[0]!.at !== "2026-04-04T09:00:00.000Z" ||
+    auditSecretTask.history[3]!.event !== "SUBMIT" ||
+    auditSecretTask.history[3]!.at !== "2026-04-04T09:15:00.000Z" ||
     auditSecretVerified !== true ||
     auditSecretWrongVerified !== false ||
     auditSecretTamperedVerified !== false ||
@@ -8705,17 +8705,17 @@ export async function runDemo(): Promise<DemoResult> {
     rolePolicyHistoryLengthAfterArbitrateRejects !== 7 ||
     rolePolicyTask.state !== "APPROVED" ||
     rolePolicyTask.history.length !== 8 ||
-    rolePolicyTask.history[0].event !== "PUBLISH" ||
-    rolePolicyTask.history[0].actor !== "researcher" ||
-    rolePolicyTask.history[0].at !== "2026-04-06T09:00:00.000Z" ||
-    rolePolicyTask.history[2].actor !== undefined ||
-    rolePolicyTask.history[7].event !== "ARBITRATE_APPROVE" ||
-    rolePolicyTask.history[7].actor !== "senior-moderator" ||
-    rolePolicyTask.history[7].at !== "2026-04-06T09:40:00.000Z" ||
+    rolePolicyTask.history[0]!.event !== "PUBLISH" ||
+    rolePolicyTask.history[0]!.actor !== "researcher" ||
+    rolePolicyTask.history[0]!.at !== "2026-04-06T09:00:00.000Z" ||
+    rolePolicyTask.history[2]!.actor !== undefined ||
+    rolePolicyTask.history[7]!.event !== "ARBITRATE_APPROVE" ||
+    rolePolicyTask.history[7]!.actor !== "senior-moderator" ||
+    rolePolicyTask.history[7]!.at !== "2026-04-06T09:40:00.000Z" ||
     rolePolicyDefaultTask.state !== "APPROVED" ||
     rolePolicyDefaultTask.history.length !== 8 ||
-    rolePolicyDefaultTask.history[7].event !== "ARBITRATE_APPROVE" ||
-    rolePolicyDefaultTask.history[7].actor !== undefined
+    rolePolicyDefaultTask.history[7]!.event !== "ARBITRATE_APPROVE" ||
+    rolePolicyDefaultTask.history[7]!.actor !== undefined
   ) {
     throw new Error(
       "demo fixture broken: rolePolicy does not match the hand-pinned contract (a covered event must reject an actor outside the allowlist and a missing actor with the pinned errors and no state or history change, an allowlisted actor must advance the task, uncovered events must run actor-less, and a task without a policy must arbitrate actor-less exactly as before)",
@@ -8839,10 +8839,10 @@ export async function runDemo(): Promise<DemoResult> {
     seededIdempotencyNotificationCountAfterNoop !== 0 ||
     seededIdempotencyTask.state !== "ACCEPTED" ||
     seededIdempotencyTask.history.length !== 2 ||
-    seededIdempotencyTask.history[0].event !== "PUBLISH" ||
-    seededIdempotencyTask.history[0].at !== "2026-04-07T09:05:00.000Z" ||
-    seededIdempotencyTask.history[1].event !== "ACCEPT" ||
-    seededIdempotencyTask.history[1].at !== "2026-04-07T09:10:00.000Z" ||
+    seededIdempotencyTask.history[0]!.event !== "PUBLISH" ||
+    seededIdempotencyTask.history[0]!.at !== "2026-04-07T09:05:00.000Z" ||
+    seededIdempotencyTask.history[1]!.event !== "ACCEPT" ||
+    seededIdempotencyTask.history[1]!.at !== "2026-04-07T09:10:00.000Z" ||
     seededIdempotencyNotificationEvents.length !== 2 ||
     seededIdempotencyNotificationEvents[0] !== "PUBLISH" ||
     seededIdempotencyNotificationEvents[1] !== "ACCEPT" ||
@@ -8857,8 +8857,8 @@ export async function runDemo(): Promise<DemoResult> {
       'invalid option: idempotencyKeys entries must be non-empty strings, got ""' ||
     seededIdempotencyDefaultTask.state !== "OPEN" ||
     seededIdempotencyDefaultTask.history.length !== 1 ||
-    seededIdempotencyDefaultTask.history[0].event !== "PUBLISH" ||
-    seededIdempotencyDefaultTask.history[0].at !==
+    seededIdempotencyDefaultTask.history[0]!.event !== "PUBLISH" ||
+    seededIdempotencyDefaultTask.history[0]!.at !==
       "2026-04-07T09:00:00.000Z" ||
     seededIdempotencyDefaultSnapshotKeys !== undefined
   ) {
@@ -9166,33 +9166,33 @@ export async function runDemo(): Promise<DemoResult> {
     fanoutTimeoutResult.delivered !== 2 ||
     fanoutTimeoutResult.failed !== 1 ||
     fanoutTimeoutResult.results.length !== 3 ||
-    fanoutTimeoutResult.results[0].ok !== fanoutTimeoutOkShape.ok ||
-    fanoutTimeoutResult.results[0].attempts !== 1 ||
-    fanoutTimeoutResult.results[0].status !== 200 ||
-    fanoutTimeoutResult.results[0].error !== undefined ||
-    fanoutTimeoutResult.results[1].ok !== false ||
-    fanoutTimeoutResult.results[1].attempts !== 3 ||
-    fanoutTimeoutResult.results[1].status !== undefined ||
-    fanoutTimeoutResult.results[1].error !==
+    fanoutTimeoutResult.results[0]!.ok !== fanoutTimeoutOkShape.ok ||
+    fanoutTimeoutResult.results[0]!.attempts !== 1 ||
+    fanoutTimeoutResult.results[0]!.status !== 200 ||
+    fanoutTimeoutResult.results[0]!.error !== undefined ||
+    fanoutTimeoutResult.results[1]!.ok !== false ||
+    fanoutTimeoutResult.results[1]!.attempts !== 3 ||
+    fanoutTimeoutResult.results[1]!.status !== undefined ||
+    fanoutTimeoutResult.results[1]!.error !==
       "webhook delivery timed out after 50ms" ||
-    fanoutTimeoutResult.results[2].ok !== fanoutTimeoutOkShape.ok ||
-    fanoutTimeoutResult.results[2].attempts !== 1 ||
-    fanoutTimeoutResult.results[2].status !== 200 ||
-    fanoutTimeoutResult.results[2].error !== undefined ||
+    fanoutTimeoutResult.results[2]!.ok !== fanoutTimeoutOkShape.ok ||
+    fanoutTimeoutResult.results[2]!.attempts !== 1 ||
+    fanoutTimeoutResult.results[2]!.status !== 200 ||
+    fanoutTimeoutResult.results[2]!.error !== undefined ||
     fanoutTimeoutHangFetchCalls !== 3 ||
     fanoutTimeoutFastFetchCalls !== 2 ||
     fanoutTimeoutInvalidResult.delivered !== 2 ||
     fanoutTimeoutInvalidResult.failed !== 1 ||
-    fanoutTimeoutInvalidResult.results[0].ok !== true ||
-    fanoutTimeoutInvalidResult.results[0].attempts !== 1 ||
-    fanoutTimeoutInvalidResult.results[0].status !== 200 ||
-    fanoutTimeoutInvalidResult.results[1].ok !== true ||
-    fanoutTimeoutInvalidResult.results[1].attempts !== 1 ||
-    fanoutTimeoutInvalidResult.results[1].status !== 200 ||
-    fanoutTimeoutInvalidResult.results[2].ok !== false ||
-    fanoutTimeoutInvalidResult.results[2].attempts !== 0 ||
-    fanoutTimeoutInvalidResult.results[2].status !== undefined ||
-    fanoutTimeoutInvalidResult.results[2].error !==
+    fanoutTimeoutInvalidResult.results[0]!.ok !== true ||
+    fanoutTimeoutInvalidResult.results[0]!.attempts !== 1 ||
+    fanoutTimeoutInvalidResult.results[0]!.status !== 200 ||
+    fanoutTimeoutInvalidResult.results[1]!.ok !== true ||
+    fanoutTimeoutInvalidResult.results[1]!.attempts !== 1 ||
+    fanoutTimeoutInvalidResult.results[1]!.status !== 200 ||
+    fanoutTimeoutInvalidResult.results[2]!.ok !== false ||
+    fanoutTimeoutInvalidResult.results[2]!.attempts !== 0 ||
+    fanoutTimeoutInvalidResult.results[2]!.status !== undefined ||
+    fanoutTimeoutInvalidResult.results[2]!.error !==
       "cannot deliver payout webhook: timeoutMs must be a positive number, got 0" ||
     fanoutTimeoutInvalidFetchCalls !== 0 ||
     (fanoutTimeoutInvalidCallsByUrl.get(fanoutTimeoutEndpoints[0].url) ?? 0) !== 1 ||
@@ -9211,9 +9211,9 @@ export async function runDemo(): Promise<DemoResult> {
     "",
     "Payout webhook fan-out timeout overrides (deliverPayoutWebhookToMany resolves timeoutMs per endpoint — endpoint.timeoutMs ?? call-level timeoutMs, injected fetches — no real network):",
     `  shared eventId: ${FANOUT_TIMEOUT_EVENT_ID}, shared at: ${FANOUT_TIMEOUT_NOW.toISOString()} (one logical event for all three endpoints in each call, as in the fan-out segment above; every endpoint signed with its own secret)`,
-    `  pinned override, hanging receiver (slow, ${fanoutTimeoutEndpoints[1].url}): per-endpoint timeoutMs ${fanoutTimeoutOverrideMs} overrides the call-level ${fanoutTimeoutCallTimeoutMs}; the endpoint's own injected fetch never answers on its own and only settles when the per-attempt abort fires -> ok=${fanoutTimeoutResult.results[1].ok} attempts=${fanoutTimeoutResult.results[1].attempts} error="${fanoutTimeoutResult.results[1].error}"; fetch calls: ${fanoutTimeoutHangFetchCalls} (a timeout is a retryable failure, so the endpoint burns all 3 attempts at 50 ms each — the waits are the behaviour under test itself, at their pinned short length, and no elapsed duration is asserted)`,
-    `  no override, same call (billing + notifications): neither endpoint pins timeoutMs, so the call-level ${fanoutTimeoutCallTimeoutMs} applies and both answer 200 at once -> billing ok=${fanoutTimeoutResult.results[0].ok} attempts=${fanoutTimeoutResult.results[0].attempts} status=${fanoutTimeoutResult.results[0].status}, notifications ok=${fanoutTimeoutResult.results[2].ok} attempts=${fanoutTimeoutResult.results[2].attempts} status=${fanoutTimeoutResult.results[2].status}; fan-out: ${fanoutTimeoutResult.delivered} delivered, ${fanoutTimeoutResult.failed} failed — results stay in input order (billing, slow, notifications) and the timed-out endpoint did not block the others`,
-    `  invalid override, isolated failure (notifications): per-endpoint timeoutMs 0 -> its result is exactly { ok: false, attempts: 0, error: "${fanoutTimeoutInvalidResult.results[2].error}" }; fetch calls to that endpoint: ${fanoutTimeoutInvalidFetchCalls}; billing and slow (answering 200 at once in this call) are unchanged at ok=true attempts=1 status=200 — a bad per-endpoint override is reported for its own endpoint only, where the same value at call level would throw for the whole call before any request`,
+    `  pinned override, hanging receiver (slow, ${fanoutTimeoutEndpoints[1].url}): per-endpoint timeoutMs ${fanoutTimeoutOverrideMs} overrides the call-level ${fanoutTimeoutCallTimeoutMs}; the endpoint's own injected fetch never answers on its own and only settles when the per-attempt abort fires -> ok=${fanoutTimeoutResult.results[1]!.ok} attempts=${fanoutTimeoutResult.results[1]!.attempts} error="${fanoutTimeoutResult.results[1]!.error}"; fetch calls: ${fanoutTimeoutHangFetchCalls} (a timeout is a retryable failure, so the endpoint burns all 3 attempts at 50 ms each — the waits are the behaviour under test itself, at their pinned short length, and no elapsed duration is asserted)`,
+    `  no override, same call (billing + notifications): neither endpoint pins timeoutMs, so the call-level ${fanoutTimeoutCallTimeoutMs} applies and both answer 200 at once -> billing ok=${fanoutTimeoutResult.results[0]!.ok} attempts=${fanoutTimeoutResult.results[0]!.attempts} status=${fanoutTimeoutResult.results[0]!.status}, notifications ok=${fanoutTimeoutResult.results[2]!.ok} attempts=${fanoutTimeoutResult.results[2]!.attempts} status=${fanoutTimeoutResult.results[2]!.status}; fan-out: ${fanoutTimeoutResult.delivered} delivered, ${fanoutTimeoutResult.failed} failed — results stay in input order (billing, slow, notifications) and the timed-out endpoint did not block the others`,
+    `  invalid override, isolated failure (notifications): per-endpoint timeoutMs 0 -> its result is exactly { ok: false, attempts: 0, error: "${fanoutTimeoutInvalidResult.results[2]!.error}" }; fetch calls to that endpoint: ${fanoutTimeoutInvalidFetchCalls}; billing and slow (answering 200 at once in this call) are unchanged at ok=true attempts=1 status=200 — a bad per-endpoint override is reported for its own endpoint only, where the same value at call level would throw for the whole call before any request`,
     `  no overrides anywhere: no endpoint pins timeoutMs and the call sets none either (the 5000 ms default applies) -> all three endpoints ok=true attempts=1 status=200; fan-out: ${fanoutTimeoutPlainResult.delivered} delivered, ${fanoutTimeoutPlainResult.failed} failed (omitting the override preserves the exact pre-override fan-out behaviour)`,
   );
 
@@ -9342,19 +9342,19 @@ export async function runDemo(): Promise<DemoResult> {
     fanoutLimitsDeadlineResult.failed !== 1 ||
     fanoutLimitsDeadlineResult.deadlineExceeded !== true ||
     fanoutLimitsDeadlineResult.results.length !== 3 ||
-    fanoutLimitsDeadlineResult.results[0].ok !== true ||
-    fanoutLimitsDeadlineResult.results[0].attempts !== 1 ||
-    fanoutLimitsDeadlineResult.results[0].status !== 200 ||
-    fanoutLimitsDeadlineResult.results[0].error !== undefined ||
-    fanoutLimitsDeadlineResult.results[1].ok !== false ||
-    fanoutLimitsDeadlineResult.results[1].attempts !== 1 ||
-    fanoutLimitsDeadlineResult.results[1].status !== undefined ||
-    fanoutLimitsDeadlineResult.results[1].error !==
+    fanoutLimitsDeadlineResult.results[0]!.ok !== true ||
+    fanoutLimitsDeadlineResult.results[0]!.attempts !== 1 ||
+    fanoutLimitsDeadlineResult.results[0]!.status !== 200 ||
+    fanoutLimitsDeadlineResult.results[0]!.error !== undefined ||
+    fanoutLimitsDeadlineResult.results[1]!.ok !== false ||
+    fanoutLimitsDeadlineResult.results[1]!.attempts !== 1 ||
+    fanoutLimitsDeadlineResult.results[1]!.status !== undefined ||
+    fanoutLimitsDeadlineResult.results[1]!.error !==
       `payout webhook delivery timed out: overall deadline of ${fanoutLimitsOverallDeadlineMs}ms exceeded` ||
-    fanoutLimitsDeadlineResult.results[2].ok !== true ||
-    fanoutLimitsDeadlineResult.results[2].attempts !== 1 ||
-    fanoutLimitsDeadlineResult.results[2].status !== 200 ||
-    fanoutLimitsDeadlineResult.results[2].error !== undefined ||
+    fanoutLimitsDeadlineResult.results[2]!.ok !== true ||
+    fanoutLimitsDeadlineResult.results[2]!.attempts !== 1 ||
+    fanoutLimitsDeadlineResult.results[2]!.status !== 200 ||
+    fanoutLimitsDeadlineResult.results[2]!.error !== undefined ||
     fanoutLimitsDeadlineFetchCalls !== 3
   ) {
     throw new Error(
@@ -9366,7 +9366,7 @@ export async function runDemo(): Promise<DemoResult> {
     "Payout webhook fan-out limits (deliverPayoutWebhookToMany maxEndpoints / overallDeadlineMs guards — injected fetches, no real network):",
     `  shared eventId: ${FANOUT_LIMITS_EVENT_ID}, shared at: ${FANOUT_LIMITS_NOW.toISOString()} (one logical event for all three endpoints in each call, as in the fan-out segment above; every endpoint signed with its own secret)`,
     `  over-cap, fail-fast (maxEndpoints ${fanoutLimitsMaxEndpoints} for 3 endpoints): the call throws before any request -> error="${fanoutLimitsOverCapError}"; fetch calls: ${fanoutLimitsOverCapFetchCalls} (the cap is call-level configuration, not a per-endpoint outcome — a caller that miscounts its receivers learns it before a single endpoint is contacted)`,
-    `  deadline, stopped endpoint kept honest (overallDeadlineMs ${fanoutLimitsOverallDeadlineMs}): billing ok=${fanoutLimitsDeadlineResult.results[0].ok} attempts=${fanoutLimitsDeadlineResult.results[0].attempts} status=${fanoutLimitsDeadlineResult.results[0].status}, notifications ok=${fanoutLimitsDeadlineResult.results[2].ok} attempts=${fanoutLimitsDeadlineResult.results[2].attempts} status=${fanoutLimitsDeadlineResult.results[2].status} — both completed before the budget expired and keep their results; risk ok=${fanoutLimitsDeadlineResult.results[1].ok} attempts=${fanoutLimitsDeadlineResult.results[1].attempts} error="${fanoutLimitsDeadlineResult.results[1].error}" (the deadline timeout text, not the plain abort text); fan-out: ${fanoutLimitsDeadlineResult.delivered} delivered, ${fanoutLimitsDeadlineResult.failed} failed, deadlineExceeded=${fanoutLimitsDeadlineResult.deadlineExceeded}; fetch calls: ${fanoutLimitsDeadlineFetchCalls} (one per endpoint — the deadline aborts the in-flight attempt, it does not retry it)`,
+    `  deadline, stopped endpoint kept honest (overallDeadlineMs ${fanoutLimitsOverallDeadlineMs}): billing ok=${fanoutLimitsDeadlineResult.results[0]!.ok} attempts=${fanoutLimitsDeadlineResult.results[0]!.attempts} status=${fanoutLimitsDeadlineResult.results[0]!.status}, notifications ok=${fanoutLimitsDeadlineResult.results[2]!.ok} attempts=${fanoutLimitsDeadlineResult.results[2]!.attempts} status=${fanoutLimitsDeadlineResult.results[2]!.status} — both completed before the budget expired and keep their results; risk ok=${fanoutLimitsDeadlineResult.results[1]!.ok} attempts=${fanoutLimitsDeadlineResult.results[1]!.attempts} error="${fanoutLimitsDeadlineResult.results[1]!.error}" (the deadline timeout text, not the plain abort text); fan-out: ${fanoutLimitsDeadlineResult.delivered} delivered, ${fanoutLimitsDeadlineResult.failed} failed, deadlineExceeded=${fanoutLimitsDeadlineResult.deadlineExceeded}; fetch calls: ${fanoutLimitsDeadlineFetchCalls} (one per endpoint — the deadline aborts the in-flight attempt, it does not retry it)`,
   );
 
   // Payout webhook fan-out concurrency segment: the
@@ -9693,7 +9693,7 @@ export async function runDemo(): Promise<DemoResult> {
       at: expectedSeqAt(2),
     },
   );
-  const expectedSeqLast = expectedSeqTask.history[2];
+  const expectedSeqLast = expectedSeqTask.history[2]!;
   if (
     expectedSeqGuardedReturn !== "CAPTURING" ||
     expectedSeqTask.state !== "CAPTURING" ||
@@ -9713,8 +9713,8 @@ export async function runDemo(): Promise<DemoResult> {
     expectedSeqEmptyReturn !== "OPEN" ||
     expectedSeqEmptyTask.state !== "OPEN" ||
     expectedSeqEmptyTask.history.length !== 1 ||
-    expectedSeqEmptyTask.history[0].seq !== 1 ||
-    expectedSeqEmptyTask.history[0].event !== "PUBLISH" ||
+    expectedSeqEmptyTask.history[0]!.seq !== 1 ||
+    expectedSeqEmptyTask.history[0]!.event !== "PUBLISH" ||
     expectedSeqNegativeError !==
       "invalid dispatch options: expectedSeq must be a non-negative integer, got -1" ||
     expectedSeqFractionError !==
@@ -9885,7 +9885,7 @@ export async function runDemo(): Promise<DemoResult> {
   );
   const settlementGuardHistoryLengthAfterRepeat =
     settlementGuardTask.history.length;
-  const settlementGuardLast = settlementGuardTask.history[7];
+  const settlementGuardLast = settlementGuardTask.history[7]!;
   if (
     settlementGuardConflictError !==
       "dispatch conflict: expected seq 6 but task is at seq 7" ||
@@ -10025,15 +10025,15 @@ export async function runDemo(): Promise<DemoResult> {
   }
   let historyEntryWriteError = "no error";
   try {
-    historyImmutabilitySnapshot[0].note = "forged";
+    historyImmutabilitySnapshot[0]!.note = "forged";
   } catch (err) {
     historyEntryWriteError = err instanceof Error ? err.name : "non-error";
   }
   const historyInternalLengthAfterProbes =
     historyImmutabilityTask.history.length;
   const historyInternalEntryUnchanged =
-    historyImmutabilityTask.history[0].to === "OPEN" &&
-    historyImmutabilityTask.history[0].note === undefined;
+    historyImmutabilityTask.history[0]!.to === "OPEN" &&
+    historyImmutabilityTask.history[0]!.note === undefined;
   const historySnapshotA = historyImmutabilityTask.history;
   const historySnapshotB = historyImmutabilityTask.history;
   const historySnapshotsDeepEqualButIndependent =
@@ -10197,9 +10197,9 @@ export async function runDemo(): Promise<DemoResult> {
     patrolStaleSelected.length !== 1 ||
     patrolStaleSelected[0] !== patrolStaleTask ||
     patrolStaleActionResults.length !== 1 ||
-    patrolStaleActionResults[0].task !== patrolStaleTask ||
-    patrolStaleActionResults[0].acted !== true ||
-    patrolStaleActionResults[0].error !== undefined ||
+    patrolStaleActionResults[0]!.task !== patrolStaleTask ||
+    patrolStaleActionResults[0]!.acted !== true ||
+    patrolStaleActionResults[0]!.error !== undefined ||
     patrolStaleNotifiedIds.length !== 1 ||
     patrolStaleNotifiedIds[0] !== DEMO_PATROL_STALE_TASK_ID ||
     patrolStaleConfigError !== DEMO_PATROL_STALE_CONFIG_ERROR ||
@@ -10377,7 +10377,7 @@ export async function runDemo(): Promise<DemoResult> {
   const idempotencyHeaderBodyVerifies =
     idempotencyHeaderBodies.length > 0 &&
     verifyPayoutWebhook(
-      idempotencyHeaderBodies[0],
+      idempotencyHeaderBodies[0]!,
       idempotencyHeaderWebhook.signature,
       DEMO_WEBHOOK_SECRET,
     );
@@ -10561,7 +10561,7 @@ export async function runDemo(): Promise<DemoResult> {
   const eventIdHeaderBodyVerifies =
     eventIdHeaderBodies.length > 0 &&
     verifyPayoutWebhook(
-      eventIdHeaderBodies[0],
+      eventIdHeaderBodies[0]!,
       eventIdHeaderWebhook.signature,
       DEMO_WEBHOOK_SECRET,
     );
@@ -10775,7 +10775,7 @@ export async function runDemo(): Promise<DemoResult> {
   const jitterBodyVerifies =
     (jitterBodies["/hooks/jitter"]?.length ?? 0) > 0 &&
     verifyPayoutWebhook(
-      jitterBodies["/hooks/jitter"]![0],
+      jitterBodies["/hooks/jitter"]![0]!,
       jitterWebhook.signature,
       DEMO_WEBHOOK_SECRET,
     ) &&
@@ -10789,10 +10789,10 @@ export async function runDemo(): Promise<DemoResult> {
     jitterResult.attempts !== 3 ||
     jitterResult.status !== 200 ||
     jitterSleeps.length !== 2 ||
-    jitterSleeps[0] < 100 ||
-    jitterSleeps[0] > 1100 ||
-    jitterSleeps[1] < 200 ||
-    jitterSleeps[1] > 1200 ||
+    jitterSleeps[0]! < 100 ||
+    jitterSleeps[0]! > 1100 ||
+    jitterSleeps[1]! < 200 ||
+    jitterSleeps[1]! > 1200 ||
     jitterCalls !== 3 ||
     exactResult.ok !== true ||
     exactResult.attempts !== 3 ||
@@ -11003,13 +11003,13 @@ export async function runDemo(): Promise<DemoResult> {
     reconcileTaskOnly[0] !== reconcileTaskOnlyTask ||
     reconcileLedgerOnly.length !== 1 ||
     reconcileLedgerOnly[0] !== reconcileLedger[2] ||
-    reconcileLedgerOnly[0].payoutRef !== "xfer-rec-04" ||
-    reconcileLedgerOnly[0].payoutAmount !== 950 ||
+    reconcileLedgerOnly[0]!.payoutRef !== "xfer-rec-04" ||
+    reconcileLedgerOnly[0]!.payoutAmount !== 950 ||
     reconcileAmountMismatch.length !== 1 ||
-    reconcileAmountMismatch[0].task !== reconcileMismatchTask ||
-    reconcileAmountMismatch[0].ledger !== reconcileLedger[1] ||
-    reconcileAmountMismatch[0].taskAmount !== 1500 ||
-    reconcileAmountMismatch[0].ledgerAmount !== 1400 ||
+    reconcileAmountMismatch[0]!.task !== reconcileMismatchTask ||
+    reconcileAmountMismatch[0]!.ledger !== reconcileLedger[1] ||
+    reconcileAmountMismatch[0]!.taskAmount !== 1500 ||
+    reconcileAmountMismatch[0]!.ledgerAmount !== 1400 ||
     reconcileUnreconciled.length !== 1 ||
     reconcileUnreconciled[0] !== reconcileUnreconciledTask ||
     !reconcileTasks.every(
@@ -11220,10 +11220,10 @@ export async function runDemo(): Promise<DemoResult> {
     watchdogReminderSelected.length !== 1 ||
     watchdogReminderSelected[0] !== reminderStaleTask ||
     watchdogReminderResults.length !== 1 ||
-    watchdogReminderResults[0].task !== reminderStaleTask ||
-    watchdogReminderResults[0].acted !== true ||
-    watchdogReminderResults[0].error !== undefined ||
-    watchdogReminderResults[0].entry !== undefined ||
+    watchdogReminderResults[0]!.task !== reminderStaleTask ||
+    watchdogReminderResults[0]!.acted !== true ||
+    watchdogReminderResults[0]!.error !== undefined ||
+    watchdogReminderResults[0]!.entry !== undefined ||
     watchdogReminderNotifiedIds.length !== 1 ||
     watchdogReminderNotifiedIds[0] !== DEMO_REMINDER_STALE_TASK_ID ||
     reminderStaleTask.state !== "OPEN" ||
