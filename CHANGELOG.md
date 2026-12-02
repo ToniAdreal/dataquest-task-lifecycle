@@ -11,6 +11,26 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Task settlements CSV/JSON parser fuzz (2026-12-02, backlog #1531):
+  `test/taskSettlementsParserFuzz.test.ts` subjects
+  `parseTaskSettlementsCsv` / `parseTaskSettlementsJson` to 1600
+  deterministic seeded structural mutations (fixed seed 20261201,
+  mulberry32 — 800 CSV + 800 JSON over three golden summaries built
+  from real tasks: the demo-shaped mixed batch with a negative gap,
+  an underpaid batch with a positive gap, and the all-zero batch).
+  The contract is either/or: an accepted mutation must be a
+  sanitized fixed point (re-parse + CSV/JSON round-trip deep-equal,
+  re-render idempotent, gap identity and the four cross-field
+  consistencies re-asserted independently), or it is rejected with
+  a plain `Error` carrying the parser's own `cannot parse task
+  settlements CSV:` / `JSON:` prefix — no TypeError /
+  ReferenceError / SyntaxError ever escapes. Per-call 50ms budget
+  is asserted on the corpus median with a 20x catastrophic bound
+  (backlog #246). Measured: CSV 123 accepted / 677 rejected,
+  JSON 196 accepted / 604 rejected, medians 0.01–0.02ms. Mutation
+  check: neutralizing the gap-identity check in an isolated copy
+  fails exactly the two fuzz tests. (2413 tests total.)
+
 - Payout-amount cap demo segment (2026-12-02, backlog #1530): the
   `maxPayoutAmount` dispatch gate (#1512) now has a demo segment
   between the exact-payout gate and the arbitration evidence gate.
