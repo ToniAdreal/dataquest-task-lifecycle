@@ -735,6 +735,11 @@
  * landing with the reference recorded verbatim on the
  * audit entry, and its gate-off probe task with evidence
  * on a non-arbitration event refused verbatim,
+ * the signed quorum snapshot segment's task with its
+ * ruling landed through the restored quorum, the
+ * exported envelope, the restored quorum, the tampered
+ * copy's rejection error, and the snapshot diff
+ * between the exported and post-restore snapshots,
  * plus the exact `lines` the CLI prints — so tests assert on structured values
  * in-process instead of only regex-matching a child process's stdout.
  * The CLI entry point at the bottom prints those lines unchanged:
@@ -746,7 +751,7 @@
  * stays readable).
  */
 
-import { createHmac } from "node:crypto";
+import { createHmac, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import {
@@ -755,14 +760,19 @@ import {
   TaskLifecycle,
   actOnStaleTasks,
   allowedEvents,
+  approvalStatement,
   buildPayoutWebhook,
   buildPayoutWebhooks,
+  createQuorum,
   deliverPayoutWebhook,
   deliverPayoutWebhookToMany,
+  diffQuorumSnapshots,
   diffTaskSnapshots,
   diffTaskSettlementsSummaries,
+  dispatchArbitration,
   expireOverdueTasks,
   expiredTasks,
+  exportSignedQuorumSnapshot,
   formatMinorUnits,
   fromMinorUnits,
   GENESIS_PREV_HASH,
@@ -793,6 +803,7 @@ import {
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
   replay,
+  restoreSignedQuorumSnapshot,
   retryPayoutWebhookOutbox,
   SNAPSHOT_VERSION,
   staleTasks,
@@ -832,6 +843,9 @@ import {
   type PayoutWebhookFetchImpl,
   type PayoutWebhookOutboxEntry,
   type PayoutWebhookOutboxRetrySummary,
+  type Quorum,
+  type QuorumSignedSnapshotEnvelope,
+  type QuorumSnapshotDiff,
   type ReconcileAmountMismatch,
   type RemainingOwed,
   type RolePolicy,
@@ -1209,6 +1223,24 @@ export const DEMO_PAYOUT_CAP_REJECT_REF = "xfer-demo-cap-116";
 export const DEMO_ARBITRATION_EVIDENCE_TASK_ID = "DEMO-113";
 export const DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID = "DEMO-114";
 export const DEMO_ARBITRATION_EVIDENCE = "review-notes#42";
+
+/**
+ * Signed quorum snapshot segment (backlog #1539) — a dedicated
+ * task (DEMO-117) driven to DISPUTED under fixed timestamps, whose
+ * arbitration is gated on a signature-verified quorum persisted
+ * through a signed snapshot envelope and restored before the
+ * ruling. The quorum clock and the envelope expiry are fixed
+ * literals; the moderator Ed25519 keys are generated per run
+ * (demo-only keys — the signatures never leave the quorum: only
+ * the `verified: true` flags enter the snapshot, so the printed
+ * envelope is identical every run). No network, no wall clock.
+ * Next free DEMO number after DEMO-116.
+ */
+export const DEMO_SIGNED_QUORUM_TASK_ID = "DEMO-117";
+export const DEMO_SIGNED_QUORUM_SECRET = "demo-signed-quorum-secret";
+export const DEMO_SIGNED_QUORUM_NOW = "2026-04-04T09:35:00.000Z";
+export const DEMO_SIGNED_QUORUM_EXPIRES_AT = "2026-04-05T09:35:00.000Z";
+export const DEMO_SIGNED_QUORUM_EVIDENCE = "review-notes#117";
 
 /**
  * Time-travel segment (backlog #1146) — a dedicated task walks
@@ -2450,6 +2482,16 @@ export interface DemoResult {
   arbitrationEvidenceOtherEventStateAfterReject: TaskState;
   /** DEMO-114's history length right after the rejection (0). */
   arbitrationEvidenceOtherEventHistoryLengthAfterReject: number;
+  /** Task for the signed quorum snapshot segment (DEMO-117, driven to DISPUTED then arbitrated through the restored quorum). */
+  signedQuorumTask: TaskLifecycle;
+  /** Signed envelope exported from the quorum ({ v: 1, snapshot, expiresAt, mac }). */
+  signedQuorumEnvelope: QuorumSignedSnapshotEnvelope;
+  /** Quorum restored from the signed envelope after a JSON round-trip. */
+  signedQuorumRestored: Quorum;
+  /** Rejection for the tampered envelope copy ("" if it was accepted). */
+  signedQuorumTamperedError: string;
+  /** diffQuorumSnapshots() between the exported snapshot and the restored quorum's snapshot. */
+  signedQuorumDiff: QuorumSnapshotDiff;
   lines: string[];
 }
 
@@ -12318,7 +12360,187 @@ export async function runDemo(): Promise<DemoResult> {
     `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`,
   );
 
-  return { task, historyChainVerified, tamperedChainVerified, tamperedPayoutAmount, overdueTask, overdueFound, disputeTask, webhook, webhookVerified, dedupeFirst, dedupeRedelivery, dedupeAfterTtl, dedupeProbeHasUnseen, dedupeProbeFirst, dedupeProbeStatsAfterRecord, dedupeProbeHasSeen, dedupeProbeStatsAfterHas, dedupeProbeHasAgain, dedupeProbeHasExpired, batchResults, batchVerified, fanoutResult, fanoutCalls, singleDeliveryEndpoint, singleDeliveryResult, singleDeliveryCalls, singleDeliveryBodyVerifies, onErrorTask, onErrorReports, onErrorProbeTask, dedupeSnapshotSource, dedupeSnapshotFirst, dedupeSnapshotDuplicate, dedupeSnapshot, dedupeSnapshotRestored, dedupeSnapshotStatsAfterRestore, dedupeSnapshotRestoredSeen, dedupeSnapshotRestoredUnseen, dedupeSnapshotTamperedError, dedupeSignedSnapshotSource, dedupeSignedSnapshotFirst, dedupeSignedSnapshotDuplicate, dedupeSignedSnapshot, dedupeSignedSnapshotTamperedError, dedupeSignedSnapshotRestored, dedupeSignedSnapshotStatsAfterRestore, dedupeSignedSnapshotHasSeen, dedupeSignedSnapshotHasUnseen, dedupeSignedSnapshotStatsAfterHas, dedupeSignedSnapshotRestoredSeen, dedupeSignedSnapshotRestoredUnseen, dedupeStatsDedupe, dedupeStatsOutcomes, dedupeStatsSnapshots, dedupeStatsAfterMutation, dedupeClearDedupe, dedupeClearEventId, dedupeClearOutcomes, dedupeClearStatsBefore, dedupeClearStatsAfterClear, dedupeClearStatsAfterReRecord, retryAfterDeliveryEndpoint, retryAfterDeliveryResult, retryAfterDeliveryCalls, retryAfterDeliverySleeps, retryAfterDeliveryBodyVerifies, rotationNewWebhook, rotationOldWebhook, rotationNewUnderRotation, rotationOldUnderRotation, rotationNewUnderOldOnly, rotationUnderUnrelatedList, rotationBothError, abortDeliveryEndpoint, abortPreResult, abortPreFetchCalls, abortWaitResult, abortWaitFetchCalls, abortWaitSleeps, freshnessWebhook, freshnessMaxAgeMs, freshnessMaxFutureSkewMs, freshnessWithinWindow, freshnessAtBoundary, freshnessBeyondWindow, freshnessBeyondWindowSignatureOnly, freshnessFutureBeyondSkew, requireEventIdWebhook, requireEventIdKeyedWithGate, requireEventIdKeyedWithoutGate, requireEventIdKeylessWithGate, requireEventIdKeylessWithoutGate, strictWebhook, strictFresh, strictStale, strictStaleSignatureOnly, strictKeyless, requirePayoutRefTask, requirePayoutRefError, requirePayoutRefStateAfterReject, requirePayoutRefHistoryLengthAfterReject, requirePayoutRefPayoutRef, requirePayoutRefDefaultTask, requirePayoutAmountDefaultTask, requirePayoutAmountTask, requirePayoutAmountError, requirePayoutAmountStateAfterReject, requirePayoutAmountHistoryLengthAfterReject, requirePayoutAmountPayoutAmount, requirePayoutAmountRestoredTask, requirePayoutAmountRestoredError, requireActorDefaultTask, requireActorTask, requireActorError, requireActorStateAfterReject, requireActorHistoryLengthAfterReject, requireActorRestoredTask, requireActorRestoredError, requireActorRestoredStateAfterReject, requireActorRestoredHistoryLengthAfterReject, idempotencyTask, idempotencyPublishKey, idempotencyDuplicateReturn, idempotencyHistoryLengthAfterDuplicate, idempotencyNotificationEvents, idempotencyCrossEventError, idempotencyStaleReturn, idempotencyHistoryLengthAfterRetries, idempotencyRetryTask, idempotencyFailedError, idempotencyRetryKey, auditSecretTask, auditSecretVerified, auditSecretWrongVerified, auditSecretTamperedVerified, auditSecretUnkeyedVerified, rolePolicyTask, rolePolicy: DEMO_ROLE_POLICY, rolePolicyPublishUnauthorizedError, rolePolicyPublishMissingActorError, rolePolicyStateAfterPublishRejects, rolePolicyHistoryLengthAfterPublishRejects, rolePolicyArbitrateUnauthorizedError, rolePolicyArbitrateMissingActorError, rolePolicyStateAfterArbitrateRejects, rolePolicyHistoryLengthAfterArbitrateRejects, rolePolicyDefaultTask, seededIdempotencyTask, seededIdempotencyKeys: DEMO_SEEDED_IDEMPOTENCY_KEYS, seededIdempotencySnapshotKeysAfterSeed, seededIdempotencyNoopReturn, seededIdempotencyStateAfterNoop, seededIdempotencyHistoryLengthAfterNoop, seededIdempotencyNotificationCountAfterNoop, seededIdempotencyNotificationEvents, seededIdempotencySnapshotKeysAfterFreshKeys, seededIdempotencyEmptySeedError, seededIdempotencyDefaultTask, seededIdempotencyDefaultSnapshotKeys, timeoutDeliveryEndpoint, timeoutDeliveryTimeoutMs, timeoutDeliveryResult, timeoutDeliveryFetchCalls, timeoutDeliveryInvalidError, timeoutDeliveryInvalidFetchCalls, timeoutDeliveryLooseResult, timeoutDeliveryLooseFetchCalls, fanoutTimeoutCallTimeoutMs, fanoutTimeoutOverrideMs, fanoutTimeoutResult, fanoutTimeoutHangFetchCalls, fanoutTimeoutFastFetchCalls, fanoutTimeoutInvalidResult, fanoutTimeoutInvalidFetchCalls, fanoutTimeoutPlainResult, fanoutLimitsMaxEndpoints, fanoutLimitsOverallDeadlineMs, fanoutLimitsOverCapError, fanoutLimitsOverCapFetchCalls, fanoutLimitsDeadlineResult, fanoutLimitsDeadlineFetchCalls, fanoutConcurrencyMaxConcurrency, fanoutConcurrencyPeak, fanoutConcurrencyResult, fanoutConcurrencyFetchCalls, fanoutConcurrencyCallOrder, fanoutSerialPeak, fanoutSerialResult, fanoutSerialFetchCalls, fanoutSerialCallOrder, expectedSeqTask, expectedSeqGuardedReturn, expectedSeqConflictTask, expectedSeqConflictError, expectedSeqConflictStateAfter, expectedSeqConflictHistoryLengthAfter, expectedSeqEmptyTask, expectedSeqEmptyReturn, expectedSeqIllegalTask, expectedSeqNegativeError, expectedSeqFractionError, expectedSeqUnguardedTask, expectedSeqUnguardedReturn, settlementGuardTask, settlementGuardConflictError, settlementGuardStateAfterConflict, settlementGuardHistoryLengthAfterConflict, settlementGuardWebhookRefusalError, settlementGuardPaidReturn, settlementGuardKey, settlementGuardWebhook, settlementGuardWebhookVerified, settlementGuardRepeatReturn, settlementGuardHistoryLengthAfterRepeat, patrolTasks, patrolStaleSelected, patrolStaleActionResults, patrolStaleNotifiedIds, patrolStaleConfigError, constructorGuardChecks, constructorGuardTask, historyImmutabilityChecks, retryAfterParsed, unreconciledTask, mismatchedTask, refNoAmountTask, quotedRejectedTask, unreconciledFound, mismatchedFound, settlementCompleteVerdicts, totalPaid, totalQuoted: totalQuotedValue, formatMinorUnitsCases, formatMinorUnitsTotal, minorUnitsConversion: { major: totalPaid, minor: minorUnitsMinor, roundTrip: minorUnitsRoundTrip }, minorUnitsFractionalError, parseMinorUnitsCases, parseMinorUnitsTotal, parseMinorUnitsQuotedTotal, parseMinorUnitsRejected, settlementSummaryBefore, settlementSummaryAfter, settlementSummaryDiff, settlementSummaryCorrectedTask, settlementSummaryRenderedBefore, settlementSummaryRenderedAfter, settlementSummaryCsv, settlementSummaryJson, settlementSummaryCsvRoundTrip, settlementSummaryCsvReRendered, settlementSummaryJsonRoundTrip, settlementSummaryJsonReRendered, settlementSummaryRejectedCsvError, subscriptionTask, subscriptionNotifications, subscriptionMatchesHistory, subscriptionCountAfterUnsubscribe, listenerCountTask, listenerCountTimeline, listenerCountKept, listenerCountDropped, staleDwellTasks, staleFound, staleExpiredFound, approachingTasks, approachingFound, approachingOverdueFound, nextSlaTasks, nextSlaNext, nextSlaTieTasks, nextSlaTieNext, nextTaskNext, actorFilterTasks, actorFilterModerator, actorFilterContributor, actorFilterOpenState, eventFilterTasks, eventFilterDisputed, eventFilterResubmitted, eventFilterExpired, combinedFilterTasks, combinedFilterReviewedRejected, combinedFilterReviewed, payoutRefTasks, payoutRefFound, payoutRefOtherFound, visitBudgetTask, visitBudgetCap: VISIT_BUDGET_CAP, visitBudgetError, visitBudgetStateAfterReject, visitBudgetHistoryLengthAfterReject, visitBudgetDefaultTask, visitBudgetDefaultResubmitRounds, remainingBudgetTask, remainingBudgetInitial, remainingBudgetInRejected, remainingBudgetAfterResubmit, remainingBudgetResubmitError, remainingBudgetStateAfterResubmitReject, remainingBudgetHistoryLengthAfterResubmitReject, remainingBudgetAfterDispute, remainingBudgetDisputeError, remainingBudgetStateAfterDisputeReject, remainingBudgetHistoryLengthAfterDisputeReject, remainingBudgetDefaultTask, remainingBudgetDefaultReadings, budgetUsedTask, budgetUsedInitial, budgetUsedInRejected, budgetUsedAfterResubmit, budgetUsedAfterResubmitRemaining, budgetUsedAfterDispute, budgetUsedDefaultTask, budgetUsedDefaultInitial, budgetUsedDefaultReadings, staleActionTasks, staleActionResults, expireExecutionTasks, expireExecutionFound, expireExecutionResults, expireExecutionEntryRefs, stuckBatchTasks, stuckBatchOverdue, stuckBatchStuck, stuckBatchExpirable, stuckBatchPartitionHolds, ndjsonText, replayedTask, replayDerivedState, stateAtTask, stateAtBeforeFirst, stateAtAtPublish, stateAtBetweenAcceptAndCapture, stateAtAtCapture, stateAtAfterCapture, stateAtFromHistoryAtCapture, stateAtInvalidError, allowedEventsByState, mainTaskAllowedEvents, parsedHistoryEntries, parsedHistoryMatchesMainPrefix, parsedHistoryInvalidRejected, parsedHistoryInvalidError, transitionTableJsonText, transitionTableEdges, stateDiagramText, stateDiagramEdgeCount, readmeDiagramInSync: readmeDiagramInSyncValue, snapshotJsonText, snapshotBytes, restoredTask, snapshotResubmitUsed, payoutMismatchDetail, payoutMismatchSettled, snapshotVersion, snapshotVersionFutureError, snapshotVersionRestoredState, noteLimitTask, noteLengthLimit, noteLimitBoundaryLength, noteLimitOverLength, noteLimitError, noteLimitStateAfter, noteLimitHistoryLengthAfter, overdueStandaloneTask, overdueStandaloneNoDeadlineTask, overdueStandaloneTerminalTask, overdueStandaloneDeadline, overdueStandaloneVerdicts, terminalByState, terminalStates, noOutEdgeStates, slaClearTask, slaClearDeadline, slaClearOtherDeadlines, slaClearOverdueBefore, slaClearOverdueAfterStateClear, slaClearAcceptedAfterStateClear, slaClearOthersAfterStateClear, slaClearAfterAllClear, idempotencyHeaderTask, idempotencyHeaderWebhook, idempotencyHeaderEventId, idempotencyHeaderFirst, idempotencyHeaderRetry, idempotencyHeaderCalls, idempotencyHeaderFirstResult, idempotencyHeaderRetryResult, idempotencyHeaderBodyVerifies, eventIdHeaderTask, eventIdHeaderWebhook, eventIdHeaderEventId, eventIdHeaderFirst, eventIdHeaderRetry, eventIdHeaderIdempotencyFirst, eventIdHeaderIdempotencyRetry, eventIdHeaderCalls, eventIdHeaderFirstResult, eventIdHeaderRetryResult, eventIdHeaderBodyVerifies, jitterTask, jitterWebhook, jitterEventId, jitterResult, jitterSleeps, jitterCalls, exactResult, exactSleeps, exactCalls, hintResult, hintSleeps, hintCalls, jitterBodyVerifies, watchdogReminderTasks, watchdogReminderSelected, watchdogReminderResults, watchdogReminderNotifiedIds, reconcileTasks, reconcileLedger, reconcileMatched, reconcileTaskOnly, reconcileLedgerOnly, reconcileAmountMismatch, reconcileUnreconciled, snapshotDiffTask, snapshotDiff, snapshotDiffIdentical, payoutAgingTasks, payoutAging: payoutAgingResult, outbox, outboxPendingAfterTwo, outboxDeadAfterTwo, outboxPendingAfterThree, outboxDeadAfterThree, outboxDeadWebhook, outboxRecoveredWebhook, outboxRecoveredDelivery, outboxDeadFetchCalls: outboxDeadCalls.length, outboxRecoveredFetchCalls: outboxRecoveredCalls.length, outboxPendingFinal, outboxDeadFinal, outboxRedriveDeadBefore, outboxRedrivePendingAfter, outboxRedriveDeadAfter, outboxRedrivePendingError, outboxRedriveDelivery, outboxRedriveFetchCalls: outboxRedriveCalls.length, outboxPendingAfterRedrive, outboxDeadAfterRedrive, outboxRetryOutbox, outboxRetrySummary, outboxRetryDeliverCalls, outboxRetryPendingAfterLive, outboxRetryDeadAfterLive, outboxRetryDryRunSummary, outboxRetryDryRunPendingAfter, outboxErrorTruncation, limitActorTask, limitActorError, limitActorStateAfterReject, limitActorHistoryLengthAfterReject, limitActorBoundaryState, limitActorBoundaryHistoryLength, limitEventIdError, limitEventIdWebhook, limitEventIdVerified, limitTaskIdError, limitTaskIdBoundaryTask, limitIdempotencyTask, limitIdempotencyError, limitIdempotencyStateAfterReject, limitIdempotencyHistoryLengthAfterReject, limitIdempotencyDuplicateReturn, limitIdempotencyHistoryLengthAfterDuplicate, exactPayoutTask, exactPayoutMismatchError, exactPayoutStateAfterReject, exactPayoutHistoryLengthAfterReject, exactPayoutOwedBefore, exactPayoutOwedAfterReject, exactPayoutOwedAfterExact, exactPayoutComplete, exactPayoutCompleteExact, exactPayoutDefaultTask, exactPayoutDefaultOwed, exactPayoutDefaultComplete, exactPayoutDefaultCompleteExact, payoutCapTask, payoutCap: DEMO_PAYOUT_CAP, payoutCapBelowAmount: DEMO_PAYOUT_CAP_BELOW, payoutCapRejectTask, payoutCapRejectError, payoutCapStateAfterReject, payoutCapHistoryLengthAfterReject, payoutCapBoundaryAmount: DEMO_PAYOUT_CAP, arbitrationEvidenceTask, arbitrationEvidenceMissingError, arbitrationEvidenceStateAfterReject, arbitrationEvidenceHistoryLengthAfterReject, arbitrationEvidenceRecorded, arbitrationEvidenceOtherEventTask, arbitrationEvidenceOtherEventError, arbitrationEvidenceOtherEventStateAfterReject, arbitrationEvidenceOtherEventHistoryLengthAfterReject, lines };
+  // Signed quorum snapshot segment (closing, backlog #1539): the
+  // quorum signed snapshot (#1527) so far only has unit tests —
+  // the demo never showed the audit line it exists for: a
+  // signature-verified quorum persisted across a restart through
+  // an HMAC-signed envelope, restored, and still gating an
+  // arbitration. A dedicated task (DEMO-117) is driven to
+  // DISPUTED under fixed timestamps; a 2-of-3 moderator quorum
+  // collects two Ed25519-verified approvals (mod-1, mod-2 — the
+  // second carrying evidence "review-notes#117") under a fixed
+  // quorum clock, exports a signed envelope under a fixed
+  // demo-only secret with a fixed expiry, and is restored from
+  // the envelope after a JSON round-trip. The restored quorum
+  // keeps counting (a plain mod-3 claim brings it to 3 of 3)
+  // and the verified-only gate still passes, so
+  // dispatchArbitration with requireVerifiedApprovals lands the
+  // ruling. A detached copy of the envelope with mod-2's
+  // verified flag flipped is refused with the pinned
+  // MAC-mismatch error, and diffQuorumSnapshots between the
+  // exported and post-restore snapshots reports the added
+  // mod-3 approval. Hand-written expectations — the moderator
+  // keys are generated per run, but no key or signature bytes
+  // are printed or stored in the snapshot (only the verified
+  // flags enter it), so the envelope and every printed line
+  // are identical every run.
+  const signedQuorumTask = new TaskLifecycle(DEMO_SIGNED_QUORUM_TASK_ID);
+  for (const [event, actor, at] of [
+    ["PUBLISH", "researcher", "2026-04-04T09:00:00.000Z"],
+    ["ACCEPT", "contributor", "2026-04-04T09:05:00.000Z"],
+    ["START_CAPTURE", "contributor", "2026-04-04T09:10:00.000Z"],
+    ["SUBMIT", "contributor", "2026-04-04T09:15:00.000Z"],
+    ["BEGIN_REVIEW", "reviewer", "2026-04-04T09:20:00.000Z"],
+    ["REJECT", "reviewer", "2026-04-04T09:25:00.000Z"],
+    ["DISPUTE", "contributor", "2026-04-04T09:30:00.000Z"],
+  ] as const) {
+    signedQuorumTask.dispatch(event, { actor, at });
+  }
+  const signedQuorumKeyPairs = ["mod-1", "mod-2", "mod-3"].map(() =>
+    generateKeyPairSync("ed25519"),
+  );
+  const signedQuorumPublicKeys: Record<string, KeyObject> = {};
+  const signedQuorumPrivateKeys: Record<string, KeyObject> = {};
+  for (const [i, signerId] of ["mod-1", "mod-2", "mod-3"].entries()) {
+    signedQuorumPublicKeys[signerId] = signedQuorumKeyPairs[i]!.publicKey;
+    signedQuorumPrivateKeys[signerId] = signedQuorumKeyPairs[i]!.privateKey;
+  }
+  const signedQuorumConfig = {
+    threshold: 2,
+    signers: ["mod-1", "mod-2", "mod-3"],
+    now: () => Date.parse(DEMO_SIGNED_QUORUM_NOW),
+    signerPublicKeys: signedQuorumPublicKeys,
+  };
+  const signedQuorum = createQuorum(signedQuorumConfig);
+  signedQuorum.approveSigned(
+    "mod-1",
+    sign(
+      null,
+      approvalStatement("mod-1"),
+      signedQuorumPrivateKeys["mod-1"]!,
+    ),
+  );
+  signedQuorum.approveSigned(
+    "mod-2",
+    sign(
+      null,
+      approvalStatement("mod-2"),
+      signedQuorumPrivateKeys["mod-2"]!,
+    ),
+    DEMO_SIGNED_QUORUM_EVIDENCE,
+  );
+  const signedQuorumEnvelope = exportSignedQuorumSnapshot(
+    signedQuorum,
+    DEMO_SIGNED_QUORUM_SECRET,
+    { expiresAt: DEMO_SIGNED_QUORUM_EXPIRES_AT },
+  );
+  const signedQuorumTamperedEnvelope: QuorumSignedSnapshotEnvelope =
+    JSON.parse(
+      JSON.stringify(signedQuorumEnvelope),
+    ) as QuorumSignedSnapshotEnvelope;
+  signedQuorumTamperedEnvelope.snapshot.approvals[1]!.verified = false;
+  let signedQuorumTamperedError = "";
+  try {
+    restoreSignedQuorumSnapshot(
+      signedQuorumConfig,
+      signedQuorumTamperedEnvelope,
+      DEMO_SIGNED_QUORUM_SECRET,
+      { now: Date.parse(DEMO_SIGNED_QUORUM_NOW) },
+    );
+  } catch (err) {
+    signedQuorumTamperedError =
+      err instanceof Error ? err.message : String(err);
+  }
+  const signedQuorumRestored = restoreSignedQuorumSnapshot(
+    signedQuorumConfig,
+    JSON.parse(JSON.stringify(signedQuorumEnvelope)) as unknown,
+    DEMO_SIGNED_QUORUM_SECRET,
+    { now: Date.parse(DEMO_SIGNED_QUORUM_NOW) },
+  );
+  const signedQuorumRestoredHasQuorum = signedQuorumRestored.hasQuorum();
+  const signedQuorumRestoredApprovalCount =
+    signedQuorumRestored.approvalCount();
+  const signedQuorumRestoredVerifiedCount =
+    signedQuorumRestored.verifiedApprovalCount();
+  signedQuorumRestored.approve("mod-3");
+  const signedQuorumApprovalCountAfterThird =
+    signedQuorumRestored.approvalCount();
+  const signedQuorumVerifiedCountAfterThird =
+    signedQuorumRestored.verifiedApprovalCount();
+  const signedQuorumArbitrationState = dispatchArbitration(
+    signedQuorumTask,
+    signedQuorumRestored,
+    "approve",
+    {
+      requireVerifiedApprovals: true,
+      actor: "moderator",
+      at: DEMO_SIGNED_QUORUM_NOW,
+    },
+  );
+  const signedQuorumDiff = diffQuorumSnapshots(
+    signedQuorumEnvelope.snapshot,
+    signedQuorumRestored.snapshot(),
+  );
+  const signedQuorumVerifiedApprovals =
+    signedQuorumEnvelope.snapshot.approvals.filter(
+      (entry) => entry.verified === true,
+    ).length;
+  if (
+    signedQuorumTask.state !== "APPROVED" ||
+    signedQuorumArbitrationState !== "APPROVED" ||
+    signedQuorumTask.history.length !== 8 ||
+    signedQuorumTask.history[signedQuorumTask.history.length - 1]?.event !==
+      "ARBITRATE_APPROVE" ||
+    signedQuorumEnvelope.v !== 1 ||
+    !/^[0-9a-f]{64}$/.test(signedQuorumEnvelope.mac) ||
+    signedQuorumEnvelope.expiresAt !== DEMO_SIGNED_QUORUM_EXPIRES_AT ||
+    signedQuorumEnvelope.snapshot.threshold !== 2 ||
+    JSON.stringify(signedQuorumEnvelope.snapshot.signers) !==
+      JSON.stringify(["mod-1", "mod-2", "mod-3"]) ||
+    signedQuorumEnvelope.snapshot.approvals.length !== 2 ||
+    signedQuorumEnvelope.snapshot.approvals[0]?.signerId !== "mod-1" ||
+    signedQuorumEnvelope.snapshot.approvals[0]?.at !==
+      DEMO_SIGNED_QUORUM_NOW ||
+    signedQuorumEnvelope.snapshot.approvals[0]?.verified !== true ||
+    signedQuorumEnvelope.snapshot.approvals[0]?.evidence !== undefined ||
+    signedQuorumEnvelope.snapshot.approvals[1]?.signerId !== "mod-2" ||
+    signedQuorumEnvelope.snapshot.approvals[1]?.at !==
+      DEMO_SIGNED_QUORUM_NOW ||
+    signedQuorumEnvelope.snapshot.approvals[1]?.verified !== true ||
+    signedQuorumEnvelope.snapshot.approvals[1]?.evidence !==
+      DEMO_SIGNED_QUORUM_EVIDENCE ||
+    signedQuorumVerifiedApprovals !== 2 ||
+    signedQuorumTamperedError !==
+      "Quorum: signed snapshot MAC mismatch: the snapshot was tampered with or the secret is wrong" ||
+    signedQuorumRestoredHasQuorum !== true ||
+    signedQuorumRestoredApprovalCount !== 2 ||
+    signedQuorumRestoredVerifiedCount !== 2 ||
+    signedQuorumApprovalCountAfterThird !== 3 ||
+    signedQuorumVerifiedCountAfterThird !== 2 ||
+    signedQuorumDiff.approvalsChanged !== true ||
+    JSON.stringify(signedQuorumDiff.approvalsAdded) !==
+      JSON.stringify([
+        { signerId: "mod-3", at: DEMO_SIGNED_QUORUM_NOW },
+      ]) ||
+    signedQuorumDiff.approvalsRemoved !== undefined ||
+    signedQuorumDiff.approvalsModified !== undefined
+  ) {
+    throw new Error(
+      "demo fixture broken: signed quorum snapshot does not match the hand-pinned contract (DEMO-117 driven to DISPUTED then arbitrated to APPROVED through the restored quorum under the verified-only gate; envelope exactly the pinned v1 snapshot with two verified approvals and a 64-hex MAC; flipping mod-2's verified flag refused with the pinned MAC-mismatch error; restored quorum reads 2 of 2 verified before the plain mod-3 claim brings it to 3 approvals with the verified count still 2; diff reports exactly the added mod-3 approval)",
+    );
+  }
+  lines.push(
+    "",
+    "Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):",
+    `  ${DEMO_SIGNED_QUORUM_TASK_ID}: 2-of-3 moderator quorum — mod-1 and mod-2 approved with Ed25519 signatures at ${DEMO_SIGNED_QUORUM_NOW} (verified: true; mod-2 with evidence "${DEMO_SIGNED_QUORUM_EVIDENCE}"); threshold 2 reached`,
+    `  exportSignedQuorumSnapshot(): v ${signedQuorumEnvelope.v}, mac ${signedQuorumEnvelope.mac.slice(0, 16)}… (64 lowercase hex chars, HMAC-SHA256 over the canonical snapshot under the demo secret — the secret is never printed or persisted), expiresAt ${signedQuorumEnvelope.expiresAt}, ${signedQuorumEnvelope.snapshot.approvals.length} approvals (${signedQuorumVerifiedApprovals} verified)`,
+    `  tampered envelope rejected: flipping mod-2's verified flag throws "${signedQuorumTamperedError}" — a rewritten snapshot fails before any snapshot parsing`,
+    `  after JSON round-trip + restoreSignedQuorumSnapshot(): hasQuorum ${signedQuorumRestoredHasQuorum}, approvalCount ${signedQuorumRestoredApprovalCount}, verifiedApprovalCount ${signedQuorumRestoredVerifiedCount} — the verified flags survived the restart because the MAC proves they were written by a holder of the secret`,
+    `  restored quorum: mod-3 approves (plain claim) -> approvalCount ${signedQuorumApprovalCountAfterThird}, verifiedApprovalCount still ${signedQuorumVerifiedCountAfterThird}; dispatchArbitration(..., "approve", { requireVerifiedApprovals: true }) -> ${signedQuorumArbitrationState} (history entries: ${signedQuorumTask.history.length})`,
+    `  diffQuorumSnapshots(exported, restored): approvalsChanged ${signedQuorumDiff.approvalsChanged}, approvalsAdded mod-3 at ${signedQuorumDiff.approvalsAdded?.[0]?.at} — the restored quorum's extra vote shows up as a diff, not a rewrite`,
+  );
+
+  return { task, historyChainVerified, tamperedChainVerified, tamperedPayoutAmount, overdueTask, overdueFound, disputeTask, webhook, webhookVerified, dedupeFirst, dedupeRedelivery, dedupeAfterTtl, dedupeProbeHasUnseen, dedupeProbeFirst, dedupeProbeStatsAfterRecord, dedupeProbeHasSeen, dedupeProbeStatsAfterHas, dedupeProbeHasAgain, dedupeProbeHasExpired, batchResults, batchVerified, fanoutResult, fanoutCalls, singleDeliveryEndpoint, singleDeliveryResult, singleDeliveryCalls, singleDeliveryBodyVerifies, onErrorTask, onErrorReports, onErrorProbeTask, dedupeSnapshotSource, dedupeSnapshotFirst, dedupeSnapshotDuplicate, dedupeSnapshot, dedupeSnapshotRestored, dedupeSnapshotStatsAfterRestore, dedupeSnapshotRestoredSeen, dedupeSnapshotRestoredUnseen, dedupeSnapshotTamperedError, dedupeSignedSnapshotSource, dedupeSignedSnapshotFirst, dedupeSignedSnapshotDuplicate, dedupeSignedSnapshot, dedupeSignedSnapshotTamperedError, dedupeSignedSnapshotRestored, dedupeSignedSnapshotStatsAfterRestore, dedupeSignedSnapshotHasSeen, dedupeSignedSnapshotHasUnseen, dedupeSignedSnapshotStatsAfterHas, dedupeSignedSnapshotRestoredSeen, dedupeSignedSnapshotRestoredUnseen, dedupeStatsDedupe, dedupeStatsOutcomes, dedupeStatsSnapshots, dedupeStatsAfterMutation, dedupeClearDedupe, dedupeClearEventId, dedupeClearOutcomes, dedupeClearStatsBefore, dedupeClearStatsAfterClear, dedupeClearStatsAfterReRecord, retryAfterDeliveryEndpoint, retryAfterDeliveryResult, retryAfterDeliveryCalls, retryAfterDeliverySleeps, retryAfterDeliveryBodyVerifies, rotationNewWebhook, rotationOldWebhook, rotationNewUnderRotation, rotationOldUnderRotation, rotationNewUnderOldOnly, rotationUnderUnrelatedList, rotationBothError, abortDeliveryEndpoint, abortPreResult, abortPreFetchCalls, abortWaitResult, abortWaitFetchCalls, abortWaitSleeps, freshnessWebhook, freshnessMaxAgeMs, freshnessMaxFutureSkewMs, freshnessWithinWindow, freshnessAtBoundary, freshnessBeyondWindow, freshnessBeyondWindowSignatureOnly, freshnessFutureBeyondSkew, requireEventIdWebhook, requireEventIdKeyedWithGate, requireEventIdKeyedWithoutGate, requireEventIdKeylessWithGate, requireEventIdKeylessWithoutGate, strictWebhook, strictFresh, strictStale, strictStaleSignatureOnly, strictKeyless, requirePayoutRefTask, requirePayoutRefError, requirePayoutRefStateAfterReject, requirePayoutRefHistoryLengthAfterReject, requirePayoutRefPayoutRef, requirePayoutRefDefaultTask, requirePayoutAmountDefaultTask, requirePayoutAmountTask, requirePayoutAmountError, requirePayoutAmountStateAfterReject, requirePayoutAmountHistoryLengthAfterReject, requirePayoutAmountPayoutAmount, requirePayoutAmountRestoredTask, requirePayoutAmountRestoredError, requireActorDefaultTask, requireActorTask, requireActorError, requireActorStateAfterReject, requireActorHistoryLengthAfterReject, requireActorRestoredTask, requireActorRestoredError, requireActorRestoredStateAfterReject, requireActorRestoredHistoryLengthAfterReject, idempotencyTask, idempotencyPublishKey, idempotencyDuplicateReturn, idempotencyHistoryLengthAfterDuplicate, idempotencyNotificationEvents, idempotencyCrossEventError, idempotencyStaleReturn, idempotencyHistoryLengthAfterRetries, idempotencyRetryTask, idempotencyFailedError, idempotencyRetryKey, auditSecretTask, auditSecretVerified, auditSecretWrongVerified, auditSecretTamperedVerified, auditSecretUnkeyedVerified, rolePolicyTask, rolePolicy: DEMO_ROLE_POLICY, rolePolicyPublishUnauthorizedError, rolePolicyPublishMissingActorError, rolePolicyStateAfterPublishRejects, rolePolicyHistoryLengthAfterPublishRejects, rolePolicyArbitrateUnauthorizedError, rolePolicyArbitrateMissingActorError, rolePolicyStateAfterArbitrateRejects, rolePolicyHistoryLengthAfterArbitrateRejects, rolePolicyDefaultTask, seededIdempotencyTask, seededIdempotencyKeys: DEMO_SEEDED_IDEMPOTENCY_KEYS, seededIdempotencySnapshotKeysAfterSeed, seededIdempotencyNoopReturn, seededIdempotencyStateAfterNoop, seededIdempotencyHistoryLengthAfterNoop, seededIdempotencyNotificationCountAfterNoop, seededIdempotencyNotificationEvents, seededIdempotencySnapshotKeysAfterFreshKeys, seededIdempotencyEmptySeedError, seededIdempotencyDefaultTask, seededIdempotencyDefaultSnapshotKeys, timeoutDeliveryEndpoint, timeoutDeliveryTimeoutMs, timeoutDeliveryResult, timeoutDeliveryFetchCalls, timeoutDeliveryInvalidError, timeoutDeliveryInvalidFetchCalls, timeoutDeliveryLooseResult, timeoutDeliveryLooseFetchCalls, fanoutTimeoutCallTimeoutMs, fanoutTimeoutOverrideMs, fanoutTimeoutResult, fanoutTimeoutHangFetchCalls, fanoutTimeoutFastFetchCalls, fanoutTimeoutInvalidResult, fanoutTimeoutInvalidFetchCalls, fanoutTimeoutPlainResult, fanoutLimitsMaxEndpoints, fanoutLimitsOverallDeadlineMs, fanoutLimitsOverCapError, fanoutLimitsOverCapFetchCalls, fanoutLimitsDeadlineResult, fanoutLimitsDeadlineFetchCalls, fanoutConcurrencyMaxConcurrency, fanoutConcurrencyPeak, fanoutConcurrencyResult, fanoutConcurrencyFetchCalls, fanoutConcurrencyCallOrder, fanoutSerialPeak, fanoutSerialResult, fanoutSerialFetchCalls, fanoutSerialCallOrder, expectedSeqTask, expectedSeqGuardedReturn, expectedSeqConflictTask, expectedSeqConflictError, expectedSeqConflictStateAfter, expectedSeqConflictHistoryLengthAfter, expectedSeqEmptyTask, expectedSeqEmptyReturn, expectedSeqIllegalTask, expectedSeqNegativeError, expectedSeqFractionError, expectedSeqUnguardedTask, expectedSeqUnguardedReturn, settlementGuardTask, settlementGuardConflictError, settlementGuardStateAfterConflict, settlementGuardHistoryLengthAfterConflict, settlementGuardWebhookRefusalError, settlementGuardPaidReturn, settlementGuardKey, settlementGuardWebhook, settlementGuardWebhookVerified, settlementGuardRepeatReturn, settlementGuardHistoryLengthAfterRepeat, patrolTasks, patrolStaleSelected, patrolStaleActionResults, patrolStaleNotifiedIds, patrolStaleConfigError, constructorGuardChecks, constructorGuardTask, historyImmutabilityChecks, retryAfterParsed, unreconciledTask, mismatchedTask, refNoAmountTask, quotedRejectedTask, unreconciledFound, mismatchedFound, settlementCompleteVerdicts, totalPaid, totalQuoted: totalQuotedValue, formatMinorUnitsCases, formatMinorUnitsTotal, minorUnitsConversion: { major: totalPaid, minor: minorUnitsMinor, roundTrip: minorUnitsRoundTrip }, minorUnitsFractionalError, parseMinorUnitsCases, parseMinorUnitsTotal, parseMinorUnitsQuotedTotal, parseMinorUnitsRejected, settlementSummaryBefore, settlementSummaryAfter, settlementSummaryDiff, settlementSummaryCorrectedTask, settlementSummaryRenderedBefore, settlementSummaryRenderedAfter, settlementSummaryCsv, settlementSummaryJson, settlementSummaryCsvRoundTrip, settlementSummaryCsvReRendered, settlementSummaryJsonRoundTrip, settlementSummaryJsonReRendered, settlementSummaryRejectedCsvError, subscriptionTask, subscriptionNotifications, subscriptionMatchesHistory, subscriptionCountAfterUnsubscribe, listenerCountTask, listenerCountTimeline, listenerCountKept, listenerCountDropped, staleDwellTasks, staleFound, staleExpiredFound, approachingTasks, approachingFound, approachingOverdueFound, nextSlaTasks, nextSlaNext, nextSlaTieTasks, nextSlaTieNext, nextTaskNext, actorFilterTasks, actorFilterModerator, actorFilterContributor, actorFilterOpenState, eventFilterTasks, eventFilterDisputed, eventFilterResubmitted, eventFilterExpired, combinedFilterTasks, combinedFilterReviewedRejected, combinedFilterReviewed, payoutRefTasks, payoutRefFound, payoutRefOtherFound, visitBudgetTask, visitBudgetCap: VISIT_BUDGET_CAP, visitBudgetError, visitBudgetStateAfterReject, visitBudgetHistoryLengthAfterReject, visitBudgetDefaultTask, visitBudgetDefaultResubmitRounds, remainingBudgetTask, remainingBudgetInitial, remainingBudgetInRejected, remainingBudgetAfterResubmit, remainingBudgetResubmitError, remainingBudgetStateAfterResubmitReject, remainingBudgetHistoryLengthAfterResubmitReject, remainingBudgetAfterDispute, remainingBudgetDisputeError, remainingBudgetStateAfterDisputeReject, remainingBudgetHistoryLengthAfterDisputeReject, remainingBudgetDefaultTask, remainingBudgetDefaultReadings, budgetUsedTask, budgetUsedInitial, budgetUsedInRejected, budgetUsedAfterResubmit, budgetUsedAfterResubmitRemaining, budgetUsedAfterDispute, budgetUsedDefaultTask, budgetUsedDefaultInitial, budgetUsedDefaultReadings, staleActionTasks, staleActionResults, expireExecutionTasks, expireExecutionFound, expireExecutionResults, expireExecutionEntryRefs, stuckBatchTasks, stuckBatchOverdue, stuckBatchStuck, stuckBatchExpirable, stuckBatchPartitionHolds, ndjsonText, replayedTask, replayDerivedState, stateAtTask, stateAtBeforeFirst, stateAtAtPublish, stateAtBetweenAcceptAndCapture, stateAtAtCapture, stateAtAfterCapture, stateAtFromHistoryAtCapture, stateAtInvalidError, allowedEventsByState, mainTaskAllowedEvents, parsedHistoryEntries, parsedHistoryMatchesMainPrefix, parsedHistoryInvalidRejected, parsedHistoryInvalidError, transitionTableJsonText, transitionTableEdges, stateDiagramText, stateDiagramEdgeCount, readmeDiagramInSync: readmeDiagramInSyncValue, snapshotJsonText, snapshotBytes, restoredTask, snapshotResubmitUsed, payoutMismatchDetail, payoutMismatchSettled, snapshotVersion, snapshotVersionFutureError, snapshotVersionRestoredState, noteLimitTask, noteLengthLimit, noteLimitBoundaryLength, noteLimitOverLength, noteLimitError, noteLimitStateAfter, noteLimitHistoryLengthAfter, overdueStandaloneTask, overdueStandaloneNoDeadlineTask, overdueStandaloneTerminalTask, overdueStandaloneDeadline, overdueStandaloneVerdicts, terminalByState, terminalStates, noOutEdgeStates, slaClearTask, slaClearDeadline, slaClearOtherDeadlines, slaClearOverdueBefore, slaClearOverdueAfterStateClear, slaClearAcceptedAfterStateClear, slaClearOthersAfterStateClear, slaClearAfterAllClear, idempotencyHeaderTask, idempotencyHeaderWebhook, idempotencyHeaderEventId, idempotencyHeaderFirst, idempotencyHeaderRetry, idempotencyHeaderCalls, idempotencyHeaderFirstResult, idempotencyHeaderRetryResult, idempotencyHeaderBodyVerifies, eventIdHeaderTask, eventIdHeaderWebhook, eventIdHeaderEventId, eventIdHeaderFirst, eventIdHeaderRetry, eventIdHeaderIdempotencyFirst, eventIdHeaderIdempotencyRetry, eventIdHeaderCalls, eventIdHeaderFirstResult, eventIdHeaderRetryResult, eventIdHeaderBodyVerifies, jitterTask, jitterWebhook, jitterEventId, jitterResult, jitterSleeps, jitterCalls, exactResult, exactSleeps, exactCalls, hintResult, hintSleeps, hintCalls, jitterBodyVerifies, watchdogReminderTasks, watchdogReminderSelected, watchdogReminderResults, watchdogReminderNotifiedIds, reconcileTasks, reconcileLedger, reconcileMatched, reconcileTaskOnly, reconcileLedgerOnly, reconcileAmountMismatch, reconcileUnreconciled, snapshotDiffTask, snapshotDiff, snapshotDiffIdentical, payoutAgingTasks, payoutAging: payoutAgingResult, outbox, outboxPendingAfterTwo, outboxDeadAfterTwo, outboxPendingAfterThree, outboxDeadAfterThree, outboxDeadWebhook, outboxRecoveredWebhook, outboxRecoveredDelivery, outboxDeadFetchCalls: outboxDeadCalls.length, outboxRecoveredFetchCalls: outboxRecoveredCalls.length, outboxPendingFinal, outboxDeadFinal, outboxRedriveDeadBefore, outboxRedrivePendingAfter, outboxRedriveDeadAfter, outboxRedrivePendingError, outboxRedriveDelivery, outboxRedriveFetchCalls: outboxRedriveCalls.length, outboxPendingAfterRedrive, outboxDeadAfterRedrive, outboxRetryOutbox, outboxRetrySummary, outboxRetryDeliverCalls, outboxRetryPendingAfterLive, outboxRetryDeadAfterLive, outboxRetryDryRunSummary, outboxRetryDryRunPendingAfter, outboxErrorTruncation, limitActorTask, limitActorError, limitActorStateAfterReject, limitActorHistoryLengthAfterReject, limitActorBoundaryState, limitActorBoundaryHistoryLength, limitEventIdError, limitEventIdWebhook, limitEventIdVerified, limitTaskIdError, limitTaskIdBoundaryTask, limitIdempotencyTask, limitIdempotencyError, limitIdempotencyStateAfterReject, limitIdempotencyHistoryLengthAfterReject, limitIdempotencyDuplicateReturn, limitIdempotencyHistoryLengthAfterDuplicate, exactPayoutTask, exactPayoutMismatchError, exactPayoutStateAfterReject, exactPayoutHistoryLengthAfterReject, exactPayoutOwedBefore, exactPayoutOwedAfterReject, exactPayoutOwedAfterExact, exactPayoutComplete, exactPayoutCompleteExact, exactPayoutDefaultTask, exactPayoutDefaultOwed, exactPayoutDefaultComplete, exactPayoutDefaultCompleteExact, payoutCapTask, payoutCap: DEMO_PAYOUT_CAP, payoutCapBelowAmount: DEMO_PAYOUT_CAP_BELOW, payoutCapRejectTask, payoutCapRejectError, payoutCapStateAfterReject, payoutCapHistoryLengthAfterReject, payoutCapBoundaryAmount: DEMO_PAYOUT_CAP, arbitrationEvidenceTask, arbitrationEvidenceMissingError, arbitrationEvidenceStateAfterReject, arbitrationEvidenceHistoryLengthAfterReject, arbitrationEvidenceRecorded, arbitrationEvidenceOtherEventTask, arbitrationEvidenceOtherEventError, arbitrationEvidenceOtherEventStateAfterReject, arbitrationEvidenceOtherEventHistoryLengthAfterReject, signedQuorumTask, signedQuorumEnvelope, signedQuorumRestored, signedQuorumTamperedError, signedQuorumDiff, lines };
 }
 
 async function main(): Promise<void> {

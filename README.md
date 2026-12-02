@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2425 tests, all local
+npm test   # 2427 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2221,7 +2221,7 @@ time — dispatch `actor`, webhook `eventId`, task `id`, dispatch
 257-character caller rejected with its verbatim error and the
 task left untouched, and then its exactly-256-character boundary
 accepted verbatim (the boundary key's same-key retry is still a
-no-op, so it still dedupes). The demo then shows an exact-payout gate segment: a task constructed with `requireExactPayout: true` refuses an underpaid `PAYOUT_COMPLETE` (5900 against a 6000 quote) with the verbatim mismatch error and no history residue, then settles exactly 6000 and reads `remainingOwed` as `{ quoted: 600000, paid: 600000, remaining: 0 }`; a gate-off control task settles the same underpayment into PAID, where `remainingOwed` still reports 10000 minor units outstanding and `isSettlementComplete(task, { exact: true })` reads `false` while the default reading reads `true`. The demo then shows a payout-amount cap segment: a task constructed with `maxPayoutAmount: 5000` settles 4000 below the cap into PAID, and a second task with the same cap has its 6000 settlement refused with the verbatim cap error and no history residue, then settles exactly 5000 — the boundary is inclusive. The demo closes with an arbitration evidence gate segment: a task constructed with `requireArbitrationEvidence: true` refuses an unevidenced `ARBITRATE_APPROVE` with the verbatim error and no history residue, then rules with evidence `review-notes#42` and records it verbatim on the audit entry; a gate-off probe task shows evidence on `PUBLISH` refused with the verbatim arbitration-only error. The ledger is process-local and records only — it never retries, and its
+no-op, so it still dedupes). The demo then shows an exact-payout gate segment: a task constructed with `requireExactPayout: true` refuses an underpaid `PAYOUT_COMPLETE` (5900 against a 6000 quote) with the verbatim mismatch error and no history residue, then settles exactly 6000 and reads `remainingOwed` as `{ quoted: 600000, paid: 600000, remaining: 0 }`; a gate-off control task settles the same underpayment into PAID, where `remainingOwed` still reports 10000 minor units outstanding and `isSettlementComplete(task, { exact: true })` reads `false` while the default reading reads `true`. The demo then shows a payout-amount cap segment: a task constructed with `maxPayoutAmount: 5000` settles 4000 below the cap into PAID, and a second task with the same cap has its 6000 settlement refused with the verbatim cap error and no history residue, then settles exactly 5000 — the boundary is inclusive. The demo then shows an arbitration evidence gate segment: a task constructed with `requireArbitrationEvidence: true` refuses an unevidenced `ARBITRATE_APPROVE` with the verbatim error and no history residue, then rules with evidence `review-notes#42` and records it verbatim on the audit entry; a gate-off probe task shows evidence on `PUBLISH` refused with the verbatim arbitration-only error. The demo closes with a signed quorum snapshot segment: a 2-of-3 moderator quorum collects two Ed25519-verified approvals (the second with evidence `review-notes#117`) under a fixed quorum clock, exports a signed envelope (`{ v: 1, snapshot, expiresAt, mac }`, HMAC-SHA256 under a fixed demo-only secret that is never printed) and is restored from it after a JSON round-trip — the restored quorum keeps counting (a plain third claim brings it to 3 of 3) and `dispatchArbitration` with `requireVerifiedApprovals: true` lands the ruling; a detached copy with one `verified` flag flipped is refused with the verbatim MAC-mismatch error, and `diffQuorumSnapshots` reports exactly the added third approval. The ledger is process-local and records only — it never retries, and its
 snapshot (`exportSnapshot()` / `PayoutWebhookOutbox.restore()`) is
 unsigned trusted configuration in the same posture as
 `PayoutEventDedupe.exportSnapshot()`: persist it where the webhook
@@ -3190,7 +3190,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2425 tests covering the happy path, reject→resubmit
+`npm test` runs 2427 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

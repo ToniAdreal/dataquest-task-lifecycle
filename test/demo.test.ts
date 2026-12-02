@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHmac, generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { strict as assert } from "node:assert";
@@ -82,6 +82,11 @@ import {
   DEMO_PATROL_UNMAPPED_REVIEW_AT,
   DEMO_PATROL_UNMAPPED_TASK_ID,
   DEMO_SEEDED_IDEMPOTENCY_KEYS,
+  DEMO_SIGNED_QUORUM_EVIDENCE,
+  DEMO_SIGNED_QUORUM_EXPIRES_AT,
+  DEMO_SIGNED_QUORUM_NOW,
+  DEMO_SIGNED_QUORUM_SECRET,
+  DEMO_SIGNED_QUORUM_TASK_ID,
   DEMO_WEBHOOK_EVENT_ID,
   DEMO_WEBHOOK_NOW,
   DEMO_WEBHOOK_SECRET,
@@ -100,8 +105,11 @@ import {
   TaskLifecycle,
   actOnStaleTasks,
   allowedEvents,
+  approvalStatement,
+  createQuorum,
   expireOverdueTasks,
   expiredTasks,
+  exportSignedQuorumSnapshot,
   formatMinorUnits,
   fromMinorUnits,
   historyFromNdjson,
@@ -121,6 +129,7 @@ import {
   renderTaskSettlements,
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
+  restoreSignedQuorumSnapshot,
   staleTasks,
   stateAtFromHistory,
   stateDiagram,
@@ -1357,11 +1366,19 @@ Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dis
 Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):
   DEMO-113 (constructed with requireArbitrationEvidence: true): ARBITRATE_APPROVE with no evidence -> rejected: "arbitration evidence required: dispatch("ARBITRATE_APPROVE") requires a non-empty evidence reference when requireArbitrationEvidence is enabled"; state after rejection: DISPUTED, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
   DEMO-113: ARBITRATE_APPROVE with evidence "review-notes#42" -> APPROVED; audit entry evidence -> "review-notes#42" (recorded verbatim on the ruling's history entry)
-  DEMO-114 (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got PUBLISH"; state after rejection: DRAFT, history entries: 0 (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`;
+  DEMO-114 (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "invalid dispatch options: evidence only allowed on ARBITRATE_APPROVE/ARBITRATE_REJECT events, got PUBLISH"; state after rejection: DRAFT, history entries: 0 (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)
+
+Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):
+  DEMO-117: 2-of-3 moderator quorum — mod-1 and mod-2 approved with Ed25519 signatures at <timestamp> (verified: true; mod-2 with evidence "review-notes#117"); threshold 2 reached
+  exportSignedQuorumSnapshot(): v 1, mac 3145099661050a86… (64 lowercase hex chars, HMAC-SHA256 over the canonical snapshot under the demo secret — the secret is never printed or persisted), expiresAt <timestamp>, 2 approvals (2 verified)
+  tampered envelope rejected: flipping mod-2's verified flag throws "Quorum: signed snapshot MAC mismatch: the snapshot was tampered with or the secret is wrong" — a rewritten snapshot fails before any snapshot parsing
+  after JSON round-trip + restoreSignedQuorumSnapshot(): hasQuorum true, approvalCount 2, verifiedApprovalCount 2 — the verified flags survived the restart because the MAC proves they were written by a holder of the secret
+  restored quorum: mod-3 approves (plain claim) -> approvalCount 3, verifiedApprovalCount still 2; dispatchArbitration(..., "approve", { requireVerifiedApprovals: true }) -> APPROVED (history entries: 8)
+  diffQuorumSnapshots(exported, restored): approvalsChanged true, approvalsAdded mod-3 at <timestamp> — the restored quorum's extra vote shows up as a diff, not a rewrite`;
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1179);
+  assert.equal(lines.length, 1187);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5220,7 +5237,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1179);
+  assert.equal(out.trimEnd().split("\n").length, 1187);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -13344,10 +13361,11 @@ test("demo shows the arbitration evidence gate segment in-process: an unevidence
   assert.equal(arbitrationEvidenceOtherEventTask.state, "DRAFT");
   assert.equal(arbitrationEvidenceOtherEventTask.history.length, 0);
 
-  // The segment closes the demo, after the payout-amount cap
-  // segment; its printed lines are pinned literals (every value
-  // is a fixed task id, evidence reference, or verbatim error,
-  // so no normalization is needed).
+  // The segment follows the payout-amount cap segment and is
+  // itself followed by the signed quorum snapshot segment; its
+  // printed lines are pinned literals (every value is a fixed
+  // task id, evidence reference, or verbatim error, so no
+  // normalization is needed).
   const header =
     "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):";
   const headerAt = text.indexOf(header);
@@ -13365,9 +13383,16 @@ test("demo shows the arbitration evidence gate segment in-process: an unevidence
   ]) {
     assert.ok(text.includes(line), `missing arbitration evidence line: ${line}`);
   }
+  assert.ok(
+    text.indexOf(
+      "Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):",
+    ) > headerAt,
+    "signed quorum snapshot segment must follow the arbitration evidence gate segment",
+  );
   assert.equal(
-    lines[lines.length - 1],
-    `  ${DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID} (requireArbitrationEvidence unset — the arbitration-only rule holds with the gate off too): PUBLISH with evidence -> rejected: "${arbitrationEvidenceOtherEventError}"; state after rejection: ${arbitrationEvidenceOtherEventStateAfterReject}, history entries: ${arbitrationEvidenceOtherEventHistoryLengthAfterReject} (evidence is only allowed on ARBITRATE_APPROVE / ARBITRATE_REJECT)`,
+    lines[lines.indexOf(header) + 4],
+    "",
+    "a blank line separates the arbitration evidence gate segment from the signed quorum snapshot segment",
   );
 });
 
@@ -13377,6 +13402,11 @@ test("demo arbitration evidence gate segment is deterministic: two runs print by
       ls.indexOf(
         "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
       ),
+      // The slice ends before the blank line that opens the
+      // signed quorum snapshot segment that now closes the demo.
+      ls.indexOf(
+        "Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):",
+      ) - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -13398,4 +13428,195 @@ test("demo arbitration evidence gate segment is deterministic: two runs print by
     a.arbitrationEvidenceOtherEventError,
     b.arbitrationEvidenceOtherEventError,
   );
+});
+
+test("demo shows the signed quorum snapshot segment in-process: a verified quorum survives a signed restart, gates the arbitration, and a forged flag is refused", async () => {
+  const {
+    signedQuorumTask,
+    signedQuorumEnvelope,
+    signedQuorumRestored,
+    signedQuorumTamperedError,
+    signedQuorumDiff,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // The task: driven to DISPUTED under fixed timestamps, then
+  // arbitrated to APPROVED through the restored quorum under
+  // the verified-only gate — the ruling entry is the last one.
+  assert.equal(signedQuorumTask.id, DEMO_SIGNED_QUORUM_TASK_ID);
+  assert.equal(signedQuorumTask.state, "APPROVED");
+  assert.equal(signedQuorumTask.history.length, 8);
+  assert.equal(
+    signedQuorumTask.history[signedQuorumTask.history.length - 1]?.event,
+    "ARBITRATE_APPROVE",
+  );
+  assert.equal(
+    signedQuorumTask.history[signedQuorumTask.history.length - 1]?.at,
+    DEMO_SIGNED_QUORUM_NOW,
+  );
+
+  // The envelope: v 1, a 64-hex MAC, the fixed expiry, and exactly
+  // the two verified approvals (mod-1 without evidence, mod-2
+  // with the pinned reference) — read back independently of the
+  // demo's own fields.
+  assert.equal(signedQuorumEnvelope.v, 1);
+  assert.match(signedQuorumEnvelope.mac, /^[0-9a-f]{64}$/);
+  assert.equal(
+    signedQuorumEnvelope.expiresAt,
+    DEMO_SIGNED_QUORUM_EXPIRES_AT,
+  );
+  assert.equal(signedQuorumEnvelope.snapshot.threshold, 2);
+  assert.deepEqual(signedQuorumEnvelope.snapshot.signers, [
+    "mod-1",
+    "mod-2",
+    "mod-3",
+  ]);
+  assert.deepEqual(signedQuorumEnvelope.snapshot.approvals, [
+    { signerId: "mod-1", at: DEMO_SIGNED_QUORUM_NOW, verified: true },
+    {
+      signerId: "mod-2",
+      at: DEMO_SIGNED_QUORUM_NOW,
+      evidence: DEMO_SIGNED_QUORUM_EVIDENCE,
+      verified: true,
+    },
+  ]);
+
+  // Independent re-export: a fresh quorum built here with its own
+  // generated keys, the same fixed clock / evidence / secret /
+  // expiry, exports the byte-identical envelope — the MAC covers
+  // the snapshot only, so no key or signature bytes leak into it
+  // and the demo output cannot vary between runs.
+  const reKeys = ["mod-1", "mod-2", "mod-3"].map(() =>
+    generateKeyPairSync("ed25519"),
+  );
+  const rePublicKeys: Record<string, import("node:crypto").KeyObject> = {};
+  const rePrivateKeys: Record<string, import("node:crypto").KeyObject> = {};
+  for (const [i, signerId] of ["mod-1", "mod-2", "mod-3"].entries()) {
+    rePublicKeys[signerId] = reKeys[i]!.publicKey;
+    rePrivateKeys[signerId] = reKeys[i]!.privateKey;
+  }
+  const reConfig = {
+    threshold: 2,
+    signers: ["mod-1", "mod-2", "mod-3"],
+    now: () => Date.parse(DEMO_SIGNED_QUORUM_NOW),
+    signerPublicKeys: rePublicKeys,
+  };
+  const reQuorum = createQuorum(reConfig);
+  reQuorum.approveSigned(
+    "mod-1",
+    sign(null, approvalStatement("mod-1"), rePrivateKeys["mod-1"]!),
+  );
+  reQuorum.approveSigned(
+    "mod-2",
+    sign(null, approvalStatement("mod-2"), rePrivateKeys["mod-2"]!),
+    DEMO_SIGNED_QUORUM_EVIDENCE,
+  );
+  assert.deepEqual(
+    exportSignedQuorumSnapshot(reQuorum, DEMO_SIGNED_QUORUM_SECRET, {
+      expiresAt: DEMO_SIGNED_QUORUM_EXPIRES_AT,
+    }),
+    signedQuorumEnvelope,
+  );
+
+  // Independent restore: the demo envelope restores under a
+  // fresh config (different keys — restore checks the MAC under
+  // the secret, never the signatures) with both verified votes
+  // counting, before the demo's own mod-3 claim.
+  const reRestored = restoreSignedQuorumSnapshot(
+    reConfig,
+    JSON.parse(JSON.stringify(signedQuorumEnvelope)) as unknown,
+    DEMO_SIGNED_QUORUM_SECRET,
+    { now: Date.parse(DEMO_SIGNED_QUORUM_NOW) },
+  );
+  assert.equal(reRestored.hasQuorum(), true);
+  assert.equal(reRestored.approvalCount(), 2);
+  assert.equal(reRestored.verifiedApprovalCount(), 2);
+
+  // The tampered copy: flipping mod-2's verified flag is refused
+  // with the verbatim MAC-mismatch error (built here from the
+  // documented wording, never read off the demo's own field).
+  assert.equal(
+    signedQuorumTamperedError,
+    "Quorum: signed snapshot MAC mismatch: the snapshot was tampered with or the secret is wrong",
+  );
+
+  // The restored quorum the demo kept: the plain mod-3 claim
+  // after the restore brought it to 3 approvals with the
+  // verified count still 2 — the mod-3 entry carries no flag.
+  assert.equal(signedQuorumRestored.hasQuorum(), true);
+  assert.equal(signedQuorumRestored.approvalCount(), 3);
+  assert.equal(signedQuorumRestored.verifiedApprovalCount(), 2);
+  assert.deepEqual(signedQuorumRestored.approvals(), [
+    "mod-1",
+    "mod-2",
+    "mod-3",
+  ]);
+  const mod3Entry = signedQuorumRestored
+    .approvalLog()
+    .find((entry) => entry.signerId === "mod-3");
+  assert.equal(mod3Entry?.at, DEMO_SIGNED_QUORUM_NOW);
+  assert.equal(mod3Entry?.verified, undefined);
+
+  // The diff: exactly the added mod-3 approval, nothing removed
+  // or modified — the restored quorum's extra vote shows up as
+  // a diff, not a rewrite.
+  assert.equal(signedQuorumDiff.approvalsChanged, true);
+  assert.deepEqual(signedQuorumDiff.approvalsAdded, [
+    { signerId: "mod-3", at: DEMO_SIGNED_QUORUM_NOW },
+  ]);
+  assert.equal(signedQuorumDiff.approvalsRemoved, undefined);
+  assert.equal(signedQuorumDiff.approvalsModified, undefined);
+
+  // The segment closes the demo, after the arbitration evidence
+  // gate segment; its printed lines are pinned literals (every
+  // value is a fixed task id, evidence reference, verbatim error,
+  // or the deterministic MAC prefix, so no normalization is
+  // needed).
+  const header =
+    "Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Arbitration evidence gate (requireArbitrationEvidence: an unevidenced ruling is refused at dispatch, and the evidence reference lands verbatim on the audit entry):",
+      ),
+    "signed quorum snapshot segment must follow the arbitration evidence gate segment",
+  );
+  for (const line of [
+    `  ${DEMO_SIGNED_QUORUM_TASK_ID}: 2-of-3 moderator quorum — mod-1 and mod-2 approved with Ed25519 signatures at ${DEMO_SIGNED_QUORUM_NOW} (verified: true; mod-2 with evidence "${DEMO_SIGNED_QUORUM_EVIDENCE}"); threshold 2 reached`,
+    `  exportSignedQuorumSnapshot(): v ${signedQuorumEnvelope.v}, mac ${signedQuorumEnvelope.mac.slice(0, 16)}… (64 lowercase hex chars, HMAC-SHA256 over the canonical snapshot under the demo secret — the secret is never printed or persisted), expiresAt ${signedQuorumEnvelope.expiresAt}, ${signedQuorumEnvelope.snapshot.approvals.length} approvals (2 verified)`,
+    `  tampered envelope rejected: flipping mod-2's verified flag throws "${signedQuorumTamperedError}" — a rewritten snapshot fails before any snapshot parsing`,
+    `  after JSON round-trip + restoreSignedQuorumSnapshot(): hasQuorum true, approvalCount 2, verifiedApprovalCount 2 — the verified flags survived the restart because the MAC proves they were written by a holder of the secret`,
+    `  restored quorum: mod-3 approves (plain claim) -> approvalCount 3, verifiedApprovalCount still 2; dispatchArbitration(..., "approve", { requireVerifiedApprovals: true }) -> ${signedQuorumTask.state} (history entries: ${signedQuorumTask.history.length})`,
+    `  diffQuorumSnapshots(exported, restored): approvalsChanged ${signedQuorumDiff.approvalsChanged}, approvalsAdded mod-3 at ${signedQuorumDiff.approvalsAdded?.[0]?.at} — the restored quorum's extra vote shows up as a diff, not a rewrite`,
+  ]) {
+    assert.ok(text.includes(line), `missing signed quorum line: ${line}`);
+  }
+  assert.equal(
+    lines[lines.length - 1],
+    `  diffQuorumSnapshots(exported, restored): approvalsChanged ${signedQuorumDiff.approvalsChanged}, approvalsAdded mod-3 at ${signedQuorumDiff.approvalsAdded?.[0]?.at} — the restored quorum's extra vote shows up as a diff, not a rewrite`,
+  );
+  // The demo secret never appears in the printed output.
+  assert.equal(text.includes(DEMO_SIGNED_QUORUM_SECRET), false);
+});
+
+test("demo signed quorum snapshot segment is deterministic: two runs print byte-identical signed quorum lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):",
+      ),
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + quorum votes + export + tamper + restore + ruling
+  // + diff; every value is a pinned literal or the
+  // deterministic MAC prefix, so no normalization is needed.
+  assert.equal(segA.length, 7);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.deepEqual(a.signedQuorumEnvelope, b.signedQuorumEnvelope);
+  assert.equal(a.signedQuorumTamperedError, b.signedQuorumTamperedError);
+  assert.deepEqual(a.signedQuorumDiff, b.signedQuorumDiff);
 });

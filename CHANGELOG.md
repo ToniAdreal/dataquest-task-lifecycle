@@ -11,6 +11,25 @@ change type; no entry describes a feature that is not in the history.
 
 ### Added
 
+- Signed quorum snapshot demo segment (2026-12-02, backlog #1539): the
+  `exportSignedQuorumSnapshot` / `restoreSignedQuorumSnapshot` /
+  `diffQuorumSnapshots` surface (#1527) now has a demo segment closing
+  the demo. DEMO-117 is driven to DISPUTED under fixed timestamps; a
+  2-of-3 moderator quorum collects two Ed25519-verified approvals
+  (mod-1, mod-2 — the second with evidence `review-notes#117`) under
+  a fixed quorum clock, exports a signed envelope under a fixed
+  demo-only secret with a fixed expiry, and is restored after a JSON
+  round-trip; the restored quorum keeps counting (a plain mod-3 claim
+  brings it to 3 of 3) and `dispatchArbitration` with
+  `requireVerifiedApprovals: true` lands the ruling in APPROVED. A
+  detached copy with mod-2's `verified` flag flipped is refused with
+  the pinned MAC-mismatch error, and `diffQuorumSnapshots` reports
+  exactly the added mod-3 approval. The moderator keys are generated
+  per run (demo-only); no key or signature bytes are printed or
+  stored in the snapshot, so the printed envelope is identical every
+  run — the demo tests re-export from a fresh quorum and assert the
+  envelopes are deep-equal. (2427 tests total.)
+
 - `dispatchArbitration` opt-in `requireVerifiedApprovals` gate (2026-12-02, backlog #1536, mirroring escrow-state-machine-ts #1525): `Quorum` gains the verified-only views `verifiedApprovalCount()` / `verifiedApprovals()` — the counted set filtered on `verified: true`, with the same expiry semantics as `hasQuorum()` (an expired verified vote stops counting exactly when it stops counting for `approvalCount()`; a plain claim never counts; an in-place upgrade via `approveSigned()` moves the signer into the view without a fresh timestamp; a revoke drops it). With `requireVerifiedApprovals: true`, the gate re-counts on verified votes only and a below-threshold verified count throws `arbitration requires quorum: <v>/<threshold> verified approvals` with the task untouched and the idempotency key unconsumed; a non-boolean value fails fast (`invalid dispatchArbitration: requireVerifiedApprovals must be a boolean, got …`), and a duck-typed quorum without the verified views fails closed instead of being trusted on its plain count. The flag is consumed by the gate and never forwarded to the dispatch (which rejects unknown option keys). Omitted / `false` keeps the historical behavior — verified and unverified approvals count identically. Divergence from escrow, documented in the code, README, and SECURITY.md: this port's unsigned restore keeps `verified: true` flags exactly as recorded (the plain snapshot is unauthenticated either way), so a restored quorum reads the restored verified count; the signed envelope preserves the flags the same way with the MAC proving they were written by a holder of the secret. A verified vote is signature authenticity, not arbitration fairness. (2425 tests total.)
 
 - Task settlements CSV/JSON parser fuzz (2026-12-02, backlog #1531):
