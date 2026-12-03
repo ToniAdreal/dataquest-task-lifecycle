@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2487 tests, all local
+npm test   # 2489 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -41,7 +41,11 @@ ARBITRATE_REJECT lands it back in REJECTED — not a terminal state; the demo
 sets `maxDisputes: 1` and uses 1 of the 1, while the library default is
 unlimited; every branch timestamp is a fixed literal), and finally the
 signed payout webhook for the settled task built from that history and
-verified with the demo secret, a receiver-side dedupe segment that
+verified with the demo secret, a public-key variant of the same webhook
+signed with Ed25519 under a fixed demo-only key (only the keyId is
+printed, never key material; the receiver verifies with the public key,
+a one-byte-tampered copy fails, and an unknown keyId fails closed
+through a keyResolver), a receiver-side dedupe segment that
 feeds the webhook's `eventId` through a `PayoutEventDedupe` under an
 injected fixed clock (the first delivery is booked, a redelivery of
 the same `eventId` is skipped as a duplicate, and the same id is
@@ -3277,7 +3281,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2487 tests covering the happy path, reject→resubmit
+`npm test` runs 2489 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

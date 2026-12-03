@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHmac, generateKeyPairSync, sign } from "node:crypto";
+import { createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { strict as assert } from "node:assert";
@@ -81,6 +81,10 @@ import {
   DEMO_REMINDER_TERMINAL_TASK_ID,
   DEMO_PATROL_UNMAPPED_REVIEW_AT,
   DEMO_PATROL_UNMAPPED_TASK_ID,
+  DEMO_PAYOUT_WEBHOOK_ED25519_EVENT_ID,
+  DEMO_PAYOUT_WEBHOOK_ED25519_KEY_ID,
+  DEMO_PAYOUT_WEBHOOK_ED25519_NOW,
+  DEMO_PAYOUT_WEBHOOK_ED25519_SEED,
   DEMO_SEEDED_IDEMPOTENCY_KEYS,
   DEMO_SIGNED_QUORUM_EVIDENCE,
   DEMO_SIGNED_QUORUM_EXPIRES_AT,
@@ -272,6 +276,13 @@ Payout webhook (signed PAYOUT_COMPLETE notification):
   eventId:      evt_demo_main_webhook_001
   signature:    sha256=<signature>
   verifyPayoutWebhook: ok
+
+Payout webhook, Ed25519 public-key path (signed PAYOUT_COMPLETE notification):
+  keyId:       demo-ed25519-key-001 (sent as the X-Key-Id header)
+  signature:   ed25519=8XMX2LNr4fk7pH2n…
+  verifyPayoutWebhook with publicKey: ok
+  tampered payload (payoutAmount 10098.5 -> 10099.5, one byte of the signed body): verifyPayoutWebhook: false
+  unknown keyId via keyResolver: verifyPayoutWebhook: false (fail-closed)
 
 Receiver-side dedupe (PayoutEventDedupe on the webhook's eventId):
   dedupe ttl: 60000 ms (demo policy; the library default is 3600000 ms) — clock injected and fixed at <timestamp>
@@ -1380,7 +1391,7 @@ Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1189);
+  assert.equal(lines.length, 1196);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -1547,6 +1558,129 @@ test("demo builds the payout webhook from the settled task and verifies it (stru
     "payout webhook section must follow the SLA branch",
   );
   assert.match(text, /verifyPayoutWebhook: ok/);
+});
+
+test("demo shows the Ed25519 public-key payout webhook segment: keyId travels, public key verifies, tamper and unknown keyId fail closed (structured)", async () => {
+  const {
+    ed25519Webhook,
+    ed25519WebhookVerified,
+    ed25519WebhookTamperedVerified,
+    ed25519WebhookWrongKeyIdVerified,
+    lines,
+  } = await runDemo();
+  const { payload, signature, keyId } = ed25519Webhook;
+
+  // Payload fields derive from the same PAYOUT_COMPLETE audit entry
+  // as the HMAC webhook — only `at` / `eventId` differ (the
+  // segment's own pinned literals), so the payload — and the
+  // signature over it — is identical on every run.
+  assert.equal(keyId, DEMO_PAYOUT_WEBHOOK_ED25519_KEY_ID);
+  assert.equal(payload.event, "PAYOUT_COMPLETE");
+  assert.equal(payload.taskId, "DEMO-001");
+  assert.equal(payload.payoutRef, "xfer-88f2");
+  assert.equal(payload.payoutAmount, 10098.5);
+  assert.equal(payload.at, DEMO_PAYOUT_WEBHOOK_ED25519_NOW);
+  assert.equal(payload.eventId, DEMO_PAYOUT_WEBHOOK_ED25519_EVENT_ID);
+  assert.match(signature, /^ed25519=[A-Za-z0-9+/]{86}==$/);
+  // The demo's own receiver-side checks: the public key verifies,
+  // the one-byte-tampered copy does not, and an unknown keyId
+  // fails closed through the resolver.
+  assert.equal(ed25519WebhookVerified, true);
+  assert.equal(ed25519WebhookTamperedVerified, false);
+  assert.equal(ed25519WebhookWrongKeyIdVerified, false);
+  // An independent re-derivation of the demo key pair from the
+  // published seed agrees, and the printed signature prefix is
+  // the live signature's first 16 base64 characters — the demo
+  // segment is not self-certifying.
+  const privateKey = createPrivateKey({
+    key: Buffer.concat([
+      Buffer.from("302e020100300506032b657004220420", "hex"),
+      Buffer.from(DEMO_PAYOUT_WEBHOOK_ED25519_SEED, "utf8"),
+    ]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const publicKey = createPublicKey(privateKey);
+  assert.equal(
+    verifyPayoutWebhook(payload, signature, undefined, { publicKey }),
+    true,
+  );
+  assert.equal(
+    verifyPayoutWebhook(
+      { ...payload, payoutAmount: 10099.5 },
+      signature,
+      undefined,
+      { publicKey },
+    ),
+    false,
+  );
+  assert.equal(
+    verifyPayoutWebhook(payload, signature, undefined, {
+      keyResolver: (id) =>
+        id === DEMO_PAYOUT_WEBHOOK_ED25519_KEY_ID ? publicKey : undefined,
+      keyId: "demo-unknown-key-999",
+    }),
+    false,
+  );
+  // The segment is printed after the HMAC webhook section and
+  // before the dedupe segment, with the printed lines verbatim
+  // (the keyId travels as the X-Key-Id header; only the signature
+  // prefix is printed, marked with an ellipsis).
+  const text = lines.join("\n");
+  const segAt = text.indexOf(
+    "Payout webhook, Ed25519 public-key path (signed PAYOUT_COMPLETE notification):",
+  );
+  assert.ok(
+    segAt > text.indexOf("Payout webhook (signed PAYOUT_COMPLETE notification):"),
+    "Ed25519 segment must follow the HMAC webhook section",
+  );
+  assert.ok(
+    text.indexOf("Receiver-side dedupe (PayoutEventDedupe on the webhook's eventId):") >
+      segAt,
+    "dedupe segment must follow the Ed25519 segment",
+  );
+  assert.match(text, /keyId:       demo-ed25519-key-001 \(sent as the X-Key-Id header\)/);
+  assert.ok(text.includes(`signature:   ${signature.slice(0, 24)}…`));
+  assert.match(text, /verifyPayoutWebhook with publicKey: ok/);
+  assert.match(
+    text,
+    /tampered payload \(payoutAmount 10098\.5 -> 10099\.5, one byte of the signed body\): verifyPayoutWebhook: false/,
+  );
+  assert.match(
+    text,
+    /unknown keyId via keyResolver: verifyPayoutWebhook: false \(fail-closed\)/,
+  );
+});
+
+test("demo Ed25519 webhook segment is deterministic: two runs print byte-identical segment lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Payout webhook, Ed25519 public-key path (signed PAYOUT_COMPLETE notification):",
+      ) - 1,
+      ls.indexOf("Receiver-side dedupe (PayoutEventDedupe on the webhook's eventId):") - 1,
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  // Blank line + header + 5 printed lines; the key pair is
+  // derived from the fixed demo seed, so the signature prefix is
+  // a fixed literal too — no normalization is needed.
+  const segA = segment(a.lines);
+  assert.equal(segA.length, 7);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.equal(a.ed25519Webhook.signature, b.ed25519Webhook.signature);
+  assert.deepEqual(
+    [
+      a.ed25519WebhookVerified,
+      a.ed25519WebhookTamperedVerified,
+      a.ed25519WebhookWrongKeyIdVerified,
+    ],
+    [
+      b.ed25519WebhookVerified,
+      b.ed25519WebhookTamperedVerified,
+      b.ed25519WebhookWrongKeyIdVerified,
+    ],
+  );
 });
 
 test("demo shows the receiver-side dedupe segment in-process: first delivery booked, redelivery skipped, same id accepted again after the TTL", async () => {
@@ -5242,7 +5376,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1189);
+  assert.equal(out.trimEnd().split("\n").length, 1196);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
