@@ -1363,7 +1363,13 @@ export function verifyPayoutWebhook(
   // `sha256=<hex>` is the HMAC path, `ed25519=<base64>` the
   // Ed25519 path. Anything else is malformed and fails closed as
   // `false` before the body is even canonicalized — a hostile input
-  // can never turn verification into an unhandled exception.
+  // can never turn verification into an unhandled exception. A
+  // non-string signature is hostile input, not a signature: a
+  // `Symbol` throws inside `RegExp.exec` (its ToString coercion)
+  // and an object with a throwing `toString` escapes the same way,
+  // so reject before any regex work (backlog #1556 — the same hole
+  // escrow #1552 fixed in `verifySettlementWebhook`).
+  if (typeof signature !== "string") return false;
   const hmacMatch = /^sha256=([0-9a-f]{64})$/.exec(signature);
   const edMatch = /^ed25519=([A-Za-z0-9+/]+={0,2})$/.exec(signature);
   if (hmacMatch === null && edMatch === null) return false;
@@ -1567,7 +1573,12 @@ function payloadHasEventId(body: string | PayoutWebhookPayload): boolean {
     // it before anything else. Same for null/numbers.
     eventId = (parsed as { eventId?: unknown } | null)?.eventId;
   } else {
-    eventId = body.eventId;
+    // A `null` body canonicalizes to the string `"null"` (by design),
+    // so a legitimately signed `"null"` body reaches this gate: read
+    // through `?.` exactly like the string path, or the read throws a
+    // bare `TypeError` instead of failing closed (backlog #1556 — the
+    // same hole escrow #1552 fixed with `?.` reads).
+    eventId = (body as { eventId?: unknown } | null)?.eventId;
   }
   return typeof eventId === "string" && eventId.length > 0;
 }
@@ -1602,7 +1613,11 @@ function payloadFreshEnough(
     // below rejects it before Date.parse ever sees it. Same for null.
     at = (parsed as { at?: unknown } | null)?.at;
   } else {
-    at = body.at;
+    // A `null` body canonicalizes to `"null"` and can reach this gate
+    // with a valid signature: read through `?.` exactly like the
+    // string path, or the read throws a bare `TypeError` instead of
+    // failing closed (backlog #1556).
+    at = (body as { at?: unknown } | null)?.at;
   }
   const atMs = typeof at === "string" ? Date.parse(at) : Number.NaN;
   if (Number.isNaN(atMs)) return false;
