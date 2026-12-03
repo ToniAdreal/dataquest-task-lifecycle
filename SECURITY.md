@@ -103,7 +103,12 @@ and verification for the opt-in public-key payout webhook path
   true` — but a verified vote proves only that the holder of the
   registered key signed that statement, not that the key belongs to
   the person the signer id names, and not that the arbitration is
-  fair. A revoked verified vote can be re-approved by re-presenting
+  fair. `:` is a reserved separator in the canonical statement, so
+  signer ids and statement contexts containing it are rejected at
+  construction and at the mint point — otherwise two different
+  (signer, context) pairs could mint byte-identical statements and
+  one signature could be re-read as another signer's vote in another
+  arbitration. A revoked verified vote can be re-approved by re-presenting
   the same signature: this port keeps no revoked-signature tombstone
   (Ed25519 signatures are deterministic). The quorum snapshot is
   likewise unauthenticated plain JSON: a `verified: true` flag in it

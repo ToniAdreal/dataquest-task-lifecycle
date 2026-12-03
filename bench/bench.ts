@@ -8979,7 +8979,7 @@ checkSignedQuorumToThreshold("fixture");
   const quorum = createQuorum(quorumConfig());
   const forged = sign(
     null,
-    approvalStatement("mod-1", "task-other:approve"),
+    approvalStatement("mod-1", "task-other-approve"),
     QUORUM_PRIVATE_KEYS["mod-1"]!,
   );
   let threw: unknown = null;

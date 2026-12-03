@@ -136,8 +136,8 @@ test("approvalStatement pins the exact canonical bytes", () => {
     "dataquest-quorum:approve:mod-1",
   );
   assert.equal(
-    approvalStatement("mod-1", "task-042:approve").toString("utf8"),
-    "dataquest-quorum:approve:mod-1:task-042:approve",
+    approvalStatement("mod-1", "task-042-approve").toString("utf8"),
+    "dataquest-quorum:approve:mod-1:task-042-approve",
   );
   assert.notEqual(
     approvalStatement("mod-1").toString("utf8"),
@@ -657,7 +657,7 @@ test("cross-repo replay: an escrow-domain signature is rejected here", () => {
 });
 
 test("statementContext binds the signature to one arbitration", () => {
-  const context = "task-042:approve";
+  const context = "task-042-approve";
   const { quorum, keys } = keyedQuorum(
     1,
     ["mod-1"],
@@ -674,7 +674,7 @@ test("statementContext binds the signature to one arbitration", () => {
     () =>
       quorum.approveSigned(
         "mod-1",
-        signApproval(pair, "mod-1", "task-043:approve"),
+        signApproval(pair, "mod-1", "task-043-approve"),
       ),
     /quorum signature verification failed for signer "mod-1"/,
   );

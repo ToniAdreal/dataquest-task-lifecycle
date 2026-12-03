@@ -399,13 +399,13 @@ describe("ARBITRATE_SPLIT dispatch (backlog #1541)", () => {
         "mod-1": keys[0]!.publicKey,
         "mod-2": keys[1]!.publicKey,
       },
-      statementContext: "task-042:split",
+      statementContext: "task-042-split",
     });
     // A vote minted for the approve outcome does not verify under a
     // split-scoped quorum: no cross-outcome replay.
     const approveMinted = sign(
       null,
-      approvalStatement("mod-1", "task-042:approve"),
+      approvalStatement("mod-1", "task-042-approve"),
       keys[0]!.privateKey,
     );
     assert.throws(
@@ -417,7 +417,7 @@ describe("ARBITRATE_SPLIT dispatch (backlog #1541)", () => {
     for (const [i, signer] of ["mod-1", "mod-2"].entries()) {
       const sig = sign(
         null,
-        approvalStatement(signer, "task-042:split"),
+        approvalStatement(signer, "task-042-split"),
         keys[i]!.privateKey,
       );
       q.approveSigned(signer, sig);

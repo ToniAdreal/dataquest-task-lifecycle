@@ -191,7 +191,7 @@ const OUTCOME_EVENTS = {
  * has no structured `statementScope` — votes are bound to one
  * arbitration through the `statementContext` string (see
  * `src/quorum.ts`): configure the quorum with e.g.
- * `"task-042:split"` and a signature minted under `"task-042:approve"`
+ * `"task-042-split"` and a signature minted under `"task-042-approve"`
  * fails verification under it, so a vote minted for a full approval
  * cannot be replayed as a vote for a split (and vice versa). The
  * context is caller configuration, not something this function can

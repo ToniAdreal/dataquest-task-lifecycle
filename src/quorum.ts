@@ -137,7 +137,7 @@ export interface QuorumConfig {
    * (mirroring escrow-state-machine-ts's `statementContext`): a
    * caller-chosen label for the arbitration this quorum is
    * collecting votes for — e.g. a task id, an outcome, or a round,
-   * such as `"task-042:approve"`. When set, the canonical statement
+   * such as `"task-042-approve"`. When set, the canonical statement
    * becomes `dataquest-quorum:approve:<signerId>:<statementContext>`
    * (see {@link approvalStatement}), and `approveSigned()` verifies
    * against that context-bound statement only: a signature minted
@@ -150,7 +150,13 @@ export interface QuorumConfig {
    *
    * Must be a non-empty string of at most {@link MAX_ACTOR_LENGTH}
    * characters (256) when present — the same cap as signer ids,
-   * because the context is stamped verbatim into signed bytes. The
+   * because the context is stamped verbatim into signed bytes. `:` is
+   * a reserved separator in the canonical statement, so a signer id
+   * or a context containing it is rejected outright (see
+   * {@link approvalStatement}): without that bar, `mod-1` + `x:y`
+   * and `mod-1:x` + `y` would mint byte-identical statements and one
+   * signature could be re-read as another signer's vote in another
+   * arbitration. The
    * context is configuration, not snapshot data: snapshots do not
    * carry it, so a restored quorum verifies new signatures under
    * the *restoring* config's context, while previously recorded
@@ -272,7 +278,7 @@ export interface Quorum {
    * quorum it was collected for — use one quorum per arbitration
    * (the `dispatchArbitration` pattern) so a vote cannot be
    * replayed across arbitrations. Configure `statementContext`
-   * (e.g. `"task-042:approve"`) when the same signer keys vote in
+   * (e.g. `"task-042-approve"`) when the same signer keys vote in
    * more than one arbitration, and the statement itself carries the
    * binding. `evidence` is accepted with the same caller-asserted
    * meaning as the evidence reference on task history entries.
@@ -433,6 +439,17 @@ const QUORUM_CONFIG_FIELDS = new Set([
  * empty, or overlong context throws
  * `invalid approval statement: statementContext must be …` instead
  * of being minted into a statement that could never verify.
+ *
+ * Separator guard: `:` is the reserved field separator of the
+ * canonical statement, so neither `signerId` nor `statementContext`
+ * may contain it — a `:` inside either field would let two different
+ * (signer, context) pairs mint byte-identical statements
+ * (`mod-1` + `x:y` and `mod-1:x` + `y` both read
+ * `dataquest-quorum:approve:mod-1:x:y`), and one signature could
+ * then be re-read as another signer's vote in another arbitration.
+ * A `:` throws `invalid approval statement: … must not contain ":"`
+ * instead of being minted. Legitimate ids and contexts use `-` or
+ * `_` as their separator (e.g. `task-042-approve`).
  */
 export function approvalStatement(
   signerId: string,
@@ -446,6 +463,10 @@ export function approvalStatement(
     throw new Error(
       `invalid approval statement: signerId must be a non-empty string of at most ${MAX_ACTOR_LENGTH} characters, got ${JSON.stringify(signerId)}`,
     );
+  if (signerId.includes(":"))
+    throw new Error(
+      `invalid approval statement: signerId must not contain ":", got ${JSON.stringify(signerId)}`,
+    );
   if (
     statementContext !== undefined &&
     (typeof statementContext !== "string" ||
@@ -454,6 +475,10 @@ export function approvalStatement(
   )
     throw new Error(
       `invalid approval statement: statementContext must be a non-empty string of at most ${MAX_ACTOR_LENGTH} characters, got ${JSON.stringify(statementContext)}`,
+    );
+  if (statementContext !== undefined && statementContext.includes(":"))
+    throw new Error(
+      `invalid approval statement: statementContext must not contain ":", got ${JSON.stringify(statementContext)}`,
     );
   const parts = [`dataquest-quorum:approve:${signerId}`];
   if (statementContext !== undefined) parts.push(statementContext);
@@ -516,6 +541,10 @@ function assertValidConfig(config: QuorumConfig): void {
       throw new Error(
         `quorum signer id must be at most ${MAX_ACTOR_LENGTH} characters, got ${s.length}`,
       );
+    if (s.includes(":"))
+      throw new Error(
+        `quorum signer id must not contain ":", got ${JSON.stringify(s)}`,
+      );
     if (seen.has(s))
       throw new Error(`quorum signer id duplicated: ${JSON.stringify(s)}`);
     seen.add(s);
@@ -545,6 +574,10 @@ function assertValidConfig(config: QuorumConfig): void {
   )
     throw new Error(
       `quorum statementContext must be a non-empty string of at most ${MAX_ACTOR_LENGTH} characters, got ${JSON.stringify(statementContext)}`,
+    );
+  if (statementContext !== undefined && statementContext.includes(":"))
+    throw new Error(
+      `quorum statementContext must not contain ":", got ${JSON.stringify(statementContext)}`,
     );
   if (signerPublicKeys !== undefined) {
     if (

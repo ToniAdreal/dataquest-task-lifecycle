@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2489 tests, all local
+npm test   # 2499 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2991,9 +2991,16 @@ exported from the entry point) and marks the entry `verified: true`
 in the log and the snapshot. The statement domain is deliberately
 `dataquest-quorum`, not escrow-state-machine-ts's `escrow-quorum`,
 so a signature minted for an escrow quorum cannot verify here. An
-optional `statementContext` (e.g. `"task-042:approve"`) binds the
+optional `statementContext` (e.g. `"task-042-approve"`) binds the
 signature to one arbitration: a signature minted without it, or
 under a different context, fails verification and records nothing.
+`:` is a reserved separator in the canonical statement, so a signer
+id or a context containing it is rejected at construction and at
+the mint point (`invalid approval statement: … must not contain
+":"`): without that bar, `mod-1` + `x:y` and `mod-1:x` + `y` would
+mint byte-identical statements and one signature could be re-read
+as another signer's vote in another arbitration. Use `-` or `_`
+inside ids and contexts instead.
 A failed verification throws `quorum signature verification failed
 for signer "<id>"` and records nothing; calling `approveSigned` for
 a signer with no registered key throws. Keys are configuration, not
@@ -3067,9 +3074,9 @@ same shape under the `splitCents` name; `splitCents` on any other
 event is rejected up front.
 
 The split is scoped to the arbitration through `statementContext`:
-a signed vote minted under `"task-042:split"` verifies only for a
+a signed vote minted under `"task-042-split"` verifies only for a
 split ruling on that task, and a vote minted under
-`"task-042:approve"` fails verification under it (`quorum signature
+`"task-042-approve"` fails verification under it (`quorum signature
 verification failed for signer "mod-1"`). Note the deviation from
 the escrow port's premise: this repo's quorum has no structured
 `statementScope` field — only the `statementContext` string — so
@@ -3281,7 +3288,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2489 tests covering the happy path, reject→resubmit
+`npm test` runs 2499 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

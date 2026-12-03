@@ -652,6 +652,8 @@ change type; no entry describes a feature that is not in the history.
 
 ### Fixed
 
+- `approvalStatement` separator ambiguity (2026-12-03, backlog #1558): the canonical statement joins its fields with `:` (`dataquest-quorum:approve:<signerId>[:<statementContext>]`), but neither field was checked for `:` — `mod-1` + `x:y` and `mod-1:x` + `y` minted byte-identical statements, so one signature could be re-read as another signer's vote in another arbitration. `:` is now a reserved separator: `approvalStatement` throws `invalid approval statement: … must not contain ":"` for a `:` in either field, `createQuorum` fails fast at construction on a `:` signer id or `statementContext`, and `restoreQuorum` inherits the same bar through the restoring config; `approveSigned` reaches the same guard through `approvalStatement`. Legal statements are byte-identical (existing `task-042:approve` / `task-042:split` fixtures and docs move to `task-042-approve` / `task-042-split`). `test/approvalStatementSeparator.test.ts` (10 cases) pins both collision pairs refused, `:` at start/end/repeated, byte-identical legal statements (spaces, Unicode, `-`/`_` separators), the config-time and restore-time rejections, and the unchanged legal happy path. Mutation check: neutralizing the guard in an isolated copy turns the new tests red (scratch deleted). (2499 tests total.)
+
 - `parsePayoutRetryAfter` now clamps its returned delay to the Node
   timer ceiling (2026-11-29, backlog #1471): a delay-seconds hint
   such as `"999999999999999999999"` used to parse to 1e21 ms with no
