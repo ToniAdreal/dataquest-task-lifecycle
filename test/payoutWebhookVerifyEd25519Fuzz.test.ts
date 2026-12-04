@@ -498,10 +498,9 @@ function malformedCred(rand: Rand): MalformedCred {
   const { pick } = makePicker(rand);
   return pick([
     { secret: SECRET, opts: { publicKey: KEY1.publicKey } },
-    {
-      secret: undefined,
-      opts: { secrets: [SECRET], keyResolver: goodResolver, keyId: "key-1" },
-    },
+    // `{ secrets, keyResolver, keyId }` is NOT malformed: since
+    // backlog #1575 it is the dual-credential migration shape
+    // (see test/verifyPayoutWebhookDualCredential.test.ts).
     {
       secret: undefined,
       opts: { publicKey: KEY1.publicKey, keyResolver: goodResolver, keyId: "key-1" },
@@ -1252,12 +1251,9 @@ test("malformed credential options throw the pinned configuration error", () => 
   const cases: Array<[unknown, unknown, RegExp, boolean?]> = [
     // [secret, opts, pattern, strictAlsoThrows]
     [SECRET, { publicKey: KEY1.publicKey }, /pass either a secret .* or a public key/, true],
-    [
-      undefined,
-      { secrets: [SECRET], keyResolver: goodResolver, keyId: "key-1" },
-      /pass either a secret .* or a public key/,
-      true,
-    ],
+    // `{ secrets, keyResolver, keyId }` is NOT in this list: since
+    // backlog #1575 it is the dual-credential migration shape
+    // (see test/verifyPayoutWebhookDualCredential.test.ts).
     [
       undefined,
       { publicKey: KEY1.publicKey, keyResolver: goodResolver, keyId: "key-1" },

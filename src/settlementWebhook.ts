@@ -1031,6 +1031,14 @@ export interface VerifyPayoutWebhookOptions {
    * `maxAgeMs` window, when also set, is still enforced after the
    * signature matches. How long the old secret stays in the list — the
    * rotation window length — is the caller's policy, not this library's.
+   *
+   * Dual credentials (backlog #1575): `secrets` composes with one
+   * Ed25519 shape — `{ secrets, publicKey }` or
+   * `{ secrets, keyResolver, keyId }` — for an HMAC → Ed25519
+   * migration window, so a receiver can accept either scheme in a
+   * single call. The positional `secret` does not compose: pairing
+   * it with an Ed25519 shape is still a configuration error (see
+   * {@link verifyPayoutWebhook}).
    */
   secrets?: (string | Buffer)[];
   /**
@@ -1091,11 +1099,14 @@ export interface VerifyPayoutWebhookOptions {
    * Opt-in Ed25519 public key for the public-key verification path
    * (backlog #1547): a single `KeyObject` holding an Ed25519 *public*
    * key, used when the signature is `ed25519=<base64>`. Mutually
-   * exclusive with the positional `secret` / `secrets` (pass one
-   * credential shape or the other, never both) and with `keyResolver`
-   * (a single key needs no lookup). A non-KeyObject value, or a key
-   * that is not an Ed25519 public key, is a caller configuration
-   * error and throws. The key is never logged or serialized anywhere.
+   * exclusive with the positional `secret` (pass one or the other,
+   * never both — see {@link verifyPayoutWebhook}) and with
+   * `keyResolver` (a single key needs no lookup), but composable
+   * with `secrets` as the dual-credential migration shape
+   * `{ secrets, publicKey }` (backlog #1575). A non-KeyObject value,
+   * or a key that is not an Ed25519 public key, is a caller
+   * configuration error and throws. The key is never logged or
+   * serialized anywhere.
    */
   publicKey?: KeyObject;
   /**
@@ -1108,9 +1119,11 @@ export interface VerifyPayoutWebhookOptions {
    * `publicKey` (a non-KeyObject or non-Ed25519-public return fails
    * closed as `false`, because the resolver is untrusted input, not
    * caller configuration — unlike `publicKey` itself, which throws).
-   * Mutually exclusive with `publicKey` and with the HMAC secret
-   * shapes. A non-function value is a caller configuration error
-   * and throws.
+   * Mutually exclusive with `publicKey` and with the positional
+   * `secret` (pass one or the other, never both), but composable
+   * with `secrets` as the dual-credential migration shape
+   * `{ secrets, keyResolver, keyId }` (backlog #1575). A non-function
+   * value is a caller configuration error and throws.
    */
   keyResolver?: (keyId: string) => KeyObject | undefined;
   /**
@@ -1136,7 +1149,12 @@ export interface VerifyPayoutWebhookOptions {
  * signature's prefix selects the path — a scheme/credential mismatch
  * (an `ed25519=` signature with only an HMAC secret, or a `sha256=`
  * signature with only a public key) fails closed as `false` — and
- * an unknown `keyId` fails closed the same way, never throwing.
+ * an unknown `keyId` fails closed the same way, never throwing. In a
+ * dual-credential call (below) the prefix still selects the single
+ * path attempted: a `sha256=` signature is tried only against the
+ * HMAC candidates and an `ed25519=` signature only against the
+ * Ed25519 key, so the other credential can never rescue a
+ * wrong-scheme signature.
  * The freshness and `eventId` gates below run only after the
  * signature matches, on either path.
  *
@@ -1210,6 +1228,25 @@ export interface VerifyPayoutWebhookOptions {
  * option "<key>"`) before any secret is read (#1273). A null/non-object
  * `opts` (#1330) throws `cannot verify payout webhook: opts must be
  * an object` before any secret is read, never a bare `TypeError`.
+ *
+ * Dual credentials for an HMAC → Ed25519 migration (backlog #1575):
+ * pass `{ secrets, publicKey }` or `{ secrets, keyResolver, keyId }`
+ * to accept either scheme in a single call while senders migrate
+ * from the shared secret to Ed25519 signing. The signature's scheme
+ * prefix selects the path (above), so exactly one credential is
+ * attempted per call and the freshness / `eventId` gates still run
+ * once, after whichever path matched — a dual call is two
+ * alternative credentials for one signature, not two signatures
+ * that must both pass, and never a double signature. The positional
+ * `secret` does not compose with an Ed25519 shape: pairing it with
+ * `publicKey` / `keyResolver` still throws the configuration error
+ * above, so the migration shape is always the rotation list. All
+ * per-shape validation still applies inside a dual call (empty
+ * `secrets`, a non-Ed25519 `publicKey`, a non-function
+ * `keyResolver`, a `keyId` without a resolver, and
+ * `publicKey` + `keyResolver` together all throw exactly as in a
+ * single-shape call). `verifyPayoutWebhookStrict` passes dual
+ * credentials through unchanged, with its three gates on by default.
  */
 export function verifyPayoutWebhook(
   body: string | PayoutWebhookPayload,
@@ -1241,15 +1278,19 @@ export function verifyPayoutWebhook(
       "cannot verify payout webhook: pass either 'secret' or 'secrets', not both",
     );
   }
-  // Credential-shape exclusivity (backlog #1547): one verification
-  // path per call — a shared HMAC secret (positional or rotation
-  // list) or an Ed25519 public key (single key or per-keyId
-  // resolver), never both. A caller that passes both has not chosen
-  // a path, and the ambiguity is a configuration error, mirroring
-  // the secret/secrets rule above. `publicKey` and `keyResolver`
-  // are the same choice made twice, so they exclude each other too,
-  // and a `keyId` with no resolver to look it up in is meaningless.
-  if ((hasPositional || hasSecrets) && (hasPublicKey || hasKeyResolver)) {
+  // Credential-shape exclusivity (backlog #1547, dual-credential
+  // migration shape added by #1575): one verification path per call,
+  // except the two dual shapes — a rotation list (`secrets`) composed
+  // with one Ed25519 shape (`publicKey`, or `keyResolver` + `keyId`)
+  // — which let a receiver migrating HMAC → Ed25519 accept either
+  // scheme in a single call. The positional `secret` is the
+  // single-secret legacy shape and does not compose: pairing it with
+  // an Ed25519 shape is still a configuration error, mirroring the
+  // secret/secrets rule above — a caller that passes both has not
+  // chosen a path. `publicKey` and `keyResolver` are the same choice
+  // made twice, so they exclude each other too, and a `keyId` with
+  // no resolver to look it up in is meaningless.
+  if (hasPositional && (hasPublicKey || hasKeyResolver)) {
     throw new Error(
       "cannot verify payout webhook: pass either a secret ('secret' or 'secrets') or a public key ('publicKey' or 'keyResolver'), not both",
     );
@@ -1395,6 +1436,10 @@ export function verifyPayoutWebhook(
   // Each candidate is compared in constant time; the first match wins.
   // timingSafeEqual throws on length mismatch; a forged 64-hex string that
   // decodes short (never, given the regex) or long is simply a failure.
+  // In a dual-credential call (backlog #1575) both an HMAC list and an
+  // Ed25519 key are present, but the prefix above already selected the
+  // one path to attempt — no second attempt is made, so the gates
+  // below still run exactly once, after whichever path matched.
   let signatureMatches = false;
   if (edMatch !== null) {
     // Ed25519 path (backlog #1547): resolve the public key — the
@@ -1502,7 +1547,10 @@ export const STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS = 60_000;
  * Nothing else changes: the signature is still checked first (a
  * forgery never reaches the gates), unknown option keys and illegal
  * values still throw the same `verifyPayoutWebhook` configuration
- * errors, secret rotation via `{ secrets }` still composes, and the
+ * errors, secret rotation via `{ secrets }` still composes, dual
+ * credentials (`{ secrets, publicKey }` / `{ secrets, keyResolver,
+ * keyId }`, backlog #1575) compose unchanged with the same three
+ * gates applied once after whichever path matched, and the
  * legacy `verifyPayoutWebhook()` defaults are untouched — receivers
  * that already rely on signature-only verification keep verifying
  * exactly as before. Strict is defense-in-depth only: receivers MUST

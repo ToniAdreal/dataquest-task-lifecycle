@@ -325,11 +325,9 @@ test("verify rejects conflicting or malformed credential options", () => {
   const cases: Array<[unknown, unknown, RegExp]> = [
     // [secret, opts, pattern]
     ["s3cr3t", { publicKey }, /pass either a secret .* or a public key/],
-    [
-      undefined,
-      { secrets: ["s3cr3t"], keyResolver: resolver, keyId: "key-1" },
-      /pass either a secret .* or a public key/,
-    ],
+    // `{ secrets, keyResolver, keyId }` is NOT in this list: since
+    // backlog #1575 it is the dual-credential migration shape and
+    // verifies (see test/verifyPayoutWebhookDualCredential.test.ts).
     [
       undefined,
       { publicKey, keyResolver: resolver, keyId: "key-1" },

@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2508 tests, all local
+npm test   # 2522 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1737,10 +1737,12 @@ bytes, the built webhook carries the `keyId`, delivery sends it as
 the `X-Key-Id` header, and the receiver verifies with
 `{ publicKey }` (one key) or `{ keyResolver, keyId }` (look the id
 up per webhook; an unknown id fails closed as `false`, never
-throws). The two credential shapes are mutually exclusive on both
-sides — passing a secret together with a `signingKey`, or a secret
-together with a `publicKey`/`keyResolver`, throws a configuration
-error — and a scheme/credential mismatch (an `ed25519=` signature
+throws). The two credential shapes are mutually exclusive when
+signing — passing a secret together with a `signingKey` throws a
+configuration error — and on the verify side the positional secret
+still does not compose with a `publicKey`/`keyResolver`; the
+rotation list does (see the dual-credential paragraph below). A
+scheme/credential mismatch (an `ed25519=` signature
 checked against only an HMAC secret, or vice versa) fails closed
 as `false`. Key distribution is the caller's responsibility,
 exactly as HMAC secret distribution is: the sender keeps the
@@ -2069,6 +2071,31 @@ enforced after the signature matches. Honest limit: how long the old
 secret stays in the list (the window length) is the caller's policy,
 and anyone holding either listed secret can forge signatures for the
 duration of the window.
+
+While senders migrate from HMAC to Ed25519 signing, a receiver can
+accept either scheme in one call by pairing the rotation list with
+one Ed25519 shape — `{ secrets, publicKey }` or
+`{ secrets, keyResolver, keyId }`:
+
+```ts
+verifyPayoutWebhook(rawBody, signature, undefined, {
+  secrets: [newSecret, oldSecret],
+  publicKey,
+});
+// => true when the signature matches EITHER credential shape
+```
+
+The signature's scheme prefix selects the path, so a `sha256=`
+signature is tried only against the HMAC candidates and an
+`ed25519=` signature only against the Ed25519 key; the other
+credential can never rescue a wrong-scheme signature, and the
+freshness / `eventId` gates still run once, after whichever path
+matched. Dual credentials are two alternative credentials for one
+signature, never a double signature, and
+`verifyPayoutWebhookStrict` passes them through unchanged. The
+positional secret does not compose: pairing it with a
+`publicKey`/`keyResolver` still throws a configuration error, and
+every per-shape validation still applies inside a dual call.
 
 Delivery is included: `deliverPayoutWebhook(url, webhook)` POSTs the
 signed payload as JSON with the `X-Hub-Signature-256: <signature>`
@@ -3292,7 +3319,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2508 tests covering the happy path, reject→resubmit
+`npm test` runs 2522 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
