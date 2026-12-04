@@ -1820,7 +1820,17 @@
  *      No network, no randomness, and no wall clock: the signed
  *      fixture is built once from the pinned seed / timestamp /
  *      eventId and the receiver clock is the fixed `WEBHOOK_NOW`
- *      (signature-only verification takes no `now`).
+ *      (signature-only verification takes no `now`). The same fixture
+ *      also carries a build row — `buildPayoutWebhook` with the
+ *      `signingKey` — one timed pass is one signing of the same fixed
+ *      payload plus one `verifyPayoutWebhook` under the public key
+ *      (the signature is checked byte-identical to the fixture's, with
+ *      the `ed25519=` prefix and the pinned keyId, on every
+ *      iteration), so the row is a build-plus-verify cost, not a pure
+ *      signing cost. The wrong-key build is pinned to fail
+ *      verification once, outside the timed loop, and the
+ *      tampered-body rejection is the fixture pin the verify row
+ *      already uses.
  *
  * Fixtures are fully deterministic: fixed task id, actors, timestamps
  * (a fixed base instant plus per-step offsets), webhook secret, payload
@@ -2476,16 +2486,15 @@ const ed25519PrivateKey = createPrivateKey({
   type: "pkcs8",
 });
 const ed25519PublicKey = createPublicKey(ed25519PrivateKey);
-const ed25519WrongPublicKey = createPublicKey(
-  createPrivateKey({
-    key: Buffer.concat([
-      WEBHOOK_ED25519_PKCS8_PREFIX,
-      Buffer.from(WEBHOOK_ED25519_WRONG_SEED, "utf8"),
-    ]),
-    format: "der",
-    type: "pkcs8",
-  }),
-);
+const ed25519WrongPrivateKey = createPrivateKey({
+  key: Buffer.concat([
+    WEBHOOK_ED25519_PKCS8_PREFIX,
+    Buffer.from(WEBHOOK_ED25519_WRONG_SEED, "utf8"),
+  ]),
+  format: "der",
+  type: "pkcs8",
+});
+const ed25519WrongPublicKey = createPublicKey(ed25519WrongPrivateKey);
 const ed25519KeyResolver = (keyId: string): KeyObject | undefined =>
   keyId === WEBHOOK_ED25519_KEY_ID ? ed25519PublicKey : undefined;
 const ed25519Webhook = buildPayoutWebhook(paidTask, undefined, {
@@ -2561,6 +2570,27 @@ if (
 ) {
   throw new Error(
     "benchmark fixture failed: Ed25519 webhook tampered body must be false",
+  );
+}
+// The build row's wrong-key pin: a webhook signed with a different
+// private key (same keyId on the envelope) must not verify under the
+// pinned public key — the build-side mirror of the wrong-public-key
+// pin above.
+const ed25519WrongKeyWebhook = buildPayoutWebhook(paidTask, undefined, {
+  signingKey: { keyId: WEBHOOK_ED25519_KEY_ID, privateKey: ed25519WrongPrivateKey },
+  now: WEBHOOK_NOW,
+  eventId: WEBHOOK_EVENT_ID,
+});
+if (
+  verifyPayoutWebhook(
+    JSON.stringify(ed25519WrongKeyWebhook.payload),
+    ed25519WrongKeyWebhook.signature,
+    undefined,
+    { publicKey: ed25519PublicKey },
+  )
+) {
+  throw new Error(
+    "benchmark fixture failed: Ed25519 webhook signed with the wrong key must be false",
   );
 }
 const ndjsonFixture = historyToNdjson(historyFixture);
@@ -13991,6 +14021,38 @@ function benchBuildPayoutWebhook(): number {
   }, ITERATIONS);
 }
 
+function benchBuildPayoutWebhookEd25519(): number {
+  return measure(() => {
+    // Per-iteration self-check: one Ed25519 signing per pass over the
+    // fixed paid task at the fixed WEBHOOK_NOW with the fixed
+    // WEBHOOK_EVENT_ID, using the same seed-derived signingKey as the
+    // verify row's fixture — the per-payout signing cost a gateway
+    // pays on every payout. The signature must be byte-identical to
+    // the fixture's (Ed25519 is deterministic), carry the `ed25519=`
+    // prefix and the pinned keyId, and verify under the public key,
+    // so one timed pass is one signing plus one JSON stringify plus
+    // one verification — a build-plus-verify cost, not a pure signing
+    // cost. The wrong-key build and the tampered-body rejection are
+    // pinned once, outside the timed loop (see the Ed25519 fixture
+    // above).
+    const built = buildPayoutWebhook(paidTask, undefined, {
+      signingKey: { keyId: WEBHOOK_ED25519_KEY_ID, privateKey: ed25519PrivateKey },
+      now: WEBHOOK_NOW,
+      eventId: WEBHOOK_EVENT_ID,
+    });
+    if (
+      built.signature !== ed25519Webhook.signature ||
+      !built.signature.startsWith("ed25519=") ||
+      built.keyId !== WEBHOOK_ED25519_KEY_ID ||
+      !verifyPayoutWebhook(JSON.stringify(built.payload), built.signature, undefined, {
+        publicKey: ed25519PublicKey,
+      })
+    ) {
+      throw new Error("benchmark self-check failed: buildPayoutWebhook Ed25519");
+    }
+  }, ITERATIONS);
+}
+
 function benchVerifyPayoutWebhook(): number {
   return measure(() => {
     if (!verifyPayoutWebhook(webhookBody, webhook.signature, WEBHOOK_SECRET)) {
@@ -16855,6 +16917,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "verifyHistoryChain (8 entries)", ops: benchVerifyHistoryChain() },
   { path: "verifyHistoryChain auditSecret (8 entries, keyed)", ops: benchVerifyHistoryChainAuditSecret() },
   { path: "buildPayoutWebhook (sign)", ops: benchBuildPayoutWebhook() },
+  { path: "buildPayoutWebhook Ed25519 (signingKey)", ops: benchBuildPayoutWebhookEd25519() },
   { path: "verifyPayoutWebhook", ops: benchVerifyPayoutWebhook() },
   { path: "verifyPayoutWebhook (secrets rotation, 2 candidates)", ops: benchVerifyPayoutWebhookSecretsRotation() },
   { path: "verifyPayoutWebhook maxAgeMs freshness window", ops: benchVerifyPayoutWebhookMaxAge() },

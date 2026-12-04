@@ -3512,7 +3512,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred thirty-two hot
+`npm run bench` measures locally-observed throughput for the one hundred thirty-three hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3594,7 +3594,14 @@ webhook — one direct `publicKey` verification plus one `keyResolver`
 lookup verification per pass, keys derived once at module load from a
 pinned 32-byte seed, checked exactly true on every iteration, with an
 unknown keyId, a wrong public key, and a tampered body pinned to false
-once outside the timed loop), NDJSON
+once outside the timed loop), payout webhook Ed25519 building
+(`buildPayoutWebhook` with the `signingKey` over the same fixed paid
+task / timestamp / eventId as the verify row — one timed pass is one
+signing plus one `verifyPayoutWebhook` under the public key, the
+signature checked byte-identical to the fixture's, with the `ed25519=`
+prefix and the pinned keyId, on every iteration, so the row is a
+build-plus-verify cost, not a pure signing cost, with a wrong-key build
+pinned to fail verification once outside the timed loop), NDJSON
 history export/import (`historyToNdjson` /
 `historyFromNdjson`, whose import path interleaves per-line parsing
 with a full hash-chain re-verification), payout reconciliation
@@ -4801,6 +4808,7 @@ See the throughput row below. One real run on 2026-11-16:
 | verifyHistoryChain (8 entries) | ~45,710 ops/sec (21.88 µs/op) |
 | verifyHistoryChain auditSecret (8 entries, keyed) | ~22,284 ops/sec (44.88 µs/op) |
 | buildPayoutWebhook (sign) | ~95,521 ops/sec (10.47 µs/op) |
+| buildPayoutWebhook Ed25519 (signingKey) | ~4,139 ops/sec (241.59 µs/op) |
 | verifyPayoutWebhook | ~187,046 ops/sec (5.35 µs/op) |
 | verifyPayoutWebhook (secrets rotation, 2 candidates) | ~100,340 ops/sec (9.97 µs/op) |
 | verifyPayoutWebhook maxAgeMs freshness window | ~149,964 ops/sec (6.67 µs/op) |
@@ -4926,8 +4934,8 @@ a 2026-11-29 run; the maxConcurrency rows were measured on a
 2026-12-01 run; the dispatchArbitration approve/reject,
 createQuorum + approveSigned, and quorum signed-snapshot rows
 were measured on a 2026-12-02 run; the verifyPayoutWebhook Ed25519 row
-was measured on a 2026-12-04 run; the dispatchArbitration split row
-was measured on a 2026-12-04 run; the rest of the table is the
+was measured on a 2026-12-04 run; the buildPayoutWebhook Ed25519 and
+dispatchArbitration split rows were measured on a 2026-12-04 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
