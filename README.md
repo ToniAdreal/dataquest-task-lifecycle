@@ -3481,7 +3481,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred thirty hot
+`npm run bench` measures locally-observed throughput for the one hundred thirty-one hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3553,7 +3553,13 @@ with all three gates on by default, the 5-minute `maxAgeMs`, the
 measures the three default-value parses plus the gates on top of
 the signature-only verify — checked exactly true on every
 iteration, with a payload 1 ms past the strict 5-minute window
-pinned to false once outside the timed loop), NDJSON
+pinned to false once outside the timed loop), payout webhook Ed25519
+verification (`verifyPayoutWebhook` over one fixed Ed25519-signed
+webhook — one direct `publicKey` verification plus one `keyResolver`
+lookup verification per pass, keys derived once at module load from a
+pinned 32-byte seed, checked exactly true on every iteration, with an
+unknown keyId, a wrong public key, and a tampered body pinned to false
+once outside the timed loop), NDJSON
 history export/import (`historyToNdjson` /
 `historyFromNdjson`, whose import path interleaves per-line parsing
 with a full hash-chain re-verification), payout reconciliation
@@ -4768,6 +4774,7 @@ See the throughput row below. One real run on 2026-11-16:
 | verifyPayoutWebhook x PayoutEventDedupe receiver flow | ~45,951 ops/sec (21.76 µs/op) |
 | verifyPayoutWebhook freshness x PayoutEventDedupe receiver flow | ~34,830 ops/sec (28.71 µs/op) |
 | verifyPayoutWebhookStrict (recommended receiver path, 3 gates on) | ~102,069 ops/sec (9.80 µs/op) |
+| verifyPayoutWebhook Ed25519 (publicKey + keyResolver, 2 verifications) | ~1,600 ops/sec (625.00 µs/op) |
 | historyToNdjson (8 entries) | ~21,952 ops/sec (45.55 µs/op) |
 | historyFromNdjson (8 entries, chain re-verify) | ~20,283 ops/sec (49.30 µs/op) |
 | mismatchedPayouts (12 PAID tasks) | ~42,527 ops/sec (23.51 µs/op) |
@@ -4882,7 +4889,8 @@ a 2026-11-28 run; the verifyPayoutWebhookStrict row was measured on
 a 2026-11-29 run; the maxConcurrency rows were measured on a
 2026-12-01 run; the dispatchArbitration approve/reject,
 createQuorum + approveSigned, and quorum signed-snapshot rows
-were measured on a 2026-12-02 run; the rest of the table is the
+were measured on a 2026-12-02 run; the verifyPayoutWebhook Ed25519 row
+was measured on a 2026-12-04 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
