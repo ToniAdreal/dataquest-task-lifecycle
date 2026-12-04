@@ -3512,7 +3512,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred thirty-four hot
+`npm run bench` measures locally-observed throughput for the one hundred thirty-five hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3788,7 +3788,13 @@ iteration, and outside the timed loop the restored quorum
 re-exports byte-identical to the source snapshot; the
 unsigned counterpart of the signed-envelope restore row, and
 the restart cost a gateway pays for plain persistence, with
-no MAC work), batch
+no MAC work), quorum remaining-approvals read
+(`remainingApprovals()` — one row over the fixed 2-of-3 quorum
+with one counted approval: one pure read per op, self-checked
+per iteration for exactly 1 remaining, with the threshold /
+revoke / fresh-quorum probes pinned outside the timed loop;
+the "1 to go" a multi-sig UI shows before the threshold is
+reached), batch
 payout webhook building (`buildPayoutWebhooks` over
 a batch of PAID tasks), watchdog screening (`expiredTasks` /
 `staleTasks` over a batch of mixed-state tasks, plus `stuckTasks`
@@ -4887,6 +4893,7 @@ See the throughput row below. One real run on 2026-11-16:
 | Quorum exportSignedQuorumSnapshot (5-vote snapshot, fixed expiry) | ~26,200 ops/sec (38.17 µs/op) |
 | Quorum restoreSignedQuorumSnapshot (5-vote envelope, JSON round-trip) | ~17,473 ops/sec (57.23 µs/op) |
 | Quorum restoreQuorum (5-vote snapshot, JSON round-trip) | ~25,054 ops/sec (39.91 µs/op) |
+| Quorum remainingApprovals (2 of 3, 1 approval, 1 to go) | ~5,142,137 ops/sec (0.19 µs/op) |
 | diffQuorumSnapshots (4-vote vs 5-vote snapshot) | ~38,821 ops/sec (25.76 µs/op) |
 | buildPayoutWebhooks (batch of 12 PAID tasks) | ~6,406 ops/sec (156.11 µs/op) |
 | expiredTasks (12 mixed-state tasks) | ~282,312 ops/sec (3.54 µs/op) |
@@ -4946,7 +4953,7 @@ a 2026-11-29 run; the maxConcurrency rows were measured on a
 createQuorum + approveSigned, and quorum signed-snapshot rows
 were measured on a 2026-12-02 run; the verifyPayoutWebhook Ed25519 row
 was measured on a 2026-12-04 run; the buildPayoutWebhook Ed25519,
-dispatchArbitration split, and Quorum restoreQuorum rows were measured
+dispatchArbitration split, Quorum restoreQuorum, and Quorum remainingApprovals rows were measured
 on a 2026-12-04 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
