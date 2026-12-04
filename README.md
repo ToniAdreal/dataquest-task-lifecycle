@@ -3512,7 +3512,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred thirty-three hot
+`npm run bench` measures locally-observed throughput for the one hundred thirty-four hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3778,7 +3778,17 @@ the fifth vote added; outside the timed loop, a tampered
 envelope and a wrong secret are pinned to the MAC-mismatch
 error, an expired envelope to the expiry error, an
 identical diff pair to no change, and a threshold move to
-`thresholdChanged`), batch
+`thresholdChanged`), quorum plain snapshot restore
+(`restoreQuorum` — one row over the fixed 5-vote plain
+snapshot: five plain `approve()` claims one second apart on a
+stepped fixed clock, JSON round-tripped — the restore pins the
+restored threshold, approval count, approvals in vote order,
+and the 5-entry audit log with its pinned timestamps on every
+iteration, and outside the timed loop the restored quorum
+re-exports byte-identical to the source snapshot; the
+unsigned counterpart of the signed-envelope restore row, and
+the restart cost a gateway pays for plain persistence, with
+no MAC work), batch
 payout webhook building (`buildPayoutWebhooks` over
 a batch of PAID tasks), watchdog screening (`expiredTasks` /
 `staleTasks` over a batch of mixed-state tasks, plus `stuckTasks`
@@ -4876,6 +4886,7 @@ See the throughput row below. One real run on 2026-11-16:
 | createQuorum + approveSigned (5 signed votes to threshold) | ~1,322 ops/sec (756.15 µs/op) |
 | Quorum exportSignedQuorumSnapshot (5-vote snapshot, fixed expiry) | ~26,200 ops/sec (38.17 µs/op) |
 | Quorum restoreSignedQuorumSnapshot (5-vote envelope, JSON round-trip) | ~17,473 ops/sec (57.23 µs/op) |
+| Quorum restoreQuorum (5-vote snapshot, JSON round-trip) | ~25,054 ops/sec (39.91 µs/op) |
 | diffQuorumSnapshots (4-vote vs 5-vote snapshot) | ~38,821 ops/sec (25.76 µs/op) |
 | buildPayoutWebhooks (batch of 12 PAID tasks) | ~6,406 ops/sec (156.11 µs/op) |
 | expiredTasks (12 mixed-state tasks) | ~282,312 ops/sec (3.54 µs/op) |
@@ -4934,8 +4945,9 @@ a 2026-11-29 run; the maxConcurrency rows were measured on a
 2026-12-01 run; the dispatchArbitration approve/reject,
 createQuorum + approveSigned, and quorum signed-snapshot rows
 were measured on a 2026-12-02 run; the verifyPayoutWebhook Ed25519 row
-was measured on a 2026-12-04 run; the buildPayoutWebhook Ed25519 and
-dispatchArbitration split rows were measured on a 2026-12-04 run; the rest of the table is the
+was measured on a 2026-12-04 run; the buildPayoutWebhook Ed25519,
+dispatchArbitration split, and Quorum restoreQuorum rows were measured
+on a 2026-12-04 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
