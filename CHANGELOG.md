@@ -1587,6 +1587,18 @@ change type; no entry describes a feature that is not in the history.
 
 ### Documentation
 
+- README payout-webhook signing wording corrected to the dual
+  credential shapes (2026-12-04, backlog #1573): the Limitations
+  bullet and the "Is the payout webhook a payment?" FAQ both said
+  the webhook is HMAC-signed, which stopped being the whole story
+  when backlog #1547 added the opt-in Ed25519 `signingKey` path
+  (`ed25519=<base64>` + `X-Key-Id`). Both passages now state
+  HMAC-SHA256 by default with Ed25519 opt-in, mutually exclusive,
+  and point at the "Payout webhooks" section; the webhook section
+  itself and the `SECURITY.md` key-distribution note were re-checked
+  and already state the same dual-shape wording, so they are
+  unchanged. No code changed; test count unchanged (2508).
+
 - `SECURITY.md` "Money precision" section rewritten (2026-11-29,
   backlog #1462): it still claimed only the aggregation helpers round
   a summed total to cents (`Math.round(x * 100) / 100`) and that this

@@ -3187,8 +3187,10 @@ webhooks, retries). That remains the caller's infrastructure.
   deadlines".
 
 - **Is the payout webhook a payment?**
-  No. `buildPayoutWebhook` derives a compact HMAC-SHA256-signed
-  *notification* from a `PAID` task's audit history — it announces that
+  No. `buildPayoutWebhook` derives a compact signed *notification*
+  from a `PAID` task's audit history — HMAC-SHA256 by default
+  (`sha256=<hex>`), or Ed25519 with the opt-in `signingKey`
+  (`ed25519=<base64>`, see "Payout webhooks") — it announces that
   the lifecycle reached payout; it does not move money. Delivery
   (`deliverPayoutWebhook` / `deliverPayoutWebhookToMany`) is in-process
   with retries but no durable queue and no cross-process retry, so a
@@ -3255,10 +3257,12 @@ Security scope, the caller-trust model, and what this library does
   build them over shared storage (a database outbox table, a
   queue, …) instead. Webhook-shaped
   payout *signing* does exist — `buildPayoutWebhook`/
-  `verifyPayoutWebhook` derive and HMAC-sign a `PAYOUT_COMPLETE`
-  notification from a PAID task's audit history — and single-endpoint
-  delivery with retries exists too (`deliverPayoutWebhook`, see
-  "Payout webhooks" above).
+  `verifyPayoutWebhook` derive and sign a `PAYOUT_COMPLETE`
+  notification from a PAID task's audit history, HMAC-SHA256 by
+  default (`sha256=<hex>`) or Ed25519 with the opt-in `signingKey`
+  (`ed25519=<base64>` + `X-Key-Id`), the two shapes mutually
+  exclusive — and single-endpoint delivery with retries exists too
+  (`deliverPayoutWebhook`, see "Payout webhooks" above).
 - **Simplified arbitration.** Appeal rounds (REJECTED → DISPUTED →
   arbitration → REJECTED) can be capped per task with `maxDisputes`
   (default unlimited; used-round count derived from the append-only
