@@ -11,6 +11,13 @@ import {
   DEMO_ARBITRATION_EVIDENCE,
   DEMO_ARBITRATION_EVIDENCE_OTHER_EVENT_TASK_ID,
   DEMO_ARBITRATION_EVIDENCE_TASK_ID,
+  DEMO_ARBITRATION_SPLIT_EVIDENCE,
+  DEMO_ARBITRATION_SPLIT_GROSS_CENTS,
+  DEMO_ARBITRATION_SPLIT_NOW,
+  DEMO_ARBITRATION_SPLIT_QUOTED,
+  DEMO_ARBITRATION_SPLIT_REFUND_CENTS,
+  DEMO_ARBITRATION_SPLIT_TASK_ID,
+  DEMO_ARBITRATION_SPLIT_WORKER_CENTS,
   DEMO_AUDIT_SECRET,
   DEMO_AUDIT_WRONG_SECRET,
   DEMO_CONSTRUCTOR_ID_ERROR,
@@ -134,6 +141,7 @@ import {
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
   restoreSignedQuorumSnapshot,
+  settleArbitrationSplitCents,
   staleTasks,
   stateAtFromHistory,
   stateDiagram,
@@ -155,6 +163,7 @@ import {
   deliverPayoutWebhookToMany,
   diffTaskSnapshots,
   diffTaskSettlementsSummaries,
+  dispatchArbitration,
   verifyPayoutWebhook,
   verifyPayoutWebhookStrict,
   type TaskEvent,
@@ -1387,11 +1396,17 @@ Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot
   tampered envelope rejected: flipping mod-2's verified flag throws "Quorum: signed snapshot MAC mismatch: the snapshot was tampered with or the secret is wrong" — a rewritten snapshot fails before any snapshot parsing
   after JSON round-trip + restoreSignedQuorumSnapshot(): hasQuorum true, approvalCount 2, verifiedApprovalCount 2 — the verified flags survived the restart because the MAC proves they were written by a holder of the secret
   restored quorum: mod-3 approves (plain claim) -> approvalCount 3, verifiedApprovalCount still 2; dispatchArbitration(..., "approve", { requireVerifiedApprovals: true }) -> APPROVED (history entries: 8)
-  diffQuorumSnapshots(exported, restored): approvalsChanged true, approvalsAdded mod-3 at <timestamp> — the restored quorum's extra vote shows up as a diff, not a rewrite`;
+  diffQuorumSnapshots(exported, restored): approvalsChanged true, approvalsAdded mod-3 at <timestamp> — the restored quorum's extra vote shows up as a diff, not a rewrite
+
+Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arbitration outcome):
+  DEMO-118 (quoted 106.3): PUBLISH -> ACCEPT -> START_CAPTURE -> SUBMIT -> BEGIN_REVIEW -> REJECT -> DISPUTE -> ARBITRATE_SPLIT by quorum 5/5 — final state SPLIT_SETTLED (8 audit entries)
+  split recorded on the audit entry: worker 7441 cents / refund 3189 cents — the two shares sum to the quoted 10630 cents, nothing stays payable
+  settleArbitrationSplitCents(grossCents 10630, workerCents 7441) -> workerCents 7441, refundCents 3189, balanced true — the same division the ruling recorded, recomputed from the quote alone (no fee leg: the worker is paid in full, the remainder refunded in full)
+  evidence "review-notes#118" recorded verbatim on the ruling entry; verifyHistoryChain: true (the split entry is covered by the audit hash chain)`;
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1196);
+  assert.equal(lines.length, 1202);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5376,7 +5391,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1196);
+  assert.equal(out.trimEnd().split("\n").length, 1202);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -13709,11 +13724,11 @@ test("demo shows the signed quorum snapshot segment in-process: a verified quoru
   assert.equal(signedQuorumDiff.approvalsRemoved, undefined);
   assert.equal(signedQuorumDiff.approvalsModified, undefined);
 
-  // The segment closes the demo, after the arbitration evidence
-  // gate segment; its printed lines are pinned literals (every
-  // value is a fixed task id, evidence reference, verbatim error,
-  // or the deterministic MAC prefix, so no normalization is
-  // needed).
+  // The segment follows the arbitration evidence gate segment (the
+  // arbitrated split segment closes the demo after it); its printed
+  // lines are pinned literals (every value is a fixed task id,
+  // evidence reference, verbatim error, or the deterministic MAC
+  // prefix, so no normalization is needed).
   const header =
     "Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):";
   const headerAt = text.indexOf(header);
@@ -13734,9 +13749,15 @@ test("demo shows the signed quorum snapshot segment in-process: a verified quoru
   ]) {
     assert.ok(text.includes(line), `missing signed quorum line: ${line}`);
   }
+  // The diff line no longer closes the demo — the arbitrated split
+  // segment follows it (its own test pins the demo's last line).
+  const diffLine = `  diffQuorumSnapshots(exported, restored): approvalsChanged ${signedQuorumDiff.approvalsChanged}, approvalsAdded mod-3 at ${signedQuorumDiff.approvalsAdded?.[0]?.at} — the restored quorum's extra vote shows up as a diff, not a rewrite`;
+  const diffAt = lines.indexOf(diffLine);
+  assert.ok(diffAt >= 0, "missing signed quorum diff line");
+  assert.equal(lines[diffAt + 1], "");
   assert.equal(
-    lines[lines.length - 1],
-    `  diffQuorumSnapshots(exported, restored): approvalsChanged ${signedQuorumDiff.approvalsChanged}, approvalsAdded mod-3 at ${signedQuorumDiff.approvalsAdded?.[0]?.at} — the restored quorum's extra vote shows up as a diff, not a rewrite`,
+    lines[diffAt + 2],
+    "Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arbitration outcome):",
   );
   // The demo secret never appears in the printed output.
   assert.equal(text.includes(DEMO_SIGNED_QUORUM_SECRET), false);
@@ -13748,6 +13769,11 @@ test("demo signed quorum snapshot segment is deterministic: two runs print byte-
       ls.indexOf(
         "Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):",
       ),
+      // The slice stops at the blank separator before the
+      // arbitrated split segment, which closes the demo after it.
+      ls.indexOf(
+        "Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arbitration outcome):",
+      ) - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -13760,4 +13786,170 @@ test("demo signed quorum snapshot segment is deterministic: two runs print byte-
   assert.deepEqual(a.signedQuorumEnvelope, b.signedQuorumEnvelope);
   assert.equal(a.signedQuorumTamperedError, b.signedQuorumTamperedError);
   assert.deepEqual(a.signedQuorumDiff, b.signedQuorumDiff);
+});
+
+test("demo arbitrated split segment walks ARBITRATE_SPLIT to SPLIT_SETTLED", async () => {
+  const { arbitrationSplitTask, arbitrationSplitSettlement, lines } =
+    await runDemo();
+  const text = lines.join("\n");
+
+  // The task: quoted 106.30, driven to DISPUTED under fixed
+  // timestamps, then split 70/30 by a 5-of-5 quorum — the ruling
+  // entry is the last one.
+  assert.equal(arbitrationSplitTask.id, DEMO_ARBITRATION_SPLIT_TASK_ID);
+  assert.equal(arbitrationSplitTask.state, "SPLIT_SETTLED");
+  assert.equal(arbitrationSplitTask.history.length, 8);
+  const last =
+    arbitrationSplitTask.history[arbitrationSplitTask.history.length - 1]!;
+  assert.deepEqual(
+    [last.event, last.from, last.to, last.at, last.actor, last.evidence],
+    [
+      "ARBITRATE_SPLIT",
+      "DISPUTED",
+      "SPLIT_SETTLED",
+      DEMO_ARBITRATION_SPLIT_NOW,
+      "moderator",
+      DEMO_ARBITRATION_SPLIT_EVIDENCE,
+    ],
+  );
+  assert.deepEqual(last.splitCents, {
+    workerCents: DEMO_ARBITRATION_SPLIT_WORKER_CENTS,
+    refundCents: DEMO_ARBITRATION_SPLIT_REFUND_CENTS,
+  });
+
+  // The settlement: the pure division recomputed from the quote
+  // alone agrees with the ruling entry, share for share.
+  assert.deepEqual(arbitrationSplitSettlement, {
+    grossCents: DEMO_ARBITRATION_SPLIT_GROSS_CENTS,
+    workerCents: DEMO_ARBITRATION_SPLIT_WORKER_CENTS,
+    refundCents: DEMO_ARBITRATION_SPLIT_REFUND_CENTS,
+    balanced: true,
+  });
+  assert.equal(
+    arbitrationSplitSettlement.workerCents +
+      arbitrationSplitSettlement.refundCents,
+    DEMO_ARBITRATION_SPLIT_GROSS_CENTS,
+  );
+
+  // Independent re-derivation: a fresh task driven here with the
+  // same quote and the same 70/30 split through a fresh 5-of-5
+  // quorum lands in the same terminal state with the same ruling
+  // entry — the demo segment is not self-certifying.
+  const reTask = new TaskLifecycle("split-recheck");
+  for (const [event, actor, at] of [
+    ["PUBLISH", "researcher", "2026-04-05T09:00:00.000Z"],
+    ["ACCEPT", "contributor", "2026-04-05T09:05:00.000Z"],
+    ["START_CAPTURE", "contributor", "2026-04-05T09:10:00.000Z"],
+    ["SUBMIT", "contributor", "2026-04-05T09:15:00.000Z"],
+    ["BEGIN_REVIEW", "reviewer", "2026-04-05T09:20:00.000Z"],
+    ["REJECT", "reviewer", "2026-04-05T09:25:00.000Z"],
+    ["DISPUTE", "contributor", "2026-04-05T09:30:00.000Z"],
+  ] as const) {
+    reTask.dispatch(event, {
+      actor,
+      at,
+      ...(event === "ACCEPT"
+        ? { quotedAmount: DEMO_ARBITRATION_SPLIT_QUOTED }
+        : {}),
+    });
+  }
+  const reQuorum = createQuorum({
+    threshold: 5,
+    signers: ["mod-1", "mod-2", "mod-3", "mod-4", "mod-5"],
+  });
+  for (const s of ["mod-1", "mod-2", "mod-3", "mod-4", "mod-5"]) {
+    reQuorum.approve(s);
+  }
+  assert.equal(
+    dispatchArbitration(reTask, reQuorum, "split", {
+      split: {
+        workerCents: DEMO_ARBITRATION_SPLIT_WORKER_CENTS,
+        refundCents: DEMO_ARBITRATION_SPLIT_REFUND_CENTS,
+      },
+      actor: "moderator",
+      at: DEMO_ARBITRATION_SPLIT_NOW,
+      evidence: DEMO_ARBITRATION_SPLIT_EVIDENCE,
+    }),
+    "SPLIT_SETTLED",
+  );
+  assert.deepEqual(
+    reTask.history[reTask.history.length - 1]!.splitCents,
+    arbitrationSplitTask.history[
+      arbitrationSplitTask.history.length - 1
+    ]!.splitCents,
+  );
+  assert.deepEqual(
+    settleArbitrationSplitCents({
+      grossCents: DEMO_ARBITRATION_SPLIT_GROSS_CENTS,
+      workerCents: DEMO_ARBITRATION_SPLIT_WORKER_CENTS,
+    }),
+    arbitrationSplitSettlement,
+  );
+
+  // The hash chain covers the split entry: the intact history
+  // verifies, and a detached copy with the worker share moved by
+  // one cent (refund moved the other way, so the sum still matches)
+  // does not.
+  assert.equal(verifyHistoryChain(arbitrationSplitTask.history), true);
+  const tampered = arbitrationSplitTask.history.map((entry) => {
+    const copy = { ...entry };
+    if (entry.splitCents !== undefined) {
+      copy.splitCents = { ...entry.splitCents };
+    }
+    return copy;
+  });
+  const tamperedSplit = tampered[tampered.length - 1]!;
+  tamperedSplit.splitCents = {
+    workerCents: DEMO_ARBITRATION_SPLIT_WORKER_CENTS + 1,
+    refundCents: DEMO_ARBITRATION_SPLIT_REFUND_CENTS - 1,
+  };
+  assert.equal(verifyHistoryChain(tampered), false);
+
+  // The segment closes the demo, after the signed quorum snapshot
+  // segment; its printed lines are pinned literals (every value is
+  // a fixed task id, quote, share, or the deterministic chain
+  // verdict, so no normalization is needed).
+  const header =
+    "Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arbitration outcome):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Signed quorum snapshot (exportSignedQuorumSnapshot / restoreSignedQuorumSnapshot across a restart, with the verified-vote arbitration gate):",
+      ),
+    "arbitrated split segment must follow the signed quorum snapshot segment",
+  );
+  for (const line of [
+    `  ${DEMO_ARBITRATION_SPLIT_TASK_ID} (quoted ${DEMO_ARBITRATION_SPLIT_QUOTED}): PUBLISH -> ACCEPT -> START_CAPTURE -> SUBMIT -> BEGIN_REVIEW -> REJECT -> DISPUTE -> ARBITRATE_SPLIT by quorum 5/5 — final state SPLIT_SETTLED (8 audit entries)`,
+    `  split recorded on the audit entry: worker ${DEMO_ARBITRATION_SPLIT_WORKER_CENTS} cents / refund ${DEMO_ARBITRATION_SPLIT_REFUND_CENTS} cents — the two shares sum to the quoted ${DEMO_ARBITRATION_SPLIT_GROSS_CENTS} cents, nothing stays payable`,
+    `  settleArbitrationSplitCents(grossCents ${arbitrationSplitSettlement.grossCents}, workerCents ${arbitrationSplitSettlement.workerCents}) -> workerCents ${arbitrationSplitSettlement.workerCents}, refundCents ${arbitrationSplitSettlement.refundCents}, balanced ${arbitrationSplitSettlement.balanced} — the same division the ruling recorded, recomputed from the quote alone (no fee leg: the worker is paid in full, the remainder refunded in full)`,
+    `  evidence "${DEMO_ARBITRATION_SPLIT_EVIDENCE}" recorded verbatim on the ruling entry; verifyHistoryChain: true (the split entry is covered by the audit hash chain)`,
+  ]) {
+    assert.ok(text.includes(line), `missing arbitrated split line: ${line}`);
+  }
+  assert.equal(
+    lines[lines.length - 1],
+    `  evidence "${DEMO_ARBITRATION_SPLIT_EVIDENCE}" recorded verbatim on the ruling entry; verifyHistoryChain: true (the split entry is covered by the audit hash chain)`,
+  );
+});
+
+test("demo arbitrated split segment is deterministic: two runs print byte-identical arbitrated split lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arbitration outcome):",
+      ),
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + task chain + split record + settlement recomputation
+  // + evidence/chain line; every value is a pinned literal or the
+  // deterministic chain verdict, so no normalization is needed.
+  assert.equal(segA.length, 5);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.deepEqual(
+    a.arbitrationSplitSettlement,
+    b.arbitrationSplitSettlement,
+  );
 });
