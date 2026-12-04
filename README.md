@@ -3512,7 +3512,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred thirty-one hot
+`npm run bench` measures locally-observed throughput for the one hundred thirty-two hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3537,13 +3537,17 @@ history in `REJECTED`), dispatch state-visit budget
 `RESUBMIT` into `CAPTURING` on a fresh task driven to a
 pinned 6-entry history in `REJECTED`, the second of 2
 budgeted visits), arbitration dispatch
-(`dispatchArbitration` approve / reject — one ruling on a
+(`dispatchArbitration` approve / reject / split — one ruling on a
 fresh task driven to a pinned 7-entry DISPUTED history under a
 fixed 5-of-5 plain quorum, the rebuild cost inside the timed
 region, self-checked per iteration for the verdict, the
 exactly-one-entry history growth, and the ruling entry's
-event / from / to / timestamp / actor / evidence, with a
-below-threshold refusal pinned once outside the timed loop —
+event / from / to / timestamp / actor / evidence — the split row
+additionally pins the ruling entry's 70/30 splitCents (8750/3750
+of the 125 quote) and the whole history's hash chain, paying one
+full chain re-verification per iteration — with a
+below-threshold refusal and a missing/wrong-sum split refusal
+pinned once outside the timed loop —
 this port writes no quorum note onto the audit entry, unlike
 its escrow twin, so the rows pin the caller-supplied evidence
 instead), quorum threshold formation (`createQuorum` +
@@ -4789,6 +4793,7 @@ See the throughput row below. One real run on 2026-11-16:
 | dispatch {at} (explicit timestamp) | ~41,833 ops/sec (23.90 µs/op) |
 | dispatchArbitration approve (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,623 ops/sec (131.18 µs/op) |
 | dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~15,055 ops/sec (66.42 µs/op) |
+| dispatchArbitration split (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,274 ops/sec (137.47 µs/op) |
 | replay (8-entry history) | ~18,883 ops/sec (52.96 µs/op) |
 | fromHistory (8-entry history) | ~6,477 ops/sec (154.40 µs/op) |
 | stateAt (3-entry history, 3 time-travel queries) | ~306,996 ops/sec (3.26 µs/op) |
@@ -4921,6 +4926,7 @@ a 2026-11-29 run; the maxConcurrency rows were measured on a
 2026-12-01 run; the dispatchArbitration approve/reject,
 createQuorum + approveSigned, and quorum signed-snapshot rows
 were measured on a 2026-12-02 run; the verifyPayoutWebhook Ed25519 row
+was measured on a 2026-12-04 run; the dispatchArbitration split row
 was measured on a 2026-12-04 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
