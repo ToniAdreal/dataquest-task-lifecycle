@@ -9490,6 +9490,56 @@ function checkPlainQuorumSnapshot(
 }
 
 // ---------------------------------------------------------------------
+// Quorum plain approve-to-threshold fixture (backlog #1591): one
+// threshold formation on a fresh 5-of-5 quorum with plain `approve()`
+// claims, one second apart on a stepped fixed clock — the plain
+// counterpart of the signed formation row (group 80) and the
+// dataquest port of escrow-state-machine-ts' `quorum approve to
+// threshold (5 of 9)` row. Hand-written expectations — written from
+// the documented semantics in src/quorum.ts, never derived by
+// calling the implementation under test: after vote i+1 the count
+// reads i+1, `hasQuorum()` is false until the fifth vote, the
+// counted signers are mod-1..mod-(i+1) in vote order, and the audit
+// log holds i+1 entries with the pinned stepped timestamps (BASE +
+// 0..4s, exactly QUORUM_RESTORE_EXPECTED_APPROVALS) and no entry
+// carrying a `verified` flag (plain claims are unverified by
+// construction). The stepped clock is the same one the plain
+// snapshot fixture above uses, so this row and the snapshot row
+// measure the same vote collection from opposite sides: formation
+// cost here, export cost there.
+// ---------------------------------------------------------------------
+function checkPlainQuorumToThreshold(where: string): void {
+  let clockMs = BASE_MS;
+  const quorum = createQuorum({
+    threshold: QUORUM_THRESHOLD,
+    signers: [...QUORUM_SIGNERS],
+    now: () => clockMs,
+  });
+  for (let i = 0; i < QUORUM_THRESHOLD; i++) {
+    clockMs = BASE_MS + i * 1000;
+    quorum.approve(QUORUM_SIGNERS[i]!);
+    const log = quorum.approvalLog();
+    if (
+      quorum.approvalCount() !== i + 1 ||
+      quorum.hasQuorum() !== (i + 1 === QUORUM_THRESHOLD) ||
+      quorum.approvals().length !== i + 1 ||
+      quorum.approvals()[i] !== QUORUM_SIGNERS[i] ||
+      log.length !== i + 1 ||
+      log[i]!.signerId !== QUORUM_SIGNERS[i] ||
+      log[i]!.at !== QUORUM_RESTORE_EXPECTED_APPROVALS[i]!.at ||
+      log[i]!.verified !== undefined
+    ) {
+      throw new Error(
+        `benchmark self-check failed: quorum plain approve to threshold (${where}, after vote ${i + 1})`,
+      );
+    }
+  }
+}
+// Pre-check outside the timed loop: one full threshold formation
+// runs clean before any number is reported.
+checkPlainQuorumToThreshold("fixture");
+
+// ---------------------------------------------------------------------
 // Quorum remaining-approvals fixture (backlog #1586): a fixed pinned
 // 2-of-3 quorum with exactly one counted approval — mod-1 approved at
 // the fixed injected clock, mod-2 and mod-3 not yet — so
@@ -15731,6 +15781,22 @@ function benchDispatchArbitrationSplit(): number {
   }, ITERATIONS);
 }
 
+function benchQuorumPlainApproveToThreshold(): number {
+  return measure(() => {
+    // One measured op is one full threshold formation on a fresh
+    // 5-of-5 quorum: five plain `approve()` claims, one second
+    // apart on a stepped fixed clock, each stage self-checked
+    // against the hand-pinned expectations in the fixture above
+    // (count, quorum flag, vote order, and the audit log's stepped
+    // timestamps). The rebuild cost (a fresh quorum per iteration)
+    // is inside the timed region, so the number is a conservative
+    // lower bound on the formation-only cost — the unsigned
+    // counterpart of the signed formation row below, which pays
+    // five Ed25519 verifications on top of the same collection.
+    checkPlainQuorumToThreshold("self-check");
+  }, ITERATIONS);
+}
+
 function benchCreateQuorumApproveSigned(): number {
   return measure(() => {
     // Fresh quorum per iteration: the five votes are collected
@@ -17810,6 +17876,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "TaskLifecycle restoreSignedSnapshot (8-entry history, JSON round-trip)", ops: benchTaskLifecycleRestoreSignedSnapshot() },
   { path: "PayoutWebhookOutbox exportSignedSnapshot (1,000-pair ledger)", ops: benchPayoutWebhookOutboxExportSignedSnapshot() },
   { path: "PayoutWebhookOutbox restoreSignedSnapshot (1,000-pair snapshot, JSON round-trip)", ops: benchPayoutWebhookOutboxRestoreSignedSnapshot() },
+  { path: "quorum plain approve to threshold (5 of 5)", ops: benchQuorumPlainApproveToThreshold() },
   { path: "createQuorum + approveSigned (5 signed votes to threshold)", ops: benchCreateQuorumApproveSigned() },
   { path: "Quorum exportSignedQuorumSnapshot (5-vote snapshot, fixed expiry)", ops: benchExportSignedQuorumSnapshot() },
   { path: "Quorum restoreSignedQuorumSnapshot (5-vote envelope, JSON round-trip)", ops: benchRestoreSignedQuorumSnapshot() },

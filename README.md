@@ -3512,7 +3512,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred thirty-nine hot
+`npm run bench` measures locally-observed throughput for the one hundred forty hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -4911,6 +4911,7 @@ See the throughput row below. One real run on 2026-11-16:
 | TaskLifecycle restoreSignedSnapshot (8-entry history, JSON round-trip) | ~4,676 ops/sec (213.86 µs/op) |
 | PayoutWebhookOutbox exportSignedSnapshot (1,000-pair ledger) | ~350.8 ops/sec (2850.71 µs/op) |
 | PayoutWebhookOutbox restoreSignedSnapshot (1,000-pair snapshot, JSON round-trip) | ~222.8 ops/sec (4487.44 µs/op) |
+| quorum plain approve to threshold (5 of 5) | ~29,863 ops/sec (33.49 µs/op) |
 | createQuorum + approveSigned (5 signed votes to threshold) | ~1,322 ops/sec (756.15 µs/op) |
 | Quorum exportSignedQuorumSnapshot (5-vote snapshot, fixed expiry) | ~26,200 ops/sec (38.17 µs/op) |
 | Quorum restoreSignedQuorumSnapshot (5-vote envelope, JSON round-trip) | ~17,473 ops/sec (57.23 µs/op) |
@@ -4981,6 +4982,7 @@ were measured on a 2026-12-02 run; the verifyPayoutWebhook Ed25519 row
 was measured on a 2026-12-04 run; the buildPayoutWebhook Ed25519,
 dispatchArbitration split, Quorum restoreQuorum, and Quorum remainingApprovals rows were measured
 on a 2026-12-04 run; the approvalStatement, Quorum snapshot, Quorum revoke cycle, and Quorum maxApprovalAgeMs expiry rows were measured on a
+2026-12-05 run; the quorum plain approve to threshold row was measured on a
 2026-12-05 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
