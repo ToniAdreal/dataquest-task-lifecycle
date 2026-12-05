@@ -1749,7 +1749,28 @@
  *      This is the ruling cost a moderator flow pays per
  *      arbitration — the gate re-count plus one hash-chained audit
  *      append — and the split outcome previously had unit tests
- *      only, no throughput baseline.
+ *      only, no throughput baseline. A fourth row (backlog #1592)
+ *      runs the same ruling under the verified-only gate:
+ *      `dispatchArbitration(task, quorum, "approve",
+ *      { requireVerifiedApprovals: true })` over the same fixed
+ *      DISPUTED task but a mixed 7-signer quorum — mod-1..mod-5 vote
+ *      with pre-signed Ed25519 votes and mod-6 / mod-7 vote with
+ *      plain `approve()` claims, so the plain count reads 7/5 while
+ *      the verified count reads exactly 5/5, the threshold, no more.
+ *      The per-iteration self-check pins both counts and the verified
+ *      signer order before the dispatch, then the APPROVED verdict,
+ *      the exactly-one-entry history growth, and the ruling entry's
+ *      event / from / to / timestamp / actor / evidence — the same
+ *      pins as the plain approve row, so the gap between the two rows
+ *      is the verified re-count plus the two extra plain claims'
+ *      collection, not a different ruling. Outside the timed loop, a
+ *      verified-short twin (four verified votes, plain still 6/5) is
+ *      pinned to the exact `arbitration requires quorum: 4/5 verified
+ *      approvals` error with the task untouched, and the same twin is
+ *      pinned to pass the plain gate — proving the refusal came from
+ *      the verified gate, not the plain count. Like the plain rows,
+ *      the rebuild cost is inside the timed region, so the number is
+ *      a conservative lower bound.
  *
  *  80. quorum threshold formation — `createQuorum` +
  *      `approveSigned` collecting five pre-signed Ed25519 votes to a
@@ -9239,6 +9260,192 @@ checkDispatchArbitration("split", "fixture split");
     );
   }
 }
+// dispatchArbitration x requireVerifiedApprovals fixture (backlog
+// #1592, port of escrow-state-machine-ts #1540): the verified-only
+// arbitration gate's cost path — the combination the plain
+// arbitration rows above (plain 5-of-5 quorum, no gate) and the
+// signed-formation row below (votes collected but never dispatched)
+// never exercise together: the gate re-counts the threshold on
+// verified votes only, then the dispatch appends the hash-chained
+// audit entry. The quorum is mixed on purpose: the first five
+// signers (mod-1..mod-5, the same five the signed fixture
+// pre-signed for) vote with `approveSigned()`, and mod-6 / mod-7
+// vote with plain `approve()` claims, so the plain count reads 7/5
+// while the verified count reads exactly 5/5 — the threshold, no
+// more. Keys and signatures are the fixed QUORUM_* fixtures
+// (generated once at module load, never inside the timed region);
+// only the task and the quorum are rebuilt per iteration, on the
+// fixed clock, exactly like `checkDispatchArbitration`. Hand-pinned
+// expectations, written from the documented gate semantics in
+// `src/arbitration.ts` — never derived by calling
+// `dispatchArbitration` itself: the call returns APPROVED, the
+// history grows by exactly one entry, and that entry is
+// ARBITRATE_APPROVE from DISPUTED to APPROVED carrying the pinned
+// actor / evidence at the pinned timestamp. Because the dispatch
+// mutates the task, every iteration rebuilds both sides first — the
+// rebuild cost is inside the timed region, so the reported number
+// is a conservative lower bound on the dispatch-only throughput,
+// the same accounting the plain arbitration rows use. Divergence
+// from the escrow twin: this port writes no quorum note onto the
+// audit entry, so the rows pin the caller-supplied actor / evidence
+// instead of a quorum note.
+const VERIFIED_ARBITRATION_PLAIN_SIGNERS: readonly string[] = [
+  "mod-6",
+  "mod-7",
+];
+const VERIFIED_ARBITRATION_SHORT_ERROR =
+  "arbitration requires quorum: 4/5 verified approvals";
+/**
+ * One deterministic mixed 5-of-7 quorum: `verifiedCount` signers vote
+ * with their pre-signed Ed25519 votes (mod-1..mod-5 in order) and
+ * mod-6 / mod-7 vote with plain `approve()` claims. Keys are
+ * registered for mod-1..mod-5 only — the plain voters have none,
+ * exactly like the CLI demo's mixed quorum (backlog #1538).
+ */
+function runMixedVerifiedQuorum(verifiedCount: number): Quorum {
+  const quorum = createQuorum({
+    threshold: QUORUM_THRESHOLD,
+    signers: [...QUORUM_SIGNERS, ...VERIFIED_ARBITRATION_PLAIN_SIGNERS],
+    signerPublicKeys: QUORUM_PUBLIC_KEYS,
+    now: () => BASE_MS,
+  });
+  for (let i = 0; i < verifiedCount; i++) {
+    quorum.approveSigned(QUORUM_SIGNERS[i]!, QUORUM_SIGNATURES[i]!);
+  }
+  for (const signerId of VERIFIED_ARBITRATION_PLAIN_SIGNERS) {
+    quorum.approve(signerId);
+  }
+  return quorum;
+}
+function checkDispatchArbitrationRequireVerifiedApprovals(
+  where: string,
+): void {
+  const task = runDisputedTask();
+  const quorum = runMixedVerifiedQuorum(QUORUM_THRESHOLD);
+  // The mixed shape itself, pinned before the dispatch pays the
+  // gate: plain 7/5 (above threshold), verified exactly 5/5, the
+  // verified list in vote order — a plain claim must never leak
+  // into the verified view.
+  if (
+    quorum.approvalCount() !==
+      QUORUM_THRESHOLD + VERIFIED_ARBITRATION_PLAIN_SIGNERS.length ||
+    quorum.verifiedApprovalCount() !== QUORUM_THRESHOLD ||
+    quorum.hasQuorum() !== true
+  ) {
+    throw new Error(
+      `benchmark self-check failed: dispatchArbitration requireVerifiedApprovals mixed quorum counts (${where})`,
+    );
+  }
+  const verified = quorum.verifiedApprovals();
+  if (
+    verified.length !== QUORUM_THRESHOLD ||
+    !verified.every((id, i) => id === QUORUM_SIGNERS[i])
+  ) {
+    throw new Error(
+      `benchmark self-check failed: dispatchArbitration requireVerifiedApprovals verified signers (${where})`,
+    );
+  }
+  const historyBefore = task.history.length;
+  const state = dispatchArbitration(task, quorum, "approve", {
+    at: ARBITRATION_AT,
+    actor: ARBITRATION_ACTOR,
+    evidence: ARBITRATION_EVIDENCE,
+    requireVerifiedApprovals: true,
+  });
+  const last = task.history[task.history.length - 1]!;
+  if (
+    state !== "APPROVED" ||
+    task.state !== "APPROVED" ||
+    historyBefore !== ARBITRATION_STEPS.length ||
+    task.history.length !== historyBefore + 1 ||
+    last.seq !== historyBefore + 1 ||
+    last.event !== "ARBITRATE_APPROVE" ||
+    last.from !== "DISPUTED" ||
+    last.to !== "APPROVED" ||
+    last.at !== ARBITRATION_AT ||
+    last.actor !== ARBITRATION_ACTOR ||
+    last.evidence !== ARBITRATION_EVIDENCE
+  ) {
+    throw new Error(
+      `benchmark self-check failed: dispatchArbitration requireVerifiedApprovals (${where})`,
+    );
+  }
+}
+// Pre-check outside the timed loop: the mixed quorum dispatches to
+// the hand-pinned approve outcome under the verified-only gate
+// before any number is reported.
+checkDispatchArbitrationRequireVerifiedApprovals("fixture");
+function checkDispatchArbitrationRequireVerifiedApprovalsShort(): void {
+  // Verified-short twin, pinned once outside the timed loop: four
+  // verified votes plus the same two plain claims — plain 6/5 still
+  // reaches threshold, verified 4/5 does not — so only the
+  // verified gate can refuse, with the exact error, leaving the
+  // task untouched (DISPUTED, 7-entry history, no key consumed).
+  const task = runDisputedTask();
+  const quorum = runMixedVerifiedQuorum(QUORUM_THRESHOLD - 1);
+  if (
+    !quorum.hasQuorum() ||
+    quorum.approvalCount() !== QUORUM_THRESHOLD + 1 ||
+    quorum.verifiedApprovalCount() !== QUORUM_THRESHOLD - 1
+  ) {
+    throw new Error(
+      "benchmark self-check failed: dispatchArbitration requireVerifiedApprovals short quorum counts",
+    );
+  }
+  let threw: unknown = null;
+  try {
+    dispatchArbitration(task, quorum, "approve", {
+      at: ARBITRATION_AT,
+      actor: ARBITRATION_ACTOR,
+      evidence: ARBITRATION_EVIDENCE,
+      requireVerifiedApprovals: true,
+    });
+  } catch (error) {
+    threw = error;
+  }
+  if (
+    !(threw instanceof Error) ||
+    threw.message !== VERIFIED_ARBITRATION_SHORT_ERROR
+  ) {
+    throw new Error(
+      "benchmark self-check failed: dispatchArbitration requireVerifiedApprovals short quorum was accepted",
+    );
+  }
+  if (
+    task.state !== "DISPUTED" ||
+    task.history.length !== ARBITRATION_STEPS.length
+  ) {
+    throw new Error(
+      "benchmark self-check failed: dispatchArbitration requireVerifiedApprovals short quorum mutated the task",
+    );
+  }
+  // Control: the same short quorum passes the plain gate, proving
+  // the refusal above came from the verified gate and not the
+  // plain count.
+  const control = runDisputedTask();
+  const controlState = dispatchArbitration(control, quorum, "approve", {
+    at: ARBITRATION_AT,
+    actor: ARBITRATION_ACTOR,
+    evidence: ARBITRATION_EVIDENCE,
+  });
+  const controlLast = control.history[control.history.length - 1]!;
+  if (
+    controlState !== "APPROVED" ||
+    control.state !== "APPROVED" ||
+    control.history.length !== ARBITRATION_STEPS.length + 1 ||
+    controlLast.event !== "ARBITRATE_APPROVE" ||
+    controlLast.from !== "DISPUTED" ||
+    controlLast.to !== "APPROVED" ||
+    controlLast.at !== ARBITRATION_AT ||
+    controlLast.actor !== ARBITRATION_ACTOR ||
+    controlLast.evidence !== ARBITRATION_EVIDENCE
+  ) {
+    throw new Error(
+      "benchmark self-check failed: dispatchArbitration requireVerifiedApprovals plain-gate control",
+    );
+  }
+}
+checkDispatchArbitrationRequireVerifiedApprovalsShort();
 // One-time validation (outside the timed loop): the signed quorum
 // reaches threshold on verified votes only; a four-vote quorum
 // stays below threshold; and a signature minted under a different
@@ -15781,6 +15988,21 @@ function benchDispatchArbitrationSplit(): number {
   }, ITERATIONS);
 }
 
+function benchDispatchArbitrationRequireVerifiedApprovals(): number {
+  return measure(() => {
+    // Fresh task and mixed quorum per iteration: the dispatch rules
+    // the task to APPROVED, so no fixture can serve two iterations.
+    // The rebuild cost is inside the timed region. Per-iteration
+    // self-check: the mixed quorum's plain 7/5 and verified 5/5
+    // counts and verified signer order, then the verdict, the task's
+    // state, the exactly-one-entry history growth, and the ruling
+    // entry's pinned fields (see the arbitration fixture above).
+    checkDispatchArbitrationRequireVerifiedApprovals(
+      "dispatchArbitration requireVerifiedApprovals",
+    );
+  }, ITERATIONS);
+}
+
 function benchQuorumPlainApproveToThreshold(): number {
   return measure(() => {
     // One measured op is one full threshold formation on a fresh
@@ -17804,6 +18026,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "dispatchArbitration approve (DISPUTED, 5/5 plain quorum, rebuilt fixture)", ops: benchDispatchArbitrationApprove() },
   { path: "dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture)", ops: benchDispatchArbitrationReject() },
   { path: "dispatchArbitration split (DISPUTED, 5/5 plain quorum, rebuilt fixture)", ops: benchDispatchArbitrationSplit() },
+  { path: "dispatchArbitration requireVerifiedApprovals (approve, mixed quorum, rebuilt fixture)", ops: benchDispatchArbitrationRequireVerifiedApprovals() },
   { path: "replay (8-entry history)", ops: benchReplay() },
   { path: "fromHistory (8-entry history)", ops: benchFromHistory() },
   { path: "stateAt (3-entry history, 3 time-travel queries)", ops: benchStateAt() },

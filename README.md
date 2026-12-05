@@ -3550,7 +3550,15 @@ below-threshold refusal and a missing/wrong-sum split refusal
 pinned once outside the timed loop —
 this port writes no quorum note onto the audit entry, unlike
 its escrow twin, so the rows pin the caller-supplied evidence
-instead), quorum threshold formation (`createQuorum` +
+instead; a fourth arbitration row runs the same approve ruling
+under the verified-only gate (`requireVerifiedApprovals: true`)
+over a mixed 7-signer quorum — five pre-signed Ed25519 votes and
+two plain claims, so the plain count reads 7/5 while the verified
+count reads exactly 5/5 — self-checked per iteration for both
+counts and the verified signer order plus the same ruling pins,
+with a verified-short twin (four verified, plain still 6/5)
+pinned once outside the timed loop to the exact verified-quorum
+error and the same twin pinned to pass the plain gate), quorum threshold formation (`createQuorum` +
 `approveSigned` — one 5-of-5 threshold formed from five
 pre-signed Ed25519 votes under a fixed clock, the keys and
 signatures minted once at module load so the timed region pays
@@ -4839,6 +4847,7 @@ See the throughput row below. One real run on 2026-11-16:
 | dispatchArbitration approve (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,623 ops/sec (131.18 µs/op) |
 | dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~15,055 ops/sec (66.42 µs/op) |
 | dispatchArbitration split (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,274 ops/sec (137.47 µs/op) |
+| dispatchArbitration requireVerifiedApprovals (approve, mixed quorum, rebuilt fixture) | ~1,093 ops/sec (914.64 µs/op) |
 | replay (8-entry history) | ~18,883 ops/sec (52.96 µs/op) |
 | fromHistory (8-entry history) | ~6,477 ops/sec (154.40 µs/op) |
 | stateAt (3-entry history, 3 time-travel queries) | ~306,996 ops/sec (3.26 µs/op) |
@@ -4983,6 +4992,7 @@ was measured on a 2026-12-04 run; the buildPayoutWebhook Ed25519,
 dispatchArbitration split, Quorum restoreQuorum, and Quorum remainingApprovals rows were measured
 on a 2026-12-04 run; the approvalStatement, Quorum snapshot, Quorum revoke cycle, and Quorum maxApprovalAgeMs expiry rows were measured on a
 2026-12-05 run; the quorum plain approve to threshold row was measured on a
+2026-12-05 run; the dispatchArbitration requireVerifiedApprovals row was measured on a
 2026-12-05 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
