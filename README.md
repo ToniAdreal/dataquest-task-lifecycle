@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2524 tests, all local
+npm test   # 2533 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2970,7 +2970,13 @@ dispatchArbitration(task, quorum, "approve", {
 ```
 
 Rules: `approve()` is idempotent while the signer's approval still
-counts (re-approving changes nothing); `revoke()` withdraws a vote;
+counts (re-approving changes nothing — including the evidence
+recorded on the original entry; revoke, then approve again, to
+change it), and it takes an optional `evidence` reference (a
+vote-record link, governance proposal id, or attestation reference)
+recorded verbatim on the log entry and in snapshots, exactly like
+`approveSigned()`'s — a reference, never proof, and counting is
+unaffected by whether it is present; `revoke()` withdraws a vote;
 `hasQuorum()` / `approvalCount()` / `remainingApprovals()` /
 `approvals()` read the counted set; `approvalLog()` returns the full
 audit trail in record order. An optional `maxApprovalAgeMs` makes
@@ -3319,7 +3325,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2524 tests covering the happy path, reject→resubmit
+`npm test` runs 2533 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

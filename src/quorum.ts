@@ -178,7 +178,7 @@ export interface ApprovalLogEntry {
    * Optional caller-supplied reference to the off-chain evidence
    * behind this approval — e.g. a vote-record link, a governance
    * proposal id, or an attestation reference. Present only when
-   * `approveSigned()` was called with one. The quorum records the
+   * `approve()` or `approveSigned()` was called with one. The quorum records the
    * claim; it does NOT verify that the referenced evidence is real
    * and performs no signature verification on it — the same honest
    * scope as the evidence reference on task history entries.
@@ -238,14 +238,29 @@ export interface Quorum {
   readonly signerCount: number;
   /**
    * Record an approval. Idempotent while the signer's current approval
-   * still counts: re-approving is a no-op and does not refresh the
-   * timestamp. If the signer's approval has expired (see
+   * still counts: re-approving is a no-op and does not replace the
+   * evidence recorded on the original entry (revoke, then approve
+   * again, to change it). If the signer's approval has expired (see
    * `maxApprovalAgeMs`), approving again appends a fresh log entry
-   * with a new timestamp and the signer counts again — the counting
-   * views always follow the signer's latest entry. Throws for an
-   * unknown signer id.
+   * with a new timestamp and the signer counts again, and the fresh
+   * entry carries the new evidence (if any) — the counting views
+   * always follow the signer's latest entry.
+   *
+   * The optional `evidence` is a caller-asserted reference to
+   * off-chain evidence behind the vote (a vote-record link, a
+   * governance proposal id, an attestation reference), the plain
+   * counterpart of the `evidence` `approveSigned()` already accepted
+   * (backlog #1593, aligning with escrow-state-machine-ts's
+   * `approve()` since its backlog #831). It must be a non-empty
+   * string when given, and at most {@link MAX_EVIDENCE_LENGTH}
+   * characters (32,768) — longer evidence is rejected outright,
+   * never truncated. The quorum records it verbatim and never
+   * verifies it. Counting (`hasQuorum` / `approvalCount` /
+   * `approvals`) is unaffected by whether evidence is present, and
+   * a plain entry never carries `verified: true` — evidence is a
+   * reference, not proof. Throws for an unknown signer id.
    */
-  approve(signerId: string): void;
+  approve(signerId: string, evidence?: string): void;
   /**
    * Record a signature-verified approval. Requires an Ed25519 public
    * key registered for the signer in `QuorumConfig.signerPublicKeys` —
@@ -486,7 +501,7 @@ export function approvalStatement(
 }
 
 /**
- * Shared evidence guard for `approveSigned()`: evidence must be a
+ * Shared evidence guard for `approve()` and `approveSigned()`: evidence must be a
  * non-empty string and at most {@link MAX_EVIDENCE_LENGTH}
  * characters. Oversized evidence is rejected outright, never
  * truncated — truncation would change what the audit trail says the
@@ -678,14 +693,16 @@ function buildQuorum(
   return {
     threshold,
     signerCount: signers.size,
-    approve(signerId: string): void {
+    approve(signerId: string, evidence?: string): void {
       if (!signers.has(signerId))
         throw new Error(`unknown quorum signer: ${JSON.stringify(signerId)}`);
+      assertValidEvidence(evidence);
       const current = latestBySigner().get(signerId);
-      if (current !== undefined && isCounted(current)) return; // still counts — no-op
+      if (current !== undefined && isCounted(current)) return; // still counts — no-op, evidence unchanged
       log.push({
         signerId,
         atMs: resolveNow(),
+        ...(evidence !== undefined ? { evidence } : {}),
       });
     },
     approveSigned(
