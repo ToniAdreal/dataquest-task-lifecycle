@@ -3512,7 +3512,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred thirty-six hot
+`npm run bench` measures locally-observed throughput for the one hundred thirty-seven hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3788,7 +3788,15 @@ iteration, and outside the timed loop the restored quorum
 re-exports byte-identical to the source snapshot; the
 unsigned counterpart of the signed-envelope restore row, and
 the restart cost a gateway pays for plain persistence, with
-no MAC work), quorum remaining-approvals read
+no MAC work), quorum plain snapshot export (`snapshot()` — one
+row over the same fixed 5-vote plain snapshot: five plain
+`approve()` claims one second apart on a stepped fixed clock —
+the export pins its envelope key order, threshold, signer
+order, and the 5 approval timestamps on every iteration, and
+outside the timed loop the JSON round-tripped export
+re-imports byte-identical to the source snapshot; the
+persistence-write side of the restore row, and the cost of
+materializing the snapshot a gateway persists), quorum remaining-approvals read
 (`remainingApprovals()` — one row over the fixed 2-of-3 quorum
 with one counted approval: one pure read per op, self-checked
 per iteration for exactly 1 remaining, with the threshold /
@@ -4900,6 +4908,7 @@ See the throughput row below. One real run on 2026-11-16:
 | Quorum exportSignedQuorumSnapshot (5-vote snapshot, fixed expiry) | ~26,200 ops/sec (38.17 µs/op) |
 | Quorum restoreSignedQuorumSnapshot (5-vote envelope, JSON round-trip) | ~17,473 ops/sec (57.23 µs/op) |
 | Quorum restoreQuorum (5-vote snapshot, JSON round-trip) | ~25,054 ops/sec (39.91 µs/op) |
+| Quorum snapshot (5-vote plain snapshot, stepped clock) | ~155,419 ops/sec (6.43 µs/op) |
 | Quorum remainingApprovals (2 of 3, 1 approval, 1 to go) | ~5,142,137 ops/sec (0.19 µs/op) |
 | approvalStatement (5 of 5 signers, canonical statement bytes) | ~142,603 ops/sec (7.01 µs/op) |
 | diffQuorumSnapshots (4-vote vs 5-vote snapshot) | ~38,821 ops/sec (25.76 µs/op) |
@@ -4962,7 +4971,7 @@ createQuorum + approveSigned, and quorum signed-snapshot rows
 were measured on a 2026-12-02 run; the verifyPayoutWebhook Ed25519 row
 was measured on a 2026-12-04 run; the buildPayoutWebhook Ed25519,
 dispatchArbitration split, Quorum restoreQuorum, and Quorum remainingApprovals rows were measured
-on a 2026-12-04 run; the approvalStatement row was measured on a
+on a 2026-12-04 run; the approvalStatement and Quorum snapshot rows were measured on a
 2026-12-05 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
