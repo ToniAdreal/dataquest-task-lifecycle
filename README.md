@@ -3512,7 +3512,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred thirty-seven hot
+`npm run bench` measures locally-observed throughput for the one hundred thirty-eight hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3809,7 +3809,14 @@ constructs all five signers' canonical statements, self-checked
 per iteration byte for byte against hand-pinned expectations,
 with the context-tamper and shape-guard probes pinned outside
 the timed loop; the per-signature statement cost
-`approveSigned()` pays before the Ed25519 sign call), batch
+`approveSigned()` pays before the Ed25519 sign call), quorum revoke cycle
+(`revoke()` — one row over a fresh 5-of-5 quorum on a fixed injected clock:
+five approvals to the threshold, one revoke below it, one re-approval back
+to it, with the count / quorum / approvals order self-checked at every
+stage and the re-approved signer returning last, with the unknown-signer
+and not-approved revoke rejections pinned outside the timed loop; the
+change-of-vote cost a multi-sig pays before the threshold is finally
+reached), batch
 payout webhook building (`buildPayoutWebhooks` over
 a batch of PAID tasks), watchdog screening (`expiredTasks` /
 `staleTasks` over a batch of mixed-state tasks, plus `stuckTasks`
@@ -4912,6 +4919,7 @@ See the throughput row below. One real run on 2026-11-16:
 | Quorum remainingApprovals (2 of 3, 1 approval, 1 to go) | ~5,142,137 ops/sec (0.19 µs/op) |
 | approvalStatement (5 of 5 signers, canonical statement bytes) | ~142,603 ops/sec (7.01 µs/op) |
 | diffQuorumSnapshots (4-vote vs 5-vote snapshot) | ~38,821 ops/sec (25.76 µs/op) |
+| Quorum revoke cycle (5 of 5, revoke + re-approve) | ~99,663 ops/sec (10.03 µs/op) |
 | buildPayoutWebhooks (batch of 12 PAID tasks) | ~6,406 ops/sec (156.11 µs/op) |
 | expiredTasks (12 mixed-state tasks) | ~282,312 ops/sec (3.54 µs/op) |
 | stuckTasks (40 mixed tasks, 10 stuck) | ~55,715 ops/sec (17.95 µs/op) |
@@ -4971,7 +4979,7 @@ createQuorum + approveSigned, and quorum signed-snapshot rows
 were measured on a 2026-12-02 run; the verifyPayoutWebhook Ed25519 row
 was measured on a 2026-12-04 run; the buildPayoutWebhook Ed25519,
 dispatchArbitration split, Quorum restoreQuorum, and Quorum remainingApprovals rows were measured
-on a 2026-12-04 run; the approvalStatement and Quorum snapshot rows were measured on a
+on a 2026-12-04 run; the approvalStatement, Quorum snapshot, and Quorum revoke cycle rows were measured on a
 2026-12-05 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
