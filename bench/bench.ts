@@ -1770,7 +1770,17 @@
  *      pinned to pass the plain gate — proving the refusal came from
  *      the verified gate, not the plain count. Like the plain rows,
  *      the rebuild cost is inside the timed region, so the number is
- *      a conservative lower bound.
+ *      a conservative lower bound. A fifth row (backlog #1594)
+ *      times the pure split arithmetic itself:
+ *      `settleArbitrationSplitCents` over the #1541 golden 70/30
+ *      split (gross 10630, worker 7441, refund 3189, balanced) —
+ *      one call per op, self-checked per iteration for every field
+ *      plus the conservation identity, so the number is the
+ *      per-dispute division cost with no task, no quorum, and no
+ *      audit append in the timed region. Outside the timed loop,
+ *      the 100/0, 0/100, and zero-gross boundary divisions are
+ *      pinned to their hand-written expectations and the over-gross
+ *      split to its exact refusal error.
  *
  *  80. quorum threshold formation — `createQuorum` +
  *      `approveSigned` collecting five pre-signed Ed25519 votes to a
@@ -1921,6 +1931,7 @@ import {
   restoreQuorum,
   restoreSignedQuorumSnapshot,
   retryPayoutWebhookOutbox,
+  settleArbitrationSplitCents,
   staleTasks,
   stateAtFromHistory,
   stateDiagram,
@@ -1944,6 +1955,8 @@ import {
   verifyHistoryChain,
   verifyPayoutWebhook,
   verifyPayoutWebhookStrict,
+  type ArbitrationSplitSettlementCents,
+  type ArbitrationSplitSettlementInputsCents,
   type LedgerPayout,
   type ListenerErrorContext,
   type PayoutEventDedupeSignedSnapshotEnvelope,
@@ -15988,6 +16001,104 @@ function benchDispatchArbitrationSplit(): number {
   }, ITERATIONS);
 }
 
+// ---------------------------------------------------------------------
+// settleArbitrationSplitCents fixture: the #1541 golden 70/30 split
+// in whole cents, plus the boundary divisions — hand-computed
+// expectations, never re-derived through settleArbitrationSplitCents
+// itself:
+//   1. golden split: gross 10630, worker 7441 -> refund 3189,
+//      balanced — the same 70/30 split the dispatch tests pin and
+//      the demo recomputes from the quote alone (no fee leg: the
+//      worker is paid in full, the remainder refunded in full).
+//   2. full worker share: gross 10630, worker 10630 -> refund 0,
+//      balanced — the 100/0 boundary.
+//   3. zero worker share: gross 10630, worker 0 -> refund 10630,
+//      balanced — the 0/100 boundary (full refund).
+//   4. zero gross: gross 0, worker 0 -> refund 0, balanced.
+// ---------------------------------------------------------------------
+const SETTLE_ARBITRATION_SPLIT_CENTS_CASES: ReadonlyArray<{
+  inputs: ArbitrationSplitSettlementInputsCents;
+  workerCents: number;
+  refundCents: number;
+}> = [
+  {
+    inputs: { grossCents: 10630, workerCents: 7441 },
+    workerCents: 7441,
+    refundCents: 3189,
+  },
+  {
+    inputs: { grossCents: 10630, workerCents: 10630 },
+    workerCents: 10630,
+    refundCents: 0,
+  },
+  {
+    inputs: { grossCents: 10630, workerCents: 0 },
+    workerCents: 0,
+    refundCents: 10630,
+  },
+  {
+    inputs: { grossCents: 0, workerCents: 0 },
+    workerCents: 0,
+    refundCents: 0,
+  },
+];
+
+function checkSettleArbitrationSplitCentsCase(
+  result: ArbitrationSplitSettlementCents,
+  expected: (typeof SETTLE_ARBITRATION_SPLIT_CENTS_CASES)[number],
+): void {
+  if (
+    result.grossCents !== expected.inputs.grossCents ||
+    result.workerCents !== expected.workerCents ||
+    result.refundCents !== expected.refundCents ||
+    result.balanced !== true ||
+    result.workerCents + result.refundCents !== result.grossCents
+  ) {
+    throw new Error(
+      "benchmark self-check failed: settleArbitrationSplitCents",
+    );
+  }
+}
+
+// Pre-check outside timing: every fixture split settles to its
+// hand-written expectations before any number is reported, and the
+// over-gross split is refused with the exact error (never timed).
+for (const c of SETTLE_ARBITRATION_SPLIT_CENTS_CASES) {
+  checkSettleArbitrationSplitCentsCase(
+    settleArbitrationSplitCents(c.inputs),
+    c,
+  );
+}
+try {
+  settleArbitrationSplitCents({ grossCents: 10630, workerCents: 10631 });
+  throw new Error(
+    "benchmark self-check failed: settleArbitrationSplitCents guard",
+  );
+} catch (e) {
+  if (
+    !(e instanceof Error) ||
+    e.message !==
+      "invalid settleArbitrationSplitCents: workerCents must not exceed grossCents, got workerCents 10631 and grossCents 10630"
+  ) {
+    throw e;
+  }
+}
+
+function benchSettleArbitrationSplitCents(): number {
+  return measure(() => {
+    // One measured op is a single settleArbitrationSplitCents call
+    // on the golden 70/30 split — the arbitration hot path settles
+    // one division per call, so this is the per-dispute arithmetic
+    // cost. Every iteration re-checks the split against its
+    // hand-written expectations and the conservation identity.
+    const golden = SETTLE_ARBITRATION_SPLIT_CENTS_CASES[0]!;
+    checkSettleArbitrationSplitCentsCase(
+      settleArbitrationSplitCents(golden.inputs),
+      golden,
+    );
+  }, ITERATIONS);
+}
+
 function benchDispatchArbitrationRequireVerifiedApprovals(): number {
   return measure(() => {
     // Fresh task and mixed quorum per iteration: the dispatch rules
@@ -18027,6 +18138,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture)", ops: benchDispatchArbitrationReject() },
   { path: "dispatchArbitration split (DISPUTED, 5/5 plain quorum, rebuilt fixture)", ops: benchDispatchArbitrationSplit() },
   { path: "dispatchArbitration requireVerifiedApprovals (approve, mixed quorum, rebuilt fixture)", ops: benchDispatchArbitrationRequireVerifiedApprovals() },
+  { path: "settleArbitrationSplitCents (golden 70/30 split, integer cents)", ops: benchSettleArbitrationSplitCents() },
   { path: "replay (8-entry history)", ops: benchReplay() },
   { path: "fromHistory (8-entry history)", ops: benchFromHistory() },
   { path: "stateAt (3-entry history, 3 time-travel queries)", ops: benchStateAt() },

@@ -3518,7 +3518,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred forty hot
+`npm run bench` measures locally-observed throughput for the one hundred forty-two hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3564,7 +3564,13 @@ count reads exactly 5/5 — self-checked per iteration for both
 counts and the verified signer order plus the same ruling pins,
 with a verified-short twin (four verified, plain still 6/5)
 pinned once outside the timed loop to the exact verified-quorum
-error and the same twin pinned to pass the plain gate), quorum threshold formation (`createQuorum` +
+error and the same twin pinned to pass the plain gate; a fifth
+arbitration row times the pure split arithmetic
+(`settleArbitrationSplitCents` over the #1541 golden 70/30 split —
+gross 10630, worker 7441, refund 3189, balanced — one call per op,
+self-checked per iteration for every field plus the conservation
+identity, with the 100/0, 0/100, and zero-gross boundary divisions
+and the over-gross refusal pinned once outside the timed loop), quorum threshold formation (`createQuorum` +
 `approveSigned` — one 5-of-5 threshold formed from five
 pre-signed Ed25519 votes under a fixed clock, the keys and
 signatures minted once at module load so the timed region pays
@@ -4854,6 +4860,7 @@ See the throughput row below. One real run on 2026-11-16:
 | dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~15,055 ops/sec (66.42 µs/op) |
 | dispatchArbitration split (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,274 ops/sec (137.47 µs/op) |
 | dispatchArbitration requireVerifiedApprovals (approve, mixed quorum, rebuilt fixture) | ~1,093 ops/sec (914.64 µs/op) |
+| settleArbitrationSplitCents (golden 70/30 split, integer cents) | ~1,377,512 ops/sec (0.73 µs/op) |
 | replay (8-entry history) | ~18,883 ops/sec (52.96 µs/op) |
 | fromHistory (8-entry history) | ~6,477 ops/sec (154.40 µs/op) |
 | stateAt (3-entry history, 3 time-travel queries) | ~306,996 ops/sec (3.26 µs/op) |
@@ -4999,6 +5006,7 @@ dispatchArbitration split, Quorum restoreQuorum, and Quorum remainingApprovals r
 on a 2026-12-04 run; the approvalStatement, Quorum snapshot, Quorum revoke cycle, and Quorum maxApprovalAgeMs expiry rows were measured on a
 2026-12-05 run; the quorum plain approve to threshold row was measured on a
 2026-12-05 run; the dispatchArbitration requireVerifiedApprovals row was measured on a
+2026-12-05 run; the settleArbitrationSplitCents row was measured on a
 2026-12-05 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
