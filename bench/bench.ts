@@ -1863,6 +1863,30 @@
  *      tampered-body rejection is the fixture pin the verify row
  *      already uses.
  *
+ *  83. single-target Ed25519 payout webhook delivery —
+ *      `deliverPayoutWebhook(url, ed25519Webhook)` delivering the
+ *      module-scope Ed25519-signed webhook to the same fixed
+ *      endpoint as the HMAC single-target row (#28) through an
+ *      injected fake `fetchImpl` that answers 200 immediately,
+ *      with `backoffMs` 0 and an injected no-op `sleepImpl` (see
+ *      the single-delivery Ed25519 fixture below). This is the
+ *      delivery half of the #1547 `signingKey` / `X-Key-Id`
+ *      forwarding: the build row measures the Ed25519 signing and
+ *      the verify row measures the receiver-side check, but neither
+ *      ever posts the signed webhook — the `X-Key-Id` header only
+ *      exists on the wire. Every timed iteration checks the result
+ *      is `{ ok: true, attempts: 1, status: 200 }`, exactly one
+ *      captured call went to the pinned URL, its body is the pinned
+ *      Ed25519 webhook body, its `X-Hub-Signature-256` is the
+ *      `ed25519=<base64>` signature the build row produces and
+ *      verifies over the captured body under the pinned public key,
+ *      and its `X-Key-Id` header is the pinned keyId. The
+ *      per-iteration verification is part of the measured op — the
+ *      row pays the one Ed25519 verify the receiver would run — so
+ *      the number is a delivery-plus-verify cost, not a bare POST.
+ *      Zero network, zero randomness, and no real waiting
+ *      (backoffMs 0 on the timed path too).
+ *
  * Fixtures are fully deterministic: fixed task id, actors, timestamps
  * (a fixed base instant plus per-step offsets), webhook secret, payload
  * timestamp and eventId. Nothing here reads the network, a random
@@ -4990,6 +5014,71 @@ if (
     );
   }
 }
+
+// Single-target Ed25519 delivery fixture (backlog #1604): the same
+// PAID task's Ed25519-signed webhook (`ed25519Webhook`, built once
+// above via `buildPayoutWebhook` with `signingKey`) delivered alone
+// to the same fixed endpoint through an injected fake `fetchImpl`:
+// the fake records the call — url, body, signature, and the
+// `X-Key-Id` header — and answers 200 immediately. No network, no
+// randomness, and no retry sleep is ever reached on a 200
+// (backoffMs 0 and an injected no-op sleep regardless). The Ed25519
+// path is the delivery half of the #1547 `signingKey` / `X-Key-Id`
+// forwarding the build and verify rows already measure; this row
+// closes the pair by timing the signed POST itself.
+let singleEd25519Calls: Array<{
+  url: string;
+  body: string;
+  signature: string;
+  keyId: string;
+}> = [];
+const singleEd25519Fetch: PayoutWebhookFetchImpl = async (url, init) => {
+  singleEd25519Calls.push({
+    url,
+    body: String(init.body),
+    signature: String(new Headers(init.headers).get("x-hub-signature-256")),
+    keyId: String(new Headers(init.headers).get("x-key-id")),
+  });
+  return new Response("{}", { status: 200 });
+};
+
+async function runSingleDeliveryEd25519() {
+  singleEd25519Calls = [];
+  const result = await deliverPayoutWebhook(SINGLE_DELIVERY_URL, ed25519Webhook, {
+    fetchImpl: singleEd25519Fetch,
+    sleepImpl: singleNoSleep,
+    backoffMs: 0,
+  });
+  const call = singleEd25519Calls[0];
+  if (
+    result.ok !== true ||
+    result.attempts !== 1 ||
+    result.status !== 200 ||
+    result.error !== undefined ||
+    singleEd25519Calls.length !== 1 ||
+    call === undefined ||
+    call.url !== SINGLE_DELIVERY_URL ||
+    call.body !== ed25519WebhookBody ||
+    call.signature !== ed25519Webhook.signature ||
+    !call.signature.startsWith("ed25519=") ||
+    call.keyId !== WEBHOOK_ED25519_KEY_ID ||
+    !verifyPayoutWebhook(call.body, call.signature, undefined, {
+      publicKey: ed25519PublicKey,
+    })
+  ) {
+    throw new Error(
+      "benchmark self-check failed: deliverPayoutWebhook Ed25519",
+    );
+  }
+  return result;
+}
+
+// One-time fixture validation (outside the timed loop): the timed
+// runner re-checks the captured signature on every iteration, so
+// this single pass pins the fixture shape — one call, the pinned
+// `ed25519=` signature, the pinned keyId header — before any
+// number is reported.
+await runSingleDeliveryEd25519();
 
 // Retry-After cap delivery fixture: the same signed webhook delivered
 // through an injected fake fetch that answers 429 with a pinned
@@ -15416,6 +15505,12 @@ function benchDeliverPayoutWebhook(): Promise<number> {
   }, ITERATIONS);
 }
 
+function benchDeliverPayoutWebhookEd25519(): Promise<number> {
+  return measureAsync(async () => {
+    await runSingleDeliveryEd25519();
+  }, ITERATIONS);
+}
+
 async function benchDeliverPayoutWebhookRetryCap(): Promise<number> {
   return measureAsync(async () => {
     await runRetryCapDelivery();
@@ -18181,6 +18276,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "deliverPayoutWebhookToMany maxConcurrency 1 (4 endpoints, serial)", ops: await benchDeliverPayoutWebhookToManySerial() },
   { path: "deliverPayoutWebhookToMany limits x PayoutEventDedupe fan-out receiver flow (4 endpoints)", ops: await benchDeliverPayoutWebhookToManyLimitsDedupe() },
   { path: "deliverPayoutWebhook (single endpoint)", ops: await benchDeliverPayoutWebhook() },
+  { path: "deliverPayoutWebhook Ed25519 (signingKey, single endpoint)", ops: await benchDeliverPayoutWebhookEd25519() },
   { path: "deliverPayoutWebhook maxRetryDelayMs cap", ops: await benchDeliverPayoutWebhookRetryCap() },
   { path: "deliverPayoutWebhook jitterMs backoff", ops: await benchDeliverPayoutWebhookJitter() },
   { path: "deliverPayoutWebhookToMany jitterMs fan-out (4 endpoints)", ops: await benchDeliverPayoutWebhookToManyJitter() },

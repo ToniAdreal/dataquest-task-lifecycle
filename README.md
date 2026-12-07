@@ -3518,7 +3518,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred forty-two hot
+`npm run bench` measures locally-observed throughput for the one hundred forty-three hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3706,6 +3706,11 @@ calls and zero dedupe records, an in-limit fan-out's 4 first
 sightings, plus its redelivery's 4 duplicates),
 single-target
 payout webhook delivery (`deliverPayoutWebhook` to 1 endpoint),
+single-target Ed25519 payout webhook delivery
+(`deliverPayoutWebhook` to 1 endpoint with the Ed25519-signed
+webhook — the timed loop checks the result, the captured
+`ed25519=` signature verifies under the pinned public key, and
+the `X-Key-Id` header carries the pinned keyId),
 payout webhook Retry-After cap delivery (`deliverPayoutWebhook`
 with `maxRetryDelayMs` clamping a 429 `Retry-After` hint),
 payout webhook AbortSignal pre-abort delivery
@@ -4903,6 +4908,7 @@ See the throughput row below. One real run on 2026-11-16:
 | deliverPayoutWebhookToMany maxConcurrency 1 (4 endpoints, serial) | ~76.9 ops/sec (13005.39 µs/op) |
 | deliverPayoutWebhookToMany limits x PayoutEventDedupe fan-out receiver flow (4 endpoints) | ~1,938 ops/sec (515.98 µs/op) |
 | deliverPayoutWebhook (single endpoint) | ~98,597 ops/sec (10.14 µs/op) |
+| deliverPayoutWebhook Ed25519 (signingKey, single endpoint) | ~4,287 ops/sec (233.24 µs/op) |
 | deliverPayoutWebhook maxRetryDelayMs cap | ~51,065 ops/sec (19.58 µs/op) |
 | deliverPayoutWebhook jitterMs backoff | ~26,446 ops/sec (37.81 µs/op) |
 | deliverPayoutWebhookToMany jitterMs fan-out (4 endpoints) | ~3,346 ops/sec (298.89 µs/op) |
@@ -5007,7 +5013,8 @@ on a 2026-12-04 run; the approvalStatement, Quorum snapshot, Quorum revoke cycle
 2026-12-05 run; the quorum plain approve to threshold row was measured on a
 2026-12-05 run; the dispatchArbitration requireVerifiedApprovals row was measured on a
 2026-12-05 run; the settleArbitrationSplitCents row was measured on a
-2026-12-05 run; the rest of the table is the
+2026-12-05 run; the deliverPayoutWebhook Ed25519 row was measured on a
+2026-12-07 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
