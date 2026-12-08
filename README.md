@@ -3518,7 +3518,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred forty-three hot
+`npm run bench` measures locally-observed throughput for the one hundred forty-four hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3624,7 +3624,14 @@ build-plus-verify cost, not a pure signing cost, with a wrong-key build
 pinned to fail verification once outside the timed loop), NDJSON
 history export/import (`historyToNdjson` /
 `historyFromNdjson`, whose import path interleaves per-line parsing
-with a full hash-chain re-verification), payout reconciliation
+with a full hash-chain re-verification), plus the keyed NDJSON
+round-trip row (`historyToNdjson` -> `historyFromNdjson` under the
+pinned audit secret — one timed pass exports the same 8-entry
+keyed history and imports it back, self-checked per iteration for
+the byte-identical re-export and the re-verified HMAC chain, with
+wrong-secret, unkeyed, and tampered-line imports pinned to reject
+once outside the timed loop, and the secret never appearing in the
+NDJSON text), payout reconciliation
 screening (`mismatchedPayouts` / `unreconciledPayouts` / `totalPaidOut` /
 `totalQuoted` / `summarizeTaskSettlements` over a batch of tasks, plus the
 per-task predicate `isSettlementComplete` on its own row — one complete
@@ -4886,6 +4893,7 @@ See the throughput row below. One real run on 2026-11-16:
 | verifyPayoutWebhook Ed25519 (publicKey + keyResolver, 2 verifications) | ~1,600 ops/sec (625.00 µs/op) |
 | historyToNdjson (8 entries) | ~21,952 ops/sec (45.55 µs/op) |
 | historyFromNdjson (8 entries, chain re-verify) | ~20,283 ops/sec (49.30 µs/op) |
+| historyToNdjson -> historyFromNdjson keyed (auditSecret, 8 entries, chain re-verify) | ~1,042 ops/sec (959.30 µs/op) |
 | mismatchedPayouts (12 PAID tasks) | ~42,527 ops/sec (23.51 µs/op) |
 | unreconciledPayouts (12 PAID tasks) | ~43,779 ops/sec (22.84 µs/op) |
 | NDJSON -> fromHistory -> unreconciledPayouts (12 PAID tasks) | ~213.3 ops/sec (4687.68 µs/op) |
@@ -5014,7 +5022,7 @@ on a 2026-12-04 run; the approvalStatement, Quorum snapshot, Quorum revoke cycle
 2026-12-05 run; the dispatchArbitration requireVerifiedApprovals row was measured on a
 2026-12-05 run; the settleArbitrationSplitCents row was measured on a
 2026-12-05 run; the deliverPayoutWebhook Ed25519 row was measured on a
-2026-12-07 run; the rest of the table is the
+2026-12-07 run; the keyed NDJSON round-trip row was measured on a 2026-12-08 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
