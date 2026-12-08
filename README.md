@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2541 tests, all local
+npm test   # 2559 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1641,6 +1641,31 @@ CRLF endings, a trailing newline, trailing blank lines, a UTF-8
 BOM, and RFC 4180 quoted fields are transport artifacts and parse;
 import is structural validation only, not a re-verification of the
 audit histories the summary claims to summarize.
+
+The JSON form also has a keyed variant for the storage hop, where
+the file itself cannot be trusted: `renderTaskSettlementsJson(summary, { auditSecret })`
+wraps the summary in an HMAC-SHA256 envelope —
+`{"v":1,"summary":{...},"mac":"..."}` — where `mac` is the hex
+digest over the canonical JSON of the summary (keys sorted, so a
+document reordered by a JSON round-trip still verifies), compared
+in constant time on parse, and the secret never appears in the
+text. `parseTaskSettlementsJson(text, { auditSecret })` rejects a
+wrong or missing secret, a tampered summary or MAC, a non-`1`
+version, or any extra envelope field (including a smuggled secret)
+— and still runs the shape check after the MAC passes, so a
+correctly-signed but malformed summary reports a shape error, never
+a silent accept. The two forms never accept each other: a keyed
+document parsed without a secret fails the shape check on its
+envelope fields, and a plain document parsed with a secret fails
+the envelope check, so a signed import cannot silently downgrade
+to the unkeyed form. The same honest limit applies in both forms:
+the MAC authenticates the document; it does not re-verify the
+audit histories the summary claims to summarize — that still
+belongs to `verifyHistoryChain` over the tasks' own histories. The
+secret is the same `AuditChainOptions` shape the hash-chain
+functions take: a non-empty string or `Buffer`, a configuration
+error when empty or mistyped, and key storage and distribution
+remain the caller's responsibility.
 
 The same summary also has a plain-text form for a log line or a
 terminal paste: `renderTaskSettlements(summary)` prints a title
@@ -3335,7 +3360,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2541 tests covering the happy path, reject→resubmit
+`npm test` runs 2559 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
@@ -3457,6 +3482,15 @@ and the four count/amount consistencies — `paid <= tasks`,
 `mismatched <= paid`, `unquotedPaid <= paid`,
 `unquotedPaidTotal <= paidTotal` — rejected at all four
 render/parse entry points, boundary equalities still accepted),
+and the keyed settlement summary JSON (`auditSecret`: keyed
+round-trip and byte-identical re-render, envelope shape and
+64-hex MAC, wrong/missing-secret rejection, both forms never
+accepting each other, summary/MAC/version/unknown-field tamper
+rejection, string/Buffer secret interchangeability, canonical
+MAC over a reordered document, valid-MAC-but-malformed-summary
+shape error, unkeyed regression, empty/mistyped-secret
+configuration errors, and snapshot secrecy — the secret never
+enters the rendered text),
 and the audit-history
 SHA-256 hash chain (`verifyHistoryChain`: genesis linkage, tamper/deletion/
 reorder/forgery detection, legacy pass-through, mixed-history rejection,

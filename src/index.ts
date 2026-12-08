@@ -82,6 +82,7 @@ export {
   renderTaskSettlementsJson,
 } from "./settlementSummary.js";
 export type {
+  KeyedTaskSettlementsSummaryJson,
   TaskSettlementsSummaryCsv,
   TaskSettlementsSummaryDiff,
 } from "./settlementSummary.js";

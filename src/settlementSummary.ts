@@ -1,5 +1,6 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { formatMinorUnits } from "./taskLifecycle.js";
-import type { TaskSettlementsSummary } from "./taskLifecycle.js";
+import type { AuditChainOptions, AuditSecret, TaskSettlementsSummary } from "./taskLifecycle.js";
 
 /**
  * The task settlements summary as carried by
@@ -33,6 +34,124 @@ const SUMMARY_FIELDS = [
 ] as const;
 
 const CSV_HEADER = SUMMARY_FIELDS.join(",");
+
+/**
+ * The keyed (MAC-authenticated) form of a task settlements summary
+ * as rendered by {@link renderTaskSettlementsJson} with an
+ * `auditSecret`: the summary plus a version tag and an HMAC-SHA256
+ * hex digest over the canonical JSON of the summary. The shape
+ * mirrors the sibling signed-snapshot envelopes (`PayoutEventDedupe`,
+ * `PayoutWebhookOutbox`, `TaskLifecycle`, and escrow's
+ * `SettlementEventDedupe`): `{ v: 1, <payload>, mac }`, with the
+ * version outside the MAC coverage and the secret never in the text.
+ */
+export interface KeyedTaskSettlementsSummaryJson {
+  v: 1;
+  summary: TaskSettlementsSummary;
+  mac: string;
+}
+
+/** The envelope fields, in the order they are written. */
+const KEYED_ENVELOPE_FIELDS = ["v", "summary", "mac"] as const;
+
+/** A hex HMAC-SHA256 digest: exactly 64 lowercase hex characters. */
+const MAC_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * Canonical JSON for summary MACing: object keys sorted
+ * recursively (so a JSON round-trip that reorders keys still
+ * verifies), array order preserved, primitives via
+ * `JSON.stringify`. A non-JSON value (notably `undefined`, which
+ * `JSON.stringify` would silently drop) throws instead of being
+ * silently normalized — a MAC computed over a silently altered
+ * document would be worse than no MAC. Same semantics as the
+ * sibling `canonicalJsonForSnapshot` in `src/settlementWebhook.ts`
+ * and the quorum signed snapshot's canonical form.
+ */
+function canonicalJsonForSummaryMac(value: unknown): string {
+  if (value === null) return "null";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new Error(
+        "Task settlements summary: cannot canonicalize a non-finite number for MAC",
+      );
+    }
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string" || typeof value === "boolean") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalJsonForSummaryMac(entry)).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    return `{${keys
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${canonicalJsonForSummaryMac(record[key])}`,
+      )
+      .join(",")}}`;
+  }
+  throw new Error(
+    `Task settlements summary: cannot canonicalize a non-JSON value of type ${typeof value} for MAC`,
+  );
+}
+
+/**
+ * Validate a summary-MAC secret: it must be a non-empty string or
+ * Buffer (mirrors the hash-chain `assertAuditSecret` fail-fast style
+ * in `src/taskLifecycle.ts` — an empty secret would silently provide
+ * no MAC security at all, so it is a caller configuration error,
+ * never a verification result).
+ */
+function assertSummaryMacSecret(
+  secret: unknown,
+  tag: string,
+): asserts secret is AuditSecret {
+  if (typeof secret !== "string" && !Buffer.isBuffer(secret)) {
+    throw new Error(
+      `${tag}: auditSecret must be a non-empty string or Buffer, got ${typeof secret}`,
+    );
+  }
+  if (secret.length === 0) {
+    throw new Error(
+      `${tag}: auditSecret must not be empty (an empty secret provides no MAC security)`,
+    );
+  }
+}
+
+/**
+ * HMAC-SHA256 (hex) over the canonical JSON of a summary, with the
+ * secret as raw bytes — a string secret and a `Buffer` holding the
+ * same bytes produce the same MAC, so the two secret shapes are
+ * interchangeable on both sides of the envelope.
+ */
+function computeSummaryMac(
+  summary: TaskSettlementsSummary,
+  secret: AuditSecret,
+): string {
+  return createHmac("sha256", secret)
+    .update(canonicalJsonForSummaryMac(summary), "utf8")
+    .digest("hex");
+}
+
+/**
+ * Compare a summary MAC in constant time.
+ *
+ * `timingSafeEqual` throws on length mismatch, and the envelope
+ * check only requires `mac` to be a 64-character lowercase hex
+ * string — so guard the decoded length first: a forged or truncated
+ * digest is a mismatch, never a throw. Mirrors the comparison
+ * discipline in the keyed hash chain (`src/taskLifecycle.ts`) and
+ * `verifyPayoutWebhook` (`src/settlementWebhook.ts`).
+ */
+function constantTimeHexEqual(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, "hex");
+  const b = Buffer.from(actual, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 /**
  * Validate the structural shape of a task settlements summary
@@ -395,20 +514,49 @@ export function parseTaskSettlementsCsv(text: string): TaskSettlementsSummary {
  * non-finite figure would otherwise leave this function as a
  * plausible-looking `null` and corrupt a downstream import.
  *
+ * Keyed mode: pass `{ auditSecret }` (`opts` is
+ * {@link AuditChainOptions}, the same shape the hash-chain functions
+ * take) and the summary is wrapped in an HMAC-SHA256 envelope
+ * instead — `{ v: 1, summary, mac }`, where `mac` is the hex digest
+ * over the canonical JSON of the summary (keys sorted, so a
+ * reordered document still carries the same MAC). The secret is a
+ * non-empty string or `Buffer` and is never written into the text;
+ * an empty or mistyped secret is a configuration error, thrown
+ * before anything is rendered. Without `auditSecret` the plain form
+ * above is rendered, exactly as before.
+ *
  * Pure: the summary is only read, never mutated.
  */
 export function renderTaskSettlementsJson(
   summary: TaskSettlementsSummary,
+  opts?: AuditChainOptions,
 ): string {
+  const secret = opts?.auditSecret;
+  if (secret === undefined) {
+    assertSummaryShape(summary, "cannot render task settlements summary as JSON");
+    // Rebuild in canonical field order: a caller-built object may list
+    // the keys in any order, but the rendered document is always the
+    // same bytes for the same summary.
+    const ordered = {} as Record<string, number>;
+    for (const field of SUMMARY_FIELDS) {
+      ordered[field] = summary[field];
+    }
+    return JSON.stringify(ordered);
+  }
+  assertSummaryMacSecret(secret, "cannot render task settlements summary as JSON");
   assertSummaryShape(summary, "cannot render task settlements summary as JSON");
-  // Rebuild in canonical field order: a caller-built object may list
-  // the keys in any order, but the rendered document is always the
-  // same bytes for the same summary.
+  // Rebuild in canonical field order, as the plain form does, so the
+  // envelope's summary is the same bytes for the same summary.
   const ordered = {} as Record<string, number>;
   for (const field of SUMMARY_FIELDS) {
     ordered[field] = summary[field];
   }
-  return JSON.stringify(ordered);
+  const keyed: KeyedTaskSettlementsSummaryJson = {
+    v: 1,
+    summary: ordered as unknown as TaskSettlementsSummary,
+    mac: computeSummaryMac(ordered as unknown as TaskSettlementsSummary, secret),
+  };
+  return JSON.stringify(keyed);
 }
 
 /**
@@ -436,24 +584,101 @@ export function renderTaskSettlementsJson(
  * structural validation only. Importing a summary does not
  * re-verify the audit histories it claims to summarize.
  *
+ * Keyed mode: pass `{ auditSecret }` (`opts` is
+ * {@link AuditChainOptions}, the same shape the hash-chain functions
+ * take) and the input must be the keyed envelope
+ * `renderTaskSettlementsJson` writes with the same secret —
+ * `{ v: 1, summary, mac }`. The envelope is checked before any
+ * summary parsing (exactly the three fields, `v` exactly `1`, `mac`
+ * a 64-character lowercase hex string), the MAC is compared in
+ * constant time against the HMAC-SHA256 of the canonical JSON of
+ * the enclosed summary, and only then is the enclosed summary run
+ * through the shape check above — so a correctly-signed but
+ * malformed summary still reports a shape error, never a silent
+ * accept. A wrong secret, a missing secret, a tampered summary or
+ * MAC, a non-`1` version, or any extra envelope field (including a
+ * smuggled secret) all throw
+ * `cannot parse task settlements JSON: …`. The two forms never
+ * accept each other: a keyed document parsed without a secret fails
+ * the shape check on its envelope fields, and a plain document
+ * parsed with a secret fails the envelope check — a signed import
+ * cannot silently downgrade to the unkeyed form. The MAC
+ * authenticates the document; it does not re-verify the audit
+ * histories the summary claims to summarize.
+ *
  * Pure: the input string is only read, never mutated, and the
  * returned value is a fresh object (a second parse of the same
  * text yields an independent copy).
  */
-export function parseTaskSettlementsJson(text: string): TaskSettlementsSummary {
+export function parseTaskSettlementsJson(
+  text: string,
+  opts?: AuditChainOptions,
+): TaskSettlementsSummary {
+  const secret = opts?.auditSecret;
+  if (secret === undefined) {
+    if (typeof text !== "string") {
+      throw new Error("cannot parse task settlements JSON: input must be a JSON string");
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (err) {
+      throw new Error(
+        `cannot parse task settlements JSON: invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    assertSummaryShape(parsed, "cannot parse task settlements JSON");
+    return parsed as TaskSettlementsSummary;
+  }
+  assertSummaryMacSecret(secret, "cannot parse task settlements JSON");
   if (typeof text !== "string") {
     throw new Error("cannot parse task settlements JSON: input must be a JSON string");
   }
-  let parsed: unknown;
+  let envelope: unknown;
   try {
-    parsed = JSON.parse(text);
+    envelope = JSON.parse(text);
   } catch (err) {
     throw new Error(
       `cannot parse task settlements JSON: invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  assertSummaryShape(parsed, "cannot parse task settlements JSON");
-  return parsed as TaskSettlementsSummary;
+  const fail = (reason: string): never => {
+    throw new Error(`cannot parse task settlements JSON: ${reason}`);
+  };
+  if (!isRecord(envelope)) {
+    throw new Error(
+      "cannot parse task settlements JSON: keyed summary envelope must be an object",
+    );
+  }
+  for (const field of KEYED_ENVELOPE_FIELDS) {
+    if (!(field in envelope)) {
+      fail(`keyed summary envelope is missing field ${JSON.stringify(field)}`);
+    }
+  }
+  for (const key of Object.keys(envelope)) {
+    if (!(KEYED_ENVELOPE_FIELDS as readonly string[]).includes(key)) {
+      fail(`keyed summary envelope has unknown field ${JSON.stringify(key)}`);
+    }
+  }
+  if (envelope.v !== 1) {
+    fail(
+      `unsupported keyed summary version ${JSON.stringify(envelope.v)}`,
+    );
+  }
+  if (typeof envelope.mac !== "string" || !MAC_HEX.test(envelope.mac)) {
+    throw new Error(
+      "cannot parse task settlements JSON: keyed summary envelope mac must be a 64-character lowercase hex string",
+    );
+  }
+  const expectedMac = computeSummaryMac(
+    envelope.summary as TaskSettlementsSummary,
+    secret,
+  );
+  if (!constantTimeHexEqual(expectedMac, envelope.mac)) {
+    fail("mac mismatch");
+  }
+  assertSummaryShape(envelope.summary, "cannot parse task settlements JSON");
+  return envelope.summary as TaskSettlementsSummary;
 }
 
 /**

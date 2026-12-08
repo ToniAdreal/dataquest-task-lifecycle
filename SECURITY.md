@@ -231,6 +231,29 @@ and verification for the opt-in public-key payout webhook path
   any snapshot parsing, so a stolen envelope stops working at its
   expiry instead of resurrecting dead letters indefinitely. An
   envelope without `expiresAt` never expires.
+
+  Settlement summaries get the same treatment as an opt-in layer:
+  `renderTaskSettlementsJson(summary, { auditSecret })` wraps the
+  summary in an HMAC-SHA256 envelope `{ v: 1, summary, mac }` (same
+  shape and canonical form as the dedupe and outbox envelopes above,
+  and the sibling escrow `buildSettlementReport(history,
+  { auditKey })`), and `parseTaskSettlementsJson(text,
+  { auditSecret })` verifies the MAC in constant time before any
+  summary parsing. A rewritten persisted file — a shifted `paidTotal`
+  that hides an overpayment, a deleted `mismatched` count — then
+  fails closed at import instead of silently restating the batch
+  position. The unsigned JSON stays accepted as trusted
+  configuration, and the two forms never accept each other, so a
+  signed import cannot silently downgrade. The MAC is integrity
+  protection only, not encryption: the figures inside are
+  wire-visible values, and the secret is never written into the
+  envelope — a keyed summary must be handed the secret again on
+  import, like the audit secret above, and key storage and
+  distribution remain the caller's responsibility. Authenticating
+  the document is not re-verifying the histories it claims to
+  summarize: a correctly-signed summary of invented figures still
+  parses, and chain verification still belongs to
+  `verifyHistoryChain` over the tasks' own histories.
 - **Strict snapshot and history validation.** `TaskLifecycle.fromJSON`
   runs `parseSnapshot` (`src/taskLifecycle.ts`) on untrusted input:
   the schema-version gate (`v`, when present, must be exactly
