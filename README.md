@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2559 tests, all local
+npm test   # 2574 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1506,6 +1506,34 @@ a negative one) and `undefined` when either amount was never
 recorded — unlike `payoutMismatch()`, an exact settlement is still
 a result, not `undefined`, because a zero balance is information
 a caller displays.
+
+All three readers in one call is `buildTaskSettlementReport(task)`:
+it returns `{ taskId, state, quoted?, paid?, remaining?, payoutRef?,
+mismatch?, complete }` — the single-task settlement position, the
+counterpart to the batch `summarizeTaskSettlements()`. The composite
+answers are the helpers' own: `quoted` / `paid` / `remaining` are
+`remainingOwed()`'s triple whenever both amounts were recorded,
+`mismatch` is `payoutMismatch()`'s return verbatim, and `complete` is
+`isSettlementComplete()`'s default presence-only verdict — an under-
+or overpayment is still "complete" here, the `{ exact: true }`
+variant is deliberately not folded in. Presence is per field: a
+quoteless `PAID` task reports `paid` and `payoutRef` but no `quoted`,
+no `remaining`, and no `mismatch`; an unsettled quoted task reports
+`quoted` but no `paid`, no `remaining`, no `payoutRef`, and no
+`mismatch`. A `payoutRef` on `REQUEST_PAYOUT` alone never appears —
+only the `PAYOUT_COMPLETE` entry evidences the settlement. The report
+is pure and detached: a fresh object on every call, and mutating it
+cannot touch the task. A non-task input throws
+`invalid buildTaskSettlementReport: task must be a TaskLifecycle`.
+
+```ts
+import { buildTaskSettlementReport } from "dataquest-task-lifecycle";
+
+buildTaskSettlementReport(paidTask);
+// => { taskId: "DEMO-001", state: "PAID", quoted: 10000, paid: 9000,
+//      remaining: 1000, payoutRef: "xfer-88f2",
+//      mismatch: { quoted: 100, paid: 90, delta: -10 }, complete: true }
+```
 
 `payoutMismatch()` returns `undefined` — no mismatch to report — when
 the task is not `PAID`, when either amount was never recorded (the
@@ -3360,7 +3388,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2559 tests covering the happy path, reject→resubmit
+`npm test` runs 2574 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

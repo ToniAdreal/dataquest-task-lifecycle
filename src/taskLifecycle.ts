@@ -3045,6 +3045,150 @@ export function remainingOwed(task: TaskLifecycle): RemainingOwed | undefined {
 }
 
 /**
+ * One task's settlement position, as returned by
+ * {@link buildTaskSettlementReport}: the single-task counterpart to the
+ * batch {@link summarizeTaskSettlements} — everything finance needs to
+ * display or chase one task's settlement, in one call, without
+ * hand-scanning the audit history.
+ */
+export interface TaskSettlementReport {
+  /** The task's id. */
+  taskId: string;
+  /** The task's current state. */
+  state: TaskState;
+  /**
+   * Quoted (owed) amount from the last `ACCEPT` entry, in integer
+   * minor units — present whenever a quote was recorded, even when
+   * nothing has settled yet.
+   */
+  quoted?: number;
+  /**
+   * Actually settled amount from the last `PAYOUT_COMPLETE` entry, in
+   * integer minor units — present whenever a settlement was recorded,
+   * even when no quote was ever agreed.
+   */
+  paid?: number;
+  /**
+   * `quoted - paid`, in integer minor units: positive means still
+   * owed, zero settled exactly as quoted, negative overpaid. Present
+   * only when both amounts were recorded — a balance needs both
+   * sides, so a quoteless settlement or an unsettled quote carries no
+   * balance at all.
+   */
+  remaining?: number;
+  /**
+   * External payment reference from the last `PAYOUT_COMPLETE` entry
+   * — which transfer settled the task — present whenever the
+   * completion entry carries one. A reference on `REQUEST_PAYOUT`
+   * alone never counts: only the completion entry evidences the
+   * settlement itself.
+   */
+  payoutRef?: string;
+  /**
+   * The quote-vs-settled discrepancy, exactly as
+   * {@link payoutMismatch} reports it — present only when the task
+   * is `PAID`, both amounts were recorded, and they differ in integer
+   * minor units. An exactly-settled task carries no mismatch.
+   */
+  mismatch?: PayoutMismatch;
+  /**
+   * Whether the settlement is complete, exactly as
+   * {@link isSettlementComplete} with its default options reports it:
+   * `PAID` and the last `PAYOUT_COMPLETE` entry carries both a
+   * `payoutRef` and a `payoutAmount`. This is the presence-only
+   * reading — an under- or overpayment is still "complete" here.
+   * Callers that need exactness ask
+   * `isSettlementComplete(task, { exact: true })` themselves; the
+   * exact variant is deliberately NOT folded into this report.
+   */
+  complete: boolean;
+}
+
+/**
+ * Reconciliation helper: one task's settlement report — the single-task
+ * form of the batch {@link summarizeTaskSettlements}.
+ *
+ * The composite answers come from the three settlement readers, so
+ * this report can never disagree with them: `quoted` / `paid` /
+ * `remaining` are {@link remainingOwed}'s triple whenever both
+ * amounts were recorded, `mismatch` is {@link payoutMismatch}'s
+ * return verbatim, and `complete` is {@link isSettlementComplete}'s
+ * default (presence-only) verdict. The only reading the helpers do
+ * not answer on their own is presence of a single-sided amount and
+ * the payout reference — a quote with no settlement yet, a settlement
+ * with no quote, the transfer that settled the task — so those three
+ * facts are read from the same two entries the helpers read (last
+ * `ACCEPT`, last `PAYOUT_COMPLETE`), converted with the same
+ * {@link toMinorUnits} rule. No comparison logic is re-implemented
+ * here: the minor-unit conversion, the exact-settlement rule, and
+ * the entry selection are the helpers' own.
+ *
+ * Presence is per field, never padded: a quoteless `PAID` task
+ * reports `paid` and `payoutRef` but no `quoted`, no `remaining`,
+ * and no `mismatch`; an unsettled quoted task reports `quoted` but
+ * no `paid`, no `remaining`, no `payoutRef`, and no `mismatch`. An
+ * amount of 0 still counts as recorded (a zero-value settlement is
+ * still a settlement, the same rule the `requirePayoutAmount` gate
+ * uses); only `undefined` is missing. A legacy amount whose
+ * minor-unit conversion overflows (e.g. `1e308`) throws
+ * `minor units conversion overflowed: …` fail-fast, the same
+ * converter contract the three helpers rely on.
+ *
+ * Pure: reads the task, never mutates or dispatches, and returns a
+ * fresh object on every call — mutating the report cannot touch the
+ * task, and the `mismatch` it carries is the fresh object
+ * {@link payoutMismatch} builds. Fail-fast, before any field is
+ * read (backlog #1341, same-family sibling of the three guarded
+ * readers): a task that is not a task-shaped object throws
+ * `invalid buildTaskSettlementReport: task must be a TaskLifecycle`
+ * — the shared guard {@link assertTask}. A history entry that is not
+ * an object throws the `invalid isSettlementComplete: entry[N]: …`
+ * error from the completeness check, which runs first, instead of
+ * dying as a bare `TypeError`.
+ */
+export function buildTaskSettlementReport(
+  task: TaskLifecycle,
+): TaskSettlementReport {
+  assertTask(task, "buildTaskSettlementReport");
+  // Runs first: it is the reader that names a non-object history
+  // entry, so a malformed history reports that error instead of dying
+  // as a bare TypeError inside the readers below.
+  const complete = isSettlementComplete(task);
+  const owed = remainingOwed(task);
+  const mismatch = payoutMismatch(task);
+  // Single-sided presence only: when `owed` is defined its triple is
+  // used verbatim below, so these reads only ever supply a side the
+  // helpers could not report on their own.
+  let quoted: number | undefined;
+  let paid: number | undefined;
+  let payoutRef: string | undefined;
+  for (const entry of task.history) {
+    if (entry.event === "ACCEPT") {
+      quoted = entry.quotedAmount;
+    }
+    if (entry.event === "PAYOUT_COMPLETE") {
+      paid = entry.payoutAmount;
+      payoutRef = entry.payoutRef;
+    }
+  }
+  return {
+    taskId: task.id,
+    state: task.state,
+    ...(owed !== undefined
+      ? { quoted: owed.quoted, paid: owed.paid, remaining: owed.remaining }
+      : {
+          ...(quoted !== undefined
+            ? { quoted: toMinorUnits(quoted) }
+            : {}),
+          ...(paid !== undefined ? { paid: toMinorUnits(paid) } : {}),
+        }),
+    ...(payoutRef !== undefined ? { payoutRef } : {}),
+    ...(mismatch !== undefined ? { mismatch } : {}),
+    complete,
+  };
+}
+
+/**
  * Reconciliation helper: from a batch of tasks, return the ones whose
  * settled payout differs from the quoted amount — the batch form of
  * {@link payoutMismatch}, mirroring {@link unreconciledPayouts}' pure
