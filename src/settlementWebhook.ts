@@ -284,6 +284,7 @@ const VERIFY_PAYOUT_WEBHOOK_OPTION_FIELDS = new Set([
   "publicKey",
   "keyResolver",
   "keyId",
+  "expectedKeyId",
 ]);
 
 /**
@@ -1131,13 +1132,39 @@ export interface VerifyPayoutWebhookOptions {
    * its `X-Key-Id` header, or the built webhook's `keyId` field).
    * Only meaningful with `keyResolver`: the resolver is called with
    * this id. Present without a resolver it is a caller configuration
-   * error and throws (there is nothing to look it up in); present
-   * but not a non-empty string it throws the same way. Absent with
-   * a resolver, verification fails closed as `false` — a webhook
-   * that arrived without a key id has nothing to look up. With
-   * `publicKey` there is exactly one key, so no id is needed.
+   * error and throws (there is nothing to look it up in) — except
+   * when combined with `publicKey` and `expectedKeyId` (backlog
+   * #1618): then it is the observed header value the binding below
+   * is checked against, and the single key needs no lookup.
+   * Present but not a non-empty string it throws the same way.
+   * Absent with a resolver, verification fails closed as `false` —
+   * a webhook that arrived without a key id has nothing to look up.
+   * With `publicKey` there is exactly one key, so no id is needed
+   * unless the caller also pins `expectedKeyId`.
    */
   keyId?: string;
+  /**
+   * Opt-in expected signing-key id for the Ed25519 path (backlog
+   * #1618): pin the one `keyId` this receiver accepts. After the
+   * signature matches, the webhook's `keyId` (the `X-Key-Id`
+   * header value, passed as `opts.keyId`) must equal this value,
+   * or verification returns `false` — a signature that verifies
+   * under a different registered key (key confusion: the resolver
+   * happily returns another key the sender also holds) is still
+   * rejected. A missing `keyId` with this option set fails closed
+   * the same way: a webhook that arrived without an id cannot be
+   * shown to be the pinned key. Only the Ed25519 path is bound —
+   * an HMAC signature has no key id to bind, so `expectedKeyId`
+   * leaves the HMAC path untouched (a `sha256=` signature still
+   * verifies on its secret alone). With the `publicKey` single-key
+   * shape the caller passes the observed header value as `keyId`
+   * alongside this option; with `keyResolver` the id is already
+   * there, since the resolver is called with it. Must be a
+   * non-empty string when present, else a caller configuration
+   * error throws. `verifyPayoutWebhookStrict` passes it through
+   * unchanged.
+   */
+  expectedKeyId?: string;
 }
 
 /**
@@ -1247,6 +1274,21 @@ export interface VerifyPayoutWebhookOptions {
  * `publicKey` + `keyResolver` together all throw exactly as in a
  * single-shape call). `verifyPayoutWebhookStrict` passes dual
  * credentials through unchanged, with its three gates on by default.
+ *
+ * Key-id binding (backlog #1618): pass
+ * `{ expectedKeyId: "key-1" }` to pin the one signing key this
+ * receiver accepts on the Ed25519 path. After the signature
+ * matches, the webhook's `keyId` (the `X-Key-Id` header value,
+ * passed as `opts.keyId`) must equal it, or verification returns
+ * `false` — a signature that verifies under a different registered
+ * key is still rejected, so a sender holding two registered keys
+ * cannot have either one accepted. A missing `keyId` with the
+ * option set fails closed the same way. With the `publicKey`
+ * single-key shape, pass the observed header value as `keyId`
+ * alongside the expectation; with `keyResolver` the id is already
+ * there. The HMAC path is unaffected: a `sha256=` signature has
+ * no key id to bind and still verifies on its secret alone.
+ * `verifyPayoutWebhookStrict` passes the option through unchanged.
  */
 export function verifyPayoutWebhook(
   body: string | PayoutWebhookPayload,
@@ -1300,9 +1342,28 @@ export function verifyPayoutWebhook(
       "cannot verify payout webhook: pass either 'publicKey' or 'keyResolver', not both",
     );
   }
-  if (hasKeyId && !hasKeyResolver) {
+  // Key-id binding (backlog #1618): a pinned expectation must name
+  // a real id, exactly like `keyId` itself — an empty or non-string
+  // value is a caller bug, reported up front before any verification.
+  const hasExpectedKeyId = opts.expectedKeyId !== undefined;
+  if (
+    hasExpectedKeyId &&
+    (typeof opts.expectedKeyId !== "string" || opts.expectedKeyId.length === 0)
+  ) {
     throw new Error(
-      "cannot verify payout webhook: keyId requires keyResolver",
+      "cannot verify payout webhook: expectedKeyId must be a non-empty string",
+    );
+  }
+  // A `keyId` with no resolver to look it up in is meaningless —
+  // except when combined with `publicKey` and `expectedKeyId`
+  // (backlog #1618): then it is the observed header value the
+  // binding is checked against, and the single key needs no lookup.
+  // Without either a resolver or that binding there is nothing to
+  // do with it, so it still throws rather than being silently
+  // ignored.
+  if (hasKeyId && !hasKeyResolver && !(hasPublicKey && hasExpectedKeyId)) {
+    throw new Error(
+      "cannot verify payout webhook: keyId requires keyResolver (or publicKey with expectedKeyId)",
     );
   }
   if (hasKeyId && (typeof opts.keyId !== "string" || opts.keyId.length === 0)) {
@@ -1489,6 +1550,24 @@ export function verifyPayoutWebhook(
     }
   }
   if (!signatureMatches) return false;
+  // Key-id binding (backlog #1618): only after the signature
+  // matched, and only on the Ed25519 path — an HMAC signature has
+  // no key id to bind, so `expectedKeyId` leaves the HMAC path
+  // untouched. A webhook whose `keyId` differs from the pinned
+  // expectation (or that arrived without one) is rejected even
+  // though its signature verifies under another registered key:
+  // without this pin, a sender holding two registered keys could
+  // have either one accepted, and the receiver could not tell
+  // which key actually signed. The check compares the observed
+  // header value (`opts.keyId`), not the key the resolver
+  // returned — the resolver already ran on that same id.
+  if (
+    opts.expectedKeyId !== undefined &&
+    edMatch !== null &&
+    opts.keyId !== opts.expectedKeyId
+  ) {
+    return false;
+  }
   // The eventId gate is orthogonal to secret rotation and freshness and
   // runs only after the signature matched: forgeries fail above, never here.
   if (requireEventId && !payloadHasEventId(body)) return false;

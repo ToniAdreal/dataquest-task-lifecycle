@@ -247,7 +247,14 @@ and verification for the opt-in public-key payout webhook path
   closed the same way — `crypto.verify` over the resolved public
   key, with an unknown `keyId`, a bad resolver return, or a
   malformed `ed25519=` body all returning `false` — so a hostile
-  input cannot turn that path into an exception either. Verify over the raw body bytes — the object
+  input cannot turn that path into an exception either. Opt-in key-id
+  pinning (backlog #1618): pass `{ expectedKeyId }` to pin the one
+  signing key the receiver accepts on the Ed25519 path — after the
+  signature matches, a `keyId` that differs from the pin (or a missing
+  one) returns `false`, so a sender holding two registered keys cannot
+  have either one accepted; the pin compares the observed header value,
+  not the key the resolver returned. The HMAC path has no key id to
+  bind and is unaffected. Verify over the raw body bytes — the object
   overload re-stringifies with sorted (canonical) key order, so a
   receiver that rebuilds the payload object in a different key order
   still verifies, but raw bytes are the transport-safe path. An empty

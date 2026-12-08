@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2533 tests, all local
+npm test   # 2541 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1737,7 +1737,15 @@ bytes, the built webhook carries the `keyId`, delivery sends it as
 the `X-Key-Id` header, and the receiver verifies with
 `{ publicKey }` (one key) or `{ keyResolver, keyId }` (look the id
 up per webhook; an unknown id fails closed as `false`, never
-throws). The two credential shapes are mutually exclusive when
+throws). Opt-in key pinning: pass `{ expectedKeyId: "key-1" }` to pin
+the one signing key this receiver accepts — after the signature
+matches on the Ed25519 path, the webhook's `keyId` (the `X-Key-Id`
+header value, passed as `keyId`) must equal it, or verification
+returns `false`; a missing `keyId` fails closed the same way, so a
+sender holding two registered keys cannot have either one accepted.
+With `{ publicKey }`, pass the observed header value as `keyId`
+alongside the pin. The HMAC path has no key id to bind and is
+unaffected. The two credential shapes are mutually exclusive when
 signing — passing a secret together with a `signingKey` throws a
 configuration error — and on the verify side the positional secret
 still does not compose with a `publicKey`/`keyResolver`; the
@@ -2095,7 +2103,9 @@ signature, never a double signature, and
 `verifyPayoutWebhookStrict` passes them through unchanged. The
 positional secret does not compose: pairing it with a
 `publicKey`/`keyResolver` still throws a configuration error, and
-every per-shape validation still applies inside a dual call.
+every per-shape validation still applies inside a dual call. The
+`expectedKeyId` pin binds the Ed25519 leg of a dual call the same
+way (the HMAC leg has no key id to bind and is unaffected).
 
 Delivery is included: `deliverPayoutWebhook(url, webhook)` POSTs the
 signed payload as JSON with the `X-Hub-Signature-256: <signature>`
@@ -3325,7 +3335,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2533 tests covering the happy path, reject→resubmit
+`npm test` runs 2541 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
