@@ -90,7 +90,18 @@
  *      quoted-but-unpaid APPROVED task, and an overpaid task — one
  *      timed pass is one call, rotating through the four tasks,
  *      self-checked per iteration for all eight report fields
- *      against the hand-computed expectations.
+ *      against the hand-computed expectations. The batch form of
+ *      those reports travels as NDJSON, measured on two rows of its
+ *      own — `taskSettlementReportsToNdjson` exporting and
+ *      `taskSettlementReportsFromNdjson` importing the same fixed
+ *      mixed batch of five results (exactly-settled, underpaid,
+ *      quoteless-paid, quoted-but-unpaid, and one failure entry) —
+ *      one timed pass is one whole-batch conversion, the export
+ *      self-checked per iteration for byte-identical output and the
+ *      import self-checked per iteration for all five results
+ *      against the hand-computed expectations, with the export ->
+ *      import -> export byte-stability pinned once, outside the
+ *      timed loop.
  *      This is the batch pass finance reconciliation runs
  *      over a whole task set, as opposed to the per-task webhook paths
  *      above. A combined
@@ -1982,6 +1993,8 @@ import {
   tasksByFilters,
   tasksByPayoutRef,
   tasksByState,
+  taskSettlementReportsFromNdjson,
+  taskSettlementReportsToNdjson,
   totalPaidOut,
   totalQuoted,
   toMinorUnits,
@@ -2014,6 +2027,7 @@ import {
   type TaskHistoryEntry,
   type TaskLifecycleSignedSnapshotEnvelope,
   type TaskSettlementReport,
+  type TaskSettlementReportResult,
   type TaskSettlementsSummary,
   type TaskSettlementsSummaryDiff,
   type TaskSnapshot,
@@ -3052,6 +3066,160 @@ if (
 ) {
   throw new Error(
     "benchmark fixture failed: buildTaskSettlementReport reports differ from the hand-computed expectations",
+  );
+}
+
+// taskSettlementReportsToNdjson / taskSettlementReportsFromNdjson
+// fixture: the batch form of the single-task settlement reports,
+// measured on two rows of its own — one whole-batch export and one
+// whole-batch import per timed pass. The batch is the same mixed
+// shape the NDJSON tests round-trip (backlog #1638):
+//   - BENCH-NDJSON-01: PAID, quoted 100, settled exactly 100, ref
+//     "bench-pay-ndjson-01" -> { quoted: 10000, paid: 10000,
+//     remaining: 0, payoutRef: "bench-pay-ndjson-01", no mismatch,
+//     complete: true };
+//   - BENCH-NDJSON-02: PAID, quoted 100, settled 90, ref
+//     "bench-pay-ndjson-02" -> { quoted: 10000, paid: 9000,
+//     remaining: 1000, mismatch: { quoted: 100, paid: 90,
+//     delta: -10 }, complete: true } — the underpaid direction;
+//   - BENCH-NDJSON-03: PAID, never quoted, settled 50, ref
+//     "bench-pay-ndjson-03" -> { paid: 5000,
+//     payoutRef: "bench-pay-ndjson-03", no quoted, no remaining, no
+//     mismatch, complete: true } — the quoteless shape;
+//   - BENCH-NDJSON-04: APPROVED carrying a 100 quote, never paid
+//     -> { quoted: 10000 } only, complete: false — the unsettled
+//     shape (six entries: PUBLISH -> ACCEPT -> START_CAPTURE ->
+//     SUBMIT -> BEGIN_REVIEW -> APPROVE);
+//   - BENCH-NDJSON-05: a failure entry — no report, the error text
+//     carried verbatim.
+// Hand-computed, never derived by calling
+// taskSettlementReportsToNdjson itself; the export text is pinned
+// once at module load, and the import's per-iteration self-check
+// pins every report field against the expectations below.
+const taskSettlementReportNdjsonBatch: TaskSettlementReportResult[] = [
+  {
+    taskId: "BENCH-NDJSON-01",
+    report: buildTaskSettlementReport(
+      buildPaidTask("BENCH-NDJSON-01", {
+        quotedAmount: 100,
+        payoutAmount: 100,
+        payoutRef: "bench-pay-ndjson-01",
+      }),
+    ),
+  },
+  {
+    taskId: "BENCH-NDJSON-02",
+    report: buildTaskSettlementReport(
+      buildPaidTask("BENCH-NDJSON-02", {
+        quotedAmount: 100,
+        payoutAmount: 90,
+        payoutRef: "bench-pay-ndjson-02",
+      }),
+    ),
+  },
+  {
+    taskId: "BENCH-NDJSON-03",
+    report: buildTaskSettlementReport(
+      buildPaidTask("BENCH-NDJSON-03", {
+        payoutAmount: 50,
+        payoutRef: "bench-pay-ndjson-03",
+      }),
+    ),
+  },
+  {
+    taskId: "BENCH-NDJSON-04",
+    report: buildTaskSettlementReport(
+      buildApprovedTask("BENCH-NDJSON-04", 100),
+    ),
+  },
+  {
+    taskId: "BENCH-NDJSON-05",
+    error:
+      "cannot build settlement report for BENCH-NDJSON-05: task is in DRAFT, no settlement has happened yet",
+  },
+];
+const expectedTaskSettlementReportNdjson: Array<{
+  taskId: string;
+  state: TaskState;
+  quoted?: number;
+  paid?: number;
+  remaining?: number;
+  payoutRef?: string;
+  mismatch?: PayoutMismatch;
+  complete: boolean;
+}> = [
+  {
+    taskId: "BENCH-NDJSON-01",
+    state: "PAID",
+    quoted: 10000,
+    paid: 10000,
+    remaining: 0,
+    payoutRef: "bench-pay-ndjson-01",
+    complete: true,
+  },
+  {
+    taskId: "BENCH-NDJSON-02",
+    state: "PAID",
+    quoted: 10000,
+    paid: 9000,
+    remaining: 1000,
+    payoutRef: "bench-pay-ndjson-02",
+    mismatch: { quoted: 100, paid: 90, delta: -10 },
+    complete: true,
+  },
+  {
+    taskId: "BENCH-NDJSON-03",
+    state: "PAID",
+    paid: 5000,
+    payoutRef: "bench-pay-ndjson-03",
+    complete: true,
+  },
+  {
+    taskId: "BENCH-NDJSON-04",
+    state: "APPROVED",
+    quoted: 10000,
+    complete: false,
+  },
+];
+const expectedTaskSettlementReportNdjsonError =
+  "cannot build settlement report for BENCH-NDJSON-05: task is in DRAFT, no settlement has happened yet";
+const taskSettlementReportsNdjsonFixture = taskSettlementReportsToNdjson(
+  taskSettlementReportNdjsonBatch,
+);
+function checkTaskSettlementReportNdjsonBatch(
+  results: readonly TaskSettlementReportResult[],
+): boolean {
+  if (results.length !== 5) return false;
+  for (let i = 0; i < 4; i++) {
+    const result = results[i]!;
+    if (
+      result.taskId !== expectedTaskSettlementReportNdjson[i]!.taskId ||
+      result.report === undefined ||
+      !checkTaskSettlementReport(
+        result.report,
+        expectedTaskSettlementReportNdjson[i]!,
+      )
+    ) {
+      return false;
+    }
+  }
+  const failed = results[4]!;
+  return (
+    failed.taskId === "BENCH-NDJSON-05" &&
+    failed.report === undefined &&
+    failed.error === expectedTaskSettlementReportNdjsonError
+  );
+}
+if (
+  !checkTaskSettlementReportNdjsonBatch(
+    taskSettlementReportsFromNdjson(taskSettlementReportsNdjsonFixture),
+  ) ||
+  taskSettlementReportsToNdjson(
+    taskSettlementReportsFromNdjson(taskSettlementReportsNdjsonFixture),
+  ) !== taskSettlementReportsNdjsonFixture
+) {
+  throw new Error(
+    "benchmark fixture failed: taskSettlementReports NDJSON batch differs from the hand-computed expectations",
   );
 }
 
@@ -16743,6 +16911,33 @@ function benchBuildTaskSettlementReport(): number {
   }, ITERATIONS);
 }
 
+function benchTaskSettlementReportsToNdjson(): number {
+  return measure(() => {
+    if (
+      taskSettlementReportsToNdjson(taskSettlementReportNdjsonBatch) !==
+      taskSettlementReportsNdjsonFixture
+    ) {
+      throw new Error(
+        "benchmark self-check failed: taskSettlementReportsToNdjson",
+      );
+    }
+  }, ITERATIONS);
+}
+
+function benchTaskSettlementReportsFromNdjson(): number {
+  return measure(() => {
+    if (
+      !checkTaskSettlementReportNdjsonBatch(
+        taskSettlementReportsFromNdjson(taskSettlementReportsNdjsonFixture),
+      )
+    ) {
+      throw new Error(
+        "benchmark self-check failed: taskSettlementReportsFromNdjson",
+      );
+    }
+  }, ITERATIONS);
+}
+
 function benchTotalQuoted(): number {
   return measure(() => {
     if (totalQuoted(totalQuotedBatch) !== expectedTotalQuoted) {
@@ -18599,6 +18794,8 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "isSettlementComplete (3 verdicts: complete PAID, missing-amount PAID, non-PAID)", ops: benchIsSettlementComplete() },
   { path: "remainingOwed (4-task set: exact, partial, quoted-unpaid, no-quote)", ops: benchRemainingOwed() },
   { path: "buildTaskSettlementReport (4-task set, rotating: exact, underpaid, approved-unpaid, overpaid)", ops: benchBuildTaskSettlementReport() },
+  { path: "taskSettlementReportsToNdjson (5-result mixed batch)", ops: benchTaskSettlementReportsToNdjson() },
+  { path: "taskSettlementReportsFromNdjson (5-result mixed batch)", ops: benchTaskSettlementReportsFromNdjson() },
   { path: "totalQuoted (10 mixed tasks)", ops: benchTotalQuoted() },
   { path: "summarizeTaskSettlements (10 mixed tasks)", ops: benchSummarizeTaskSettlements() },
   { path: "diffTaskSettlementsSummaries (10-task summaries, 4 fields moved)", ops: benchDiffTaskSettlementsSummaries() },

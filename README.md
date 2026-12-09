@@ -3644,7 +3644,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred forty-five hot
+`npm run bench` measures locally-observed throughput for the one hundred forty-seven hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3774,7 +3774,14 @@ on its own row — one task per report shape it distinguishes (an exactly-settle
 task, an underpaid task, a quoted-but-unpaid APPROVED task, and an overpaid
 task), one timed pass is one call rotating through the four tasks, self-checked
 per iteration for all eight report fields against the hand-computed
-expectations, summary
+expectations, plus the batch form of those reports as NDJSON
+(`taskSettlementReportsToNdjson` / `taskSettlementReportsFromNdjson`
+over the same fixed mixed batch of five results — exactly-settled,
+underpaid, quoteless-paid, quoted-but-unpaid, and one failure entry —
+one timed pass is one whole-batch conversion, the export self-checked
+per iteration for byte-identical output and the import self-checked
+per iteration for all five results against the hand-computed
+expectations), summary
 comparison (`diffTaskSettlementsSummaries` over two fixed summaries — one
 identical pair, one four-field move) and summary text rendering
 (`renderTaskSettlements` over the same fixed summary — nine lines, pinned
@@ -5032,6 +5039,8 @@ See the throughput row below. One real run on 2026-11-16:
 | isSettlementComplete (3 verdicts: complete PAID, missing-amount PAID, non-PAID) | ~257,129 ops/sec (3.89 µs/op) |
 | remainingOwed (4-task set: exact, partial, quoted-unpaid, no-quote) | ~66,420 ops/sec (15.06 µs/op) |
 | buildTaskSettlementReport (4-task set, rotating: exact, underpaid, approved-unpaid, overpaid) | ~16,739 ops/sec (59.74 µs/op) |
+| taskSettlementReportsToNdjson (5-result mixed batch) | ~46,996 ops/sec (21.28 µs/op) |
+| taskSettlementReportsFromNdjson (5-result mixed batch) | ~36,744 ops/sec (27.22 µs/op) |
 | totalQuoted (10 mixed tasks) | ~17,457 ops/sec (57.28 µs/op) |
 | summarizeTaskSettlements (10 mixed tasks) | ~21,195 ops/sec (47.18 µs/op) |
 | diffTaskSettlementsSummaries (10-task summaries, 4 fields moved) | ~821,488 ops/sec (1.22 µs/op) |
@@ -5155,7 +5164,9 @@ on a 2026-12-04 run; the approvalStatement, Quorum snapshot, Quorum revoke cycle
 2026-12-05 run; the settleArbitrationSplitCents row was measured on a
 2026-12-05 run; the deliverPayoutWebhook Ed25519 row was measured on a
 2026-12-07 run; the keyed NDJSON round-trip row was measured on a 2026-12-08 run; the buildTaskSettlementReport row was measured on a
-2026-12-09 run; the rest of the table is the
+2026-12-09 run; the taskSettlementReportsToNdjson /
+taskSettlementReportsFromNdjson rows were measured on a 2026-12-09
+run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
