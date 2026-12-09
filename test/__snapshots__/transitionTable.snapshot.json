@@ -86,6 +86,11 @@
   },
   {
     "from": "PAYOUT_PENDING",
+    "event": "PARTIAL_PAYOUT",
+    "to": "PAYOUT_PENDING"
+  },
+  {
+    "from": "PAYOUT_PENDING",
     "event": "EXPIRE",
     "to": "EXPIRED"
   },

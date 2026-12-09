@@ -151,6 +151,7 @@ export type TaskEvent =
   | "RESUBMIT"
   | "REQUEST_PAYOUT"
   | "PAYOUT_COMPLETE"
+  | "PARTIAL_PAYOUT"
   | "DISPUTE"
   | "ARBITRATE_APPROVE"
   | "ARBITRATE_REJECT"
@@ -174,7 +175,11 @@ const TRANSITIONS: Record<TaskState, Partial<Record<TaskEvent, TaskState>>> = {
   SUBMITTED: { BEGIN_REVIEW: "IN_REVIEW", EXPIRE: "EXPIRED" },
   IN_REVIEW: { APPROVE: "APPROVED", REJECT: "REJECTED", EXPIRE: "EXPIRED" },
   APPROVED: { REQUEST_PAYOUT: "PAYOUT_PENDING", EXPIRE: "EXPIRED" },
-  PAYOUT_PENDING: { PAYOUT_COMPLETE: "PAID", EXPIRE: "EXPIRED" },
+  PAYOUT_PENDING: {
+    PAYOUT_COMPLETE: "PAID",
+    PARTIAL_PAYOUT: "PAYOUT_PENDING",
+    EXPIRE: "EXPIRED",
+  },
   PAID: {},
   REJECTED: { DISPUTE: "DISPUTED", RESUBMIT: "CAPTURING" },
   DISPUTED: {
@@ -1746,15 +1751,20 @@ export function actOnStaleTasks(
  *
  * Strict variant: `isSettlementComplete(task, { exact: true })` (see
  * {@link IsSettlementCompleteOptions}) additionally requires the
- * settled amount to equal the quote on the last `ACCEPT` entry in
- * integer minor units — the read-side counterpart to the
- * `requireExactPayout` dispatch gate. A task whose last `ACCEPT`
- * entry carries no quote can never be exactly complete (there is
- * nothing to compare the settlement against), so it reports `false`
- * even though the default call reports `true`. The default stays
- * presence-only: an under- or overpayment is still "complete" until
- * a caller asks for exactness, so `unreconciledPayouts()` (which
- * calls this predicate without options) keeps its existing population.
+ * cumulative settled amount — every `PARTIAL_PAYOUT` installment plus
+ * the final `PAYOUT_COMPLETE` amount (backlog #1635) — to equal the
+ * quote on the last `ACCEPT` entry in integer minor units — the
+ * read-side counterpart to the `requireExactPayout` dispatch gate. A
+ * task whose last `ACCEPT` entry carries no quote can never be
+ * exactly complete (there is nothing to compare the settlement
+ * against), so it reports `false` even though the default call
+ * reports `true`. The default stays presence-only: an under- or
+ * overpayment is still "complete" until a caller asks for exactness,
+ * so `unreconciledPayouts()` (which calls this predicate without
+ * options) keeps its existing population. Note the presence check
+ * itself is unchanged: it still reads the completion entry only —
+ * installments alone, without a `PAYOUT_COMPLETE` entry carrying
+ * both fields, never make a task complete.
  *
  * Pure: reads the task, never mutates or dispatches.
  *
@@ -1777,14 +1787,15 @@ export function actOnStaleTasks(
 /** Options for {@link isSettlementComplete}. */
 export interface IsSettlementCompleteOptions {
   /**
-   * When `true`, the task is only complete when the settled amount
-   * equals the quoted amount in integer minor units
-   * ({@link toMinorUnits}) — the read-side counterpart to the
-   * `requireExactPayout` dispatch gate. A task with no quote on its
-   * last `ACCEPT` entry can never be exactly complete (there is
-   * nothing to compare the settlement against), so it reports
-   * `false`. Default `false`: presence of both fields is enough,
-   * exactly as before.
+   * When `true`, the task is only complete when the cumulative settled
+   * amount — every `PARTIAL_PAYOUT` installment plus the final
+   * `PAYOUT_COMPLETE` amount (backlog #1635) — equals the quoted
+   * amount in integer minor units ({@link toMinorUnits}) — the
+   * read-side counterpart to the `requireExactPayout` dispatch gate.
+   * A task with no quote on its last `ACCEPT` entry can never be
+   * exactly complete (there is nothing to compare the settlement
+   * against), so it reports `false`. Default `false`: presence of
+   * both fields is enough, exactly as before.
    */
   exact?: boolean;
 }
@@ -1830,7 +1841,12 @@ export function isSettlementComplete(
   }
   if (opts?.exact === true) {
     if (quoted === undefined) return false;
-    return toMinorUnits(complete.payoutAmount) === toMinorUnits(quoted);
+    // Cumulative settled amount (backlog #1635): every PARTIAL_PAYOUT
+    // installment plus the final PAYOUT_COMPLETE amount. Without
+    // installments this is exactly the completion entry's amount.
+    const paidMinorUnits = cumulativePaidMinorUnits(task.history);
+    if (paidMinorUnits === undefined) return false;
+    return paidMinorUnits === toMinorUnits(quoted);
   }
   return true;
 }
@@ -2422,15 +2438,53 @@ export function settleArbitrationSplitCents(
 }
 
 /**
+ * Cumulative settled amount recorded on a task's audit history, in
+ * integer minor units ({@link toMinorUnits}): every `PARTIAL_PAYOUT`
+ * installment's `payoutAmount` plus the final `PAYOUT_COMPLETE`
+ * amount, when present (backlog #1635). A task with no installment
+ * and no completion entry returns `undefined` — "nothing settled
+ * yet" — so callers can tell "no payment recorded" from a recorded
+ * zero. There is at most one `PAYOUT_COMPLETE` entry (PAID is
+ * terminal), so the last-wins reading the older readers used is
+ * the same value this sum returns when no installments exist; the
+ * sum only changes the answer once installments are recorded.
+ *
+ * Amounts are summed in minor units, so no binary-float error can
+ * accumulate across installments. A legacy sub-cent amount rounds
+ * per entry through {@link toMinorUnits}, the same rule the readers
+ * already applied to the single completion entry; a legacy giant
+ * whose conversion overflows throws `minor units conversion
+ * overflowed: …` fail-fast, the same converter contract the
+ * readers rely on.
+ */
+function cumulativePaidMinorUnits(
+  history: readonly TaskHistoryEntry[],
+): number | undefined {
+  let paid: number | undefined;
+  for (const entry of history) {
+    if (
+      (entry.event === "PARTIAL_PAYOUT" ||
+        entry.event === "PAYOUT_COMPLETE") &&
+      entry.payoutAmount !== undefined
+    ) {
+      paid = (paid ?? 0) + toMinorUnits(entry.payoutAmount);
+    }
+  }
+  return paid;
+}
+
+/**
  * Reconciliation helper: sum the actual settled payout amounts across a
- * batch of `PAID` tasks. For each task it reads the `payoutAmount`
- * recorded on its `PAYOUT_COMPLETE` entry (see {@link DispatchOptions})
- * and accumulates the sum in integer minor units
- * ({@link toMinorUnits}), returning the total in major units — so no
- * binary-float error can accumulate across the batch, however many
- * tasks it holds (the same money convention as the sibling
- * escrow-state-machine-ts, applied per entry instead of once at the
- * total).
+ * batch of `PAID` tasks. For each task it reads the cumulative settled
+ * amount — every `PARTIAL_PAYOUT` installment plus the `PAYOUT_COMPLETE`
+ * amount (see {@link DispatchOptions}) — and accumulates the sum in
+ * integer minor units ({@link toMinorUnits}), returning the total in
+ * major units — so no binary-float error can accumulate across the
+ * batch, however many tasks it holds (the same money convention as the
+ * sibling escrow-state-machine-ts, applied per entry instead of once
+ * at the total). Without installments the cumulative amount is exactly
+ * the completion entry's amount, so the no-installment behavior is
+ * unchanged.
  *
  * Honest accounting rules, all deliberate:
  *  - only `PAID` tasks contribute; in-flight or otherwise-terminated
@@ -2504,20 +2558,20 @@ export function totalPaidOut(tasks: readonly TaskLifecycle[]): number {
   let totalMinorUnits = 0;
   for (const task of tasks) {
     if (task.state !== "PAID") continue;
-    let complete: TaskHistoryEntry | undefined;
-    for (const entry of task.history) {
-      if (entry.event === "PAYOUT_COMPLETE") complete = entry;
-    }
-    if (complete?.payoutAmount !== undefined) {
+    // Cumulative settled amount (backlog #1635): every PARTIAL_PAYOUT
+    // installment plus the final PAYOUT_COMPLETE amount. Without
+    // installments this is exactly the completion entry's amount,
+    // so the no-installment behavior is unchanged.
+    let entryMinorUnits: number | undefined;
+    try {
+      entryMinorUnits = cumulativePaidMinorUnits(task.history);
+    } catch {
       // The converter fails fast on a legacy giant (backlog #844); a
       // settled entry's conversion failure is this function's own
       // overflow error, so the #838 read-side contract is unchanged.
-      let entryMinorUnits: number;
-      try {
-        entryMinorUnits = toMinorUnits(complete.payoutAmount);
-      } catch {
-        throw new Error("total paid out computation overflowed: inputs too large");
-      }
+      throw new Error("total paid out computation overflowed: inputs too large");
+    }
+    if (entryMinorUnits !== undefined) {
       totalMinorUnits += entryMinorUnits;
       if (!Number.isSafeInteger(totalMinorUnits)) {
         throw new Error("total paid out computation overflowed: inputs too large");
@@ -2840,10 +2894,8 @@ export function summarizeTaskSettlements(
     if (task.state !== "PAID") continue;
     paid += 1;
     let accept: TaskHistoryEntry | undefined;
-    let complete: TaskHistoryEntry | undefined;
     for (const entry of task.history) {
       if (entry.event === "ACCEPT") accept = entry;
-      if (entry.event === "PAYOUT_COMPLETE") complete = entry;
     }
     let quotedMinorUnits = 0;
     if (accept?.quotedAmount !== undefined) {
@@ -2859,14 +2911,17 @@ export function summarizeTaskSettlements(
       unquotedPaid += 1;
     }
     let paidMinorUnits = 0;
-    if (complete?.payoutAmount !== undefined) {
+    // Cumulative settled amount (backlog #1635): every PARTIAL_PAYOUT
+    // installment plus the final PAYOUT_COMPLETE amount. Without
+    // installments this is exactly the completion entry's amount, so
+    // the gap identity (gap === quotedTotal - paidTotal) keeps
+    // holding against totalPaidOut's cumulative reading.
+    try {
+      paidMinorUnits = cumulativePaidMinorUnits(task.history) ?? 0;
+    } catch {
       // Same fail-fast translation as the quoted half, mirroring
       // totalPaidOut's contract.
-      try {
-        paidMinorUnits = toMinorUnits(complete.payoutAmount);
-      } catch {
-        throw overflow();
-      }
+      throw overflow();
     }
     if (accept?.quotedAmount === undefined) {
       unquotedPaidTotal += paidMinorUnits;
@@ -2899,7 +2954,14 @@ export function summarizeTaskSettlements(
 export interface PayoutMismatch {
   /** Quoted (owed) amount from the last `ACCEPT` entry. */
   quoted: number;
-  /** Actually settled amount from the `PAYOUT_COMPLETE` entry. */
+  /**
+   * Actually settled amount: the cumulative total — every
+   * `PARTIAL_PAYOUT` installment plus the `PAYOUT_COMPLETE` amount
+   * (backlog #1635) — when installments exist; the completion entry's
+   * amount verbatim otherwise, so a legacy sub-cent entry still
+   * reports its recorded value while the delta below stays the
+   * minor-unit comparison.
+   */
   paid: number;
   /**
    * `paid - quoted`, in integer minor units ({@link toMinorUnits})
@@ -2916,11 +2978,18 @@ export interface PayoutMismatch {
  * against what actually settled.
  *
  * The quote is the `quotedAmount` on the LAST `ACCEPT` entry; the
- * settled amount is the `payoutAmount` on the `PAYOUT_COMPLETE` entry
- * (the same entry {@link totalPaidOut} reads). Returns
+ * settled amount is the cumulative paid amount — every `PARTIAL_PAYOUT`
+ * installment plus the `PAYOUT_COMPLETE` amount (backlog #1635; the
+ * same sum {@link totalPaidOut} reads). Returns
  * `{ quoted, paid, delta }` with
  * `delta = (toMinorUnits(paid) - toMinorUnits(quoted)) / 100` —
- * negative is an underpayment, positive an overpayment. Both amounts
+ * negative is an underpayment, positive an overpayment. The `paid`
+ * field itself reports the cumulative total when installments exist
+ * and the completion entry's amount verbatim otherwise: a legacy
+ * sub-cent entry (quoted 100.005, paid 100.004) still reports
+ * `paid: 100.004` with `delta: -0.01` — the verbatim amount is what
+ * the ledger recorded, the minor-unit delta is what the comparison
+ * means. Both amounts
  * are compared in integer minor units (cents), so the comparison is
  * exact: a legacy sub-cent pair that rounds to the same cent (quoted
  * 100.001, paid 100.002) is not a mismatch, and a pair a cent apart
@@ -2957,6 +3026,7 @@ export function payoutMismatch(task: TaskLifecycle): PayoutMismatch | undefined 
   if (task.state !== "PAID") return undefined;
   let quoted: number | undefined;
   let paid: number | undefined;
+  let hasInstallment = false;
   for (const entry of task.history) {
     if (entry.event === "ACCEPT") {
       quoted = entry.quotedAmount;
@@ -2964,13 +3034,31 @@ export function payoutMismatch(task: TaskLifecycle): PayoutMismatch | undefined 
     if (entry.event === "PAYOUT_COMPLETE") {
       paid = entry.payoutAmount;
     }
+    if (
+      entry.event === "PARTIAL_PAYOUT" &&
+      entry.payoutAmount !== undefined
+    ) {
+      hasInstallment = true;
+    }
   }
-  if (quoted === undefined || paid === undefined) return undefined;
+  // Cumulative settled amount (backlog #1635): every PARTIAL_PAYOUT
+  // installment plus the final PAYOUT_COMPLETE amount. Without
+  // installments this is exactly the completion entry's amount.
+  const paidMinorUnits = cumulativePaidMinorUnits(task.history);
+  if (quoted === undefined || paidMinorUnits === undefined) return undefined;
   const quotedMinorUnits = toMinorUnits(quoted);
-  const paidMinorUnits = toMinorUnits(paid);
   if (quotedMinorUnits === paidMinorUnits) return undefined;
   const delta = (paidMinorUnits - quotedMinorUnits) / 100;
-  return { quoted, paid, delta };
+  // `paid` reports what settled. With installments it is the
+  // cumulative total (minor units back to major units); without them
+  // it is the completion entry's amount verbatim — a legacy sub-cent
+  // entry (100.004) still reports 100.004, while the delta stays the
+  // minor-unit comparison (see the JSDoc).
+  return {
+    quoted,
+    paid: hasInstallment ? paidMinorUnits / 100 : paid!,
+    delta,
+  };
 }
 
 /**
@@ -2997,12 +3085,18 @@ export interface RemainingOwed {
  * outstanding.
  *
  * The quote is the `quotedAmount` on the LAST `ACCEPT` entry; the
- * settled amount is the `payoutAmount` on the `PAYOUT_COMPLETE`
- * entry (the same entries {@link payoutMismatch} reads). Returns
+ * settled amount is the cumulative paid amount — every `PARTIAL_PAYOUT`
+ * installment plus the `PAYOUT_COMPLETE` amount (backlog #1635; the
+ * same sum {@link payoutMismatch} reads). Returns
  * `{ quoted, paid, remaining }` in integer minor units
  * ({@link toMinorUnits}), with `remaining = quoted - paid` — so an
  * exactly-settled task reports `remaining: 0`, an underpayment a
- * positive balance, and an overpayment a negative one.
+ * positive balance, and an overpayment a negative one. A task that
+ * overpays in installments reports the negative balance as the
+ * installments land: overpayment is reported here, never blocked —
+ * the dispatch-time gates (`requireExactPayout`, `maxPayoutAmount`)
+ * are the ones that refuse an overpayment, and only when enabled
+ * (see {@link TaskLifecycleOptions}).
  *
  * Returns `undefined` — "no balance to report" — when either amount
  * was never recorded (no `ACCEPT` quote, or no `PAYOUT_COMPLETE`
@@ -3025,18 +3119,20 @@ export interface RemainingOwed {
 export function remainingOwed(task: TaskLifecycle): RemainingOwed | undefined {
   assertTask(task, "remainingOwed");
   let quoted: number | undefined;
-  let paid: number | undefined;
   for (const entry of task.history) {
     if (entry.event === "ACCEPT") {
       quoted = entry.quotedAmount;
     }
-    if (entry.event === "PAYOUT_COMPLETE") {
-      paid = entry.payoutAmount;
-    }
   }
-  if (quoted === undefined || paid === undefined) return undefined;
+  // Cumulative settled amount (backlog #1635): every PARTIAL_PAYOUT
+  // installment plus the final PAYOUT_COMPLETE amount. Without
+  // installments this is exactly the completion entry's amount — and
+  // because the check is presence-based, a PAYOUT_PENDING task that
+  // has already received installments reports its shrinking balance
+  // here, before any completion entry exists.
+  const paidMinorUnits = cumulativePaidMinorUnits(task.history);
+  if (quoted === undefined || paidMinorUnits === undefined) return undefined;
   const quotedMinorUnits = toMinorUnits(quoted);
-  const paidMinorUnits = toMinorUnits(paid);
   return {
     quoted: quotedMinorUnits,
     paid: paidMinorUnits,
@@ -3063,9 +3159,10 @@ export interface TaskSettlementReport {
    */
   quoted?: number;
   /**
-   * Actually settled amount from the last `PAYOUT_COMPLETE` entry, in
-   * integer minor units — present whenever a settlement was recorded,
-   * even when no quote was ever agreed.
+   * Actually settled amount — every `PARTIAL_PAYOUT` installment plus
+   * the final `PAYOUT_COMPLETE` amount (backlog #1635) — in integer
+   * minor units, present whenever a settlement was recorded, even
+   * when no quote was ever agreed.
    */
   paid?: number;
   /**
@@ -3117,11 +3214,12 @@ export interface TaskSettlementReport {
  * not answer on their own is presence of a single-sided amount and
  * the payout reference — a quote with no settlement yet, a settlement
  * with no quote, the transfer that settled the task — so those three
- * facts are read from the same two entries the helpers read (last
- * `ACCEPT`, last `PAYOUT_COMPLETE`), converted with the same
- * {@link toMinorUnits} rule. No comparison logic is re-implemented
- * here: the minor-unit conversion, the exact-settlement rule, and
- * the entry selection are the helpers' own.
+ * facts are read from the same entries the helpers read (last
+ * `ACCEPT`, every `PARTIAL_PAYOUT` installment, last
+ * `PAYOUT_COMPLETE`), converted with the same {@link toMinorUnits}
+ * rule. No comparison logic is re-implemented here: the minor-unit
+ * conversion, the exact-settlement rule, and the entry selection are
+ * the helpers' own.
  *
  * Presence is per field, never padded: a quoteless `PAID` task
  * reports `paid` and `payoutRef` but no `quoted`, no `remaining`,
@@ -3160,14 +3258,26 @@ export function buildTaskSettlementReport(
   // used verbatim below, so these reads only ever supply a side the
   // helpers could not report on their own.
   let quoted: number | undefined;
-  let paid: number | undefined;
+  let paidMinorUnits: number | undefined;
   let payoutRef: string | undefined;
   for (const entry of task.history) {
     if (entry.event === "ACCEPT") {
       quoted = entry.quotedAmount;
     }
+    if (
+      entry.event === "PARTIAL_PAYOUT" ||
+      entry.event === "PAYOUT_COMPLETE"
+    ) {
+      // Cumulative (backlog #1635): installments add to the settled
+      // amount, summed in minor units so the total stays exact; the
+      // reference still comes from the completion entry only — only
+      // it evidences the settlement itself.
+      if (entry.payoutAmount !== undefined) {
+        paidMinorUnits =
+          (paidMinorUnits ?? 0) + toMinorUnits(entry.payoutAmount);
+      }
+    }
     if (entry.event === "PAYOUT_COMPLETE") {
-      paid = entry.payoutAmount;
       payoutRef = entry.payoutRef;
     }
   }
@@ -3180,7 +3290,7 @@ export function buildTaskSettlementReport(
           ...(quoted !== undefined
             ? { quoted: toMinorUnits(quoted) }
             : {}),
-          ...(paid !== undefined ? { paid: toMinorUnits(paid) } : {}),
+          ...(paidMinorUnits !== undefined ? { paid: paidMinorUnits } : {}),
         }),
     ...(payoutRef !== undefined ? { payoutRef } : {}),
     ...(mismatch !== undefined ? { mismatch } : {}),
@@ -3919,20 +4029,25 @@ export type RolePolicy = Partial<Record<TaskEvent, string[]>>;
  * where the settled amount must equal the agreed quote to the cent.
  * The comparison is in integer minor units ({@link toMinorUnits}), so
  * a legacy sub-cent pair that rounds to the same cent is not a
- * mismatch, exactly the rule `payoutMismatch` uses. The gate only
- * compares when both amounts exist: a task whose last `ACCEPT` entry
- * carries no `quotedAmount` has nothing to compare against, so the
- * dispatch passes (the same "no quote, no mismatch" rule
- * `payoutMismatch` returns `undefined` under), and a missing
- * `payoutAmount` is the `requirePayoutAmount` gate's job, not this
- * one's — the two switches stay orthogonal, and enabling only this
- * one never turns a missing amount into an error. The switch is task
- * configuration, not audit data, but it IS written into the
- * `toJSON()` snapshot envelope when enabled, so `fromJSON()` restores
- * it — an explicit `opts.requireExactPayout` overrides the snapshot's
- * value, and a legacy snapshot without the field restores gate-off.
- * `fromHistory(id, history, { requireExactPayout: true })` still
- * re-enables it on a history-only rebuild. Invalid values throw
+ * mismatch, exactly the rule `payoutMismatch` uses. With installments
+ * (backlog #1635) the compared amount is cumulative — every
+ * `PARTIAL_PAYOUT` installment plus the closing `PAYOUT_COMPLETE`
+ * amount — so a task that paid 60 in installments closes with a 40
+ * final payment, and an installment that would take the cumulative
+ * total past the quote is refused outright (the exact settlement
+ * would become unreachable). The gate only compares when both amounts
+ * exist: a task whose last `ACCEPT` entry carries no `quotedAmount`
+ * has nothing to compare against, so the dispatch passes (the same
+ * "no quote, no mismatch" rule `payoutMismatch` returns `undefined`
+ * under), and a missing `payoutAmount` is the `requirePayoutAmount`
+ * gate's job, not this one's — the two switches stay orthogonal, and
+ * enabling only this one never turns a missing amount into an error.
+ * The switch is task configuration, not audit data, but it IS written
+ * into the `toJSON()` snapshot envelope when enabled, so `fromJSON()`
+ * restores it — an explicit `opts.requireExactPayout` overrides the
+ * snapshot's value, and a legacy snapshot without the field restores
+ * gate-off. `fromHistory(id, history, { requireExactPayout: true })`
+ * still re-enables it on a history-only rebuild. Invalid values throw
  * `invalid option: …` at construction.
  *
  * `maxPayoutAmount` is an optional cap on the settled amount a
@@ -3940,7 +4055,12 @@ export type RolePolicy = Partial<Record<TaskEvent, string[]>>;
  * the "a $200 quote settled for $2,000,000" shape: when set,
  * `dispatch("PAYOUT_COMPLETE")` whose `payoutAmount` exceeds the
  * cap throws `payout amount exceeds maxPayoutAmount: …` and
- * appends nothing. Exactly at the cap passes. The cap must be a
+ * appends nothing. Exactly at the cap passes. With installments
+ * (backlog #1635) the capped amount is cumulative — every
+ * `PARTIAL_PAYOUT` installment plus the closing `PAYOUT_COMPLETE`
+ * amount — so splitting a payment across installments cannot smuggle
+ * it past the cap, and an installment that would take the cumulative
+ * total past the cap is refused outright. The cap must be a
  * positive finite number with at most 2 decimal places — the same
  * minor-unit bar dispatch applies to `payoutAmount` itself — so
  * the comparison runs in integer minor units ({@link toMinorUnits})
@@ -4774,7 +4894,12 @@ export interface DispatchOptions {
    * with at most 2 decimal places — exactly representable in integer
    * minor units (see {@link toMinorUnits}) — when provided; an invalid
    * value throws `invalid dispatch options: …` up front, before
-   * anything mutates.
+   * anything mutates. On `PARTIAL_PAYOUT` (backlog #1635) it is
+   * mandatory and must be greater than 0 — an installment without an
+   * amount, or of 0, throws instead — and the settlement readers
+   * (`remainingOwed`, `totalPaidOut`, `payoutMismatch`,
+   * `isSettlementComplete`) sum every installment plus the final
+   * `PAYOUT_COMPLETE` amount as the cumulative settled amount.
    */
   payoutAmount?: number;
   /**
@@ -7371,10 +7496,15 @@ export class TaskLifecycle {
    * anything mutates. The {@link totalPaidOut} reconciliation helper sums
    * it across `PAID` tasks; a task without one contributes 0 (sums only
    * what was recorded, not what was owed). Like `payoutRef`, it is accepted
-   * on any event but intended for `PAYOUT_COMPLETE`. The
-   * {@link unreconciledPayouts} reconciliation helper flags a `PAID`
-   * task whose completion entry lacks either field, so a reference
-   * without a recorded amount is still unreconciled.
+   * on any event but intended for `PAYOUT_COMPLETE` — and for
+   * `PARTIAL_PAYOUT` (backlog #1635), where it is mandatory and must be
+   * greater than 0: an installment records part of the quote being paid
+   * while the task stays `PAYOUT_PENDING`, and the settlement readers
+   * sum every installment plus the final `PAYOUT_COMPLETE` amount as the
+   * cumulative settled amount. The {@link unreconciledPayouts}
+   * reconciliation helper flags a `PAID` task whose completion entry
+   * lacks either field, so a reference without a recorded amount is
+   * still unreconciled.
    *
    * `opts.quotedAmount` is the quoted (owed) counterpart: the amount the
    * task was agreed to pay, recorded verbatim into the audit entry. It
@@ -7474,9 +7604,14 @@ export class TaskLifecycle {
    * The gate only compares when both amounts exist: a task with no
    * quote on its last `ACCEPT` passes (nothing to compare against),
    * and a missing `payoutAmount` is the `requirePayoutAmount` gate's
-   * job. The default stays advisory: without the switch, an
-   * under- or overpayment still lands in `PAID` and is only visible
-   * to the {@link payoutMismatch} / {@link remainingOwed} readers.
+   * job. With installments (backlog #1635) the compared amount is
+   * cumulative — every `PARTIAL_PAYOUT` installment plus the closing
+   * payment — so a task that paid 60 in installments closes with a
+   * 40 final payment, and an installment that would take the
+   * cumulative total past the quote is refused outright. The default
+   * stays advisory: without the switch, an under- or overpayment
+   * still lands in `PAID` and is only visible to the
+   * {@link payoutMismatch} / {@link remainingOwed} readers.
    *
    * After the audit entry is appended, registered `subscribe()` listeners
    * are notified (event, from, to, entry) in subscription order; a listener
@@ -7797,8 +7932,38 @@ export class TaskLifecycle {
         "payout amount required: PAYOUT_COMPLETE must carry a payoutAmount when requirePayoutAmount is enabled",
       );
     }
+    if (event === "PARTIAL_PAYOUT" && opts?.payoutAmount === undefined) {
+      // An installment without an amount is accounting noise: the event
+      // exists to record that part of the quote was paid (backlog
+      // #1635), so the amount is mandatory here, not optional the way
+      // it is on PAYOUT_COMPLETE (where the advisory default stays
+      // legal). Unlike requirePayoutAmount this is not opt-in
+      // configuration — it is the event's own semantics — so it fires
+      // regardless of the task's gate switches. Checked before the
+      // idempotency key is consumed, so a rejected dispatch consumes
+      // nothing.
+      throw new Error(
+        "payout amount required: PARTIAL_PAYOUT must carry a payoutAmount",
+      );
+    }
     if (
-      event === "PAYOUT_COMPLETE" &&
+      event === "PARTIAL_PAYOUT" &&
+      opts?.payoutAmount !== undefined &&
+      opts.payoutAmount <= 0
+    ) {
+      // A zero installment settles nothing and would let a caller pad
+      // the history with empty payments; a zero-value settlement is
+      // still a settlement on PAYOUT_COMPLETE, but a zero installment
+      // is not a payment. Negatives never reach here — the shape
+      // validation up front already rejects them — so this gate only
+      // ever fires on exactly 0. Checked before the idempotency key
+      // is consumed, so a rejected dispatch consumes nothing.
+      throw new Error(
+        `payout amount must be positive: PARTIAL_PAYOUT payoutAmount ${opts.payoutAmount} must be greater than 0`,
+      );
+    }
+    if (
+      (event === "PAYOUT_COMPLETE" || event === "PARTIAL_PAYOUT") &&
       this._requireExactPayout &&
       opts?.payoutAmount !== undefined
     ) {
@@ -7814,24 +7979,55 @@ export class TaskLifecycle {
       // cannot smuggle a matching quote in alongside the payment.
       // Checked before the idempotency key is consumed, so a rejected
       // dispatch consumes nothing and leaves no trace.
+      //
+      // With installments (backlog #1635) the "settled amount" is
+      // cumulative — every PARTIAL_PAYOUT installment plus this
+      // dispatch's amount. On PAYOUT_COMPLETE the cumulative total
+      // must equal the quote (a task that paid 60 in installments
+      // closes with a 40 final payment, not another 100); on
+      // PARTIAL_PAYOUT the installment must not take the cumulative
+      // total past the quote, or the exact settlement becomes
+      // unreachable — the closing payment would need a negative
+      // amount. Without installments the cumulative total is exactly
+      // this dispatch's amount, so the no-installment behavior and
+      // error text are unchanged.
       let quoted: number | undefined;
+      let priorPartialMinorUnits = 0;
       for (const entry of this._history) {
         if (entry.event === "ACCEPT") {
           quoted = entry.quotedAmount;
         }
+        if (
+          entry.event === "PARTIAL_PAYOUT" &&
+          entry.payoutAmount !== undefined
+        ) {
+          priorPartialMinorUnits += toMinorUnits(entry.payoutAmount);
+        }
       }
       if (quoted !== undefined) {
-        const paidMinorUnits = toMinorUnits(opts.payoutAmount);
+        const cumulativeMinorUnits =
+          priorPartialMinorUnits + toMinorUnits(opts.payoutAmount);
         const quotedMinorUnits = toMinorUnits(quoted);
-        if (paidMinorUnits !== quotedMinorUnits) {
+        if (event === "PAYOUT_COMPLETE") {
+          if (cumulativeMinorUnits !== quotedMinorUnits) {
+            if (priorPartialMinorUnits === 0) {
+              throw new Error(
+                `payout amount mismatch: PAYOUT_COMPLETE payoutAmount ${opts.payoutAmount} does not match quotedAmount ${quoted} from the last ACCEPT entry when requireExactPayout is enabled`,
+              );
+            }
+            throw new Error(
+              `payout amount mismatch: cumulative payout ${cumulativeMinorUnits / 100} (PARTIAL_PAYOUT ${priorPartialMinorUnits / 100} + PAYOUT_COMPLETE ${opts.payoutAmount}) does not match quotedAmount ${quoted} from the last ACCEPT entry when requireExactPayout is enabled`,
+            );
+          }
+        } else if (cumulativeMinorUnits > quotedMinorUnits) {
           throw new Error(
-            `payout amount mismatch: PAYOUT_COMPLETE payoutAmount ${opts.payoutAmount} does not match quotedAmount ${quoted} from the last ACCEPT entry when requireExactPayout is enabled`,
+            `payout amount mismatch: PARTIAL_PAYOUT payoutAmount ${opts.payoutAmount} would take the cumulative payout to ${cumulativeMinorUnits / 100}, exceeding quotedAmount ${quoted} from the last ACCEPT entry when requireExactPayout is enabled`,
           );
         }
       }
     }
     if (
-      event === "PAYOUT_COMPLETE" &&
+      (event === "PAYOUT_COMPLETE" || event === "PARTIAL_PAYOUT") &&
       this._maxPayoutAmount !== undefined &&
       opts?.payoutAmount !== undefined
     ) {
@@ -7849,12 +8045,35 @@ export class TaskLifecycle {
       // nothing and leaves no trace. With requireExactPayout also
       // on, both gates must pass: the amount must equal the quote
       // AND stay under the cap.
+      //
+      // With installments (backlog #1635) the "settled amount" is
+      // cumulative — every PARTIAL_PAYOUT installment plus this
+      // dispatch's amount — so splitting a payment across
+      // installments cannot smuggle it past the cap. Without
+      // installments the cumulative total is exactly this dispatch's
+      // amount, so the no-installment behavior and error text are
+      // unchanged.
+      let priorPartialMinorUnits = 0;
+      for (const entry of this._history) {
+        if (
+          entry.event === "PARTIAL_PAYOUT" &&
+          entry.payoutAmount !== undefined
+        ) {
+          priorPartialMinorUnits += toMinorUnits(entry.payoutAmount);
+        }
+      }
+      const cumulativeMinorUnits =
+        priorPartialMinorUnits + toMinorUnits(opts.payoutAmount);
       if (
-        toMinorUnits(opts.payoutAmount) >
-        toMinorUnits(this._maxPayoutAmount)
+        cumulativeMinorUnits > toMinorUnits(this._maxPayoutAmount)
       ) {
+        if (event === "PAYOUT_COMPLETE" && priorPartialMinorUnits === 0) {
+          throw new Error(
+            `payout amount exceeds maxPayoutAmount: PAYOUT_COMPLETE payoutAmount ${opts.payoutAmount} exceeds maxPayoutAmount ${this._maxPayoutAmount}`,
+          );
+        }
         throw new Error(
-          `payout amount exceeds maxPayoutAmount: PAYOUT_COMPLETE payoutAmount ${opts.payoutAmount} exceeds maxPayoutAmount ${this._maxPayoutAmount}`,
+          `payout amount exceeds maxPayoutAmount: cumulative payout ${cumulativeMinorUnits / 100} (${event} ${opts.payoutAmount} on top of ${priorPartialMinorUnits / 100} already paid in PARTIAL_PAYOUT installments) exceeds maxPayoutAmount ${this._maxPayoutAmount}`,
         );
       }
     }

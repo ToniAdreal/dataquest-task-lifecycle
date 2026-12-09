@@ -61,12 +61,14 @@ interface WalkResult {
 }
 
 /**
- * Walk dispatch: the two events that need caller-supplied amounts get
- * them here. Every ACCEPT quotes 106.30, and a split always carries the
+ * Walk dispatch: the events that need caller-supplied amounts get
+ * them here. Every ACCEPT quotes 106.30, a split always carries the
  * 70/30 division (7441/3189) that sums to it — a walk's single ACCEPT
  * is the last ACCEPT, so ARBITRATE_SPLIT always has a quote to sum
- * against. Every other event takes the plain actor (plus the walk
- * note when the caller passes one).
+ * against — and every PARTIAL_PAYOUT pays a fixed 10.00 installment
+ * (the amount is mandatory on that event, backlog #1635). Every other
+ * event takes the plain actor (plus the walk note when the caller
+ * passes one).
  */
 function walkDispatch(
   task: TaskLifecycle,
@@ -78,10 +80,12 @@ function walkDispatch(
     actor: string;
     note?: string;
     quotedAmount?: number;
+    payoutAmount?: number;
     splitCents?: { workerCents: number; refundCents: number };
   } = { actor };
   if (note !== undefined) opts.note = note;
   if (event === "ACCEPT") opts.quotedAmount = 106.3;
+  if (event === "PARTIAL_PAYOUT") opts.payoutAmount = 10;
   if (event === "ARBITRATE_SPLIT") {
     opts.splitCents = { workerCents: 7441, refundCents: 3189 };
   }

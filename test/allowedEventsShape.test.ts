@@ -93,7 +93,7 @@ test("all thirteen states return their pre-guard event lists", () => {
   assert.deepEqual(allowedEvents("SUBMITTED"), ["BEGIN_REVIEW", "EXPIRE"]);
   assert.deepEqual(allowedEvents("IN_REVIEW"), ["APPROVE", "REJECT", "EXPIRE"]);
   assert.deepEqual(allowedEvents("APPROVED"), ["REQUEST_PAYOUT", "EXPIRE"]);
-  assert.deepEqual(allowedEvents("PAYOUT_PENDING"), ["PAYOUT_COMPLETE", "EXPIRE"]);
+  assert.deepEqual(allowedEvents("PAYOUT_PENDING"), ["PAYOUT_COMPLETE", "PARTIAL_PAYOUT", "EXPIRE"]);
   assert.deepEqual(allowedEvents("REJECTED"), ["DISPUTE", "RESUBMIT"]);
   assert.deepEqual(allowedEvents("DISPUTED"), [
     "ARBITRATE_APPROVE",

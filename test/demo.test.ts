@@ -939,7 +939,7 @@ Allowed events by state (allowedEvents over all 14 states):
   SUBMITTED       -> BEGIN_REVIEW, EXPIRE
   IN_REVIEW       -> APPROVE, REJECT, EXPIRE
   APPROVED        -> REQUEST_PAYOUT, EXPIRE
-  PAYOUT_PENDING  -> PAYOUT_COMPLETE, EXPIRE
+  PAYOUT_PENDING  -> PAYOUT_COMPLETE, PARTIAL_PAYOUT, EXPIRE
   PAID            -> (none — terminal)
   REJECTED        -> DISPUTE, RESUBMIT
   DISPUTED        -> ARBITRATE_APPROVE, ARBITRATE_REJECT, ARBITRATE_SPLIT
@@ -960,19 +960,19 @@ Standalone history parsing (parseHistory on a fixed external history):
   invalid copy: parseHistory FAILED — invalid history: entry[2]: from OPEN does not continue previous to ACCEPTED (a broken chain is rejected and the original parse is untouched)
 
 Transition table JSON export (transitionTableJson for front-end / docs tooling):
-  transitionTableJson(): 23 edges as canonical JSON (2-space indent, trailing newline; parsed back: 23 edges)
+  transitionTableJson(): 24 edges as canonical JSON (2-space indent, trailing newline; parsed back: 24 edges)
   first edge (index 0): DRAFT --PUBLISH--> OPEN
   payout edge (index 16): PAYOUT_PENDING --PAYOUT_COMPLETE--> PAID
-  last edge (index 22): DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED
+  last edge (index 23): DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED
   key order per edge: from, event, to on every edge: true (the canonical field order a consumer can rely on)
 
 State diagram generation (stateDiagram from the transition table):
-  stateDiagram(): 28 lines, 23 edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)
+  stateDiagram(): 29 lines, 24 edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)
   first line: \`\`\`mermaid
   second line: stateDiagram-v2
   initial transition (line 4): [*] --> DRAFT
   first edge (line 5): DRAFT --> OPEN : PUBLISH
-  last edge (line 27): DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT
+  last edge (line 28): DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT
   last line: \`\`\`
 
 README diagram sync check (readmeDiagramInSync on this repo's README):
@@ -1018,7 +1018,7 @@ Terminal-state judgement (isTerminal over all 14 states):
   SUBMITTED       -> isTerminal: false (2 outgoing edges in transitionTable())
   IN_REVIEW       -> isTerminal: false (3 outgoing edges in transitionTable())
   APPROVED        -> isTerminal: false (2 outgoing edges in transitionTable())
-  PAYOUT_PENDING  -> isTerminal: false (2 outgoing edges in transitionTable())
+  PAYOUT_PENDING  -> isTerminal: false (3 outgoing edges in transitionTable())
   PAID            -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())
   REJECTED        -> isTerminal: false (2 outgoing edges in transitionTable())
   DISPUTED        -> isTerminal: false (3 outgoing edges in transitionTable())
@@ -4929,7 +4929,7 @@ test("demo shows the allowed-events listing segment in-process: every state's ev
     { state: "SUBMITTED", events: ["BEGIN_REVIEW", "EXPIRE"] },
     { state: "IN_REVIEW", events: ["APPROVE", "REJECT", "EXPIRE"] },
     { state: "APPROVED", events: ["REQUEST_PAYOUT", "EXPIRE"] },
-    { state: "PAYOUT_PENDING", events: ["PAYOUT_COMPLETE", "EXPIRE"] },
+    { state: "PAYOUT_PENDING", events: ["PAYOUT_COMPLETE", "PARTIAL_PAYOUT", "EXPIRE"] },
     { state: "PAID", events: [] },
     { state: "REJECTED", events: ["DISPUTE", "RESUBMIT"] },
     { state: "DISPUTED", events: ["ARBITRATE_APPROVE", "ARBITRATE_REJECT", "ARBITRATE_SPLIT"] },
@@ -5123,7 +5123,7 @@ test("demo shows the transition-table JSON export segment in-process: the parsed
     await runDemo();
   const text = lines.join("\n");
 
-  // Hand-written expectations — the full 23-edge table written
+  // Hand-written expectations — the full 24-edge table written
   // out here in declaration order, never derived by calling
   // transitionTableJson itself.
   const EXPECTED = [
@@ -5144,6 +5144,7 @@ test("demo shows the transition-table JSON export segment in-process: the parsed
     { from: "APPROVED", event: "REQUEST_PAYOUT", to: "PAYOUT_PENDING" },
     { from: "APPROVED", event: "EXPIRE", to: "EXPIRED" },
     { from: "PAYOUT_PENDING", event: "PAYOUT_COMPLETE", to: "PAID" },
+    { from: "PAYOUT_PENDING", event: "PARTIAL_PAYOUT", to: "PAYOUT_PENDING" },
     { from: "PAYOUT_PENDING", event: "EXPIRE", to: "EXPIRED" },
     { from: "REJECTED", event: "DISPUTE", to: "DISPUTED" },
     { from: "REJECTED", event: "RESUBMIT", to: "CAPTURING" },
@@ -5184,10 +5185,10 @@ test("demo shows the transition-table JSON export segment in-process: the parsed
     "transition-table JSON export segment must follow the standalone history parsing segment",
   );
   for (const line of [
-    "  transitionTableJson(): 23 edges as canonical JSON (2-space indent, trailing newline; parsed back: 23 edges)",
+    "  transitionTableJson(): 24 edges as canonical JSON (2-space indent, trailing newline; parsed back: 24 edges)",
     "  first edge (index 0): DRAFT --PUBLISH--> OPEN",
     "  payout edge (index 16): PAYOUT_PENDING --PAYOUT_COMPLETE--> PAID",
-    "  last edge (index 22): DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED",
+    "  last edge (index 23): DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED",
   ]) {
     assert.ok(text.includes(line), `missing export line: ${line}`);
   }
@@ -5252,6 +5253,7 @@ test("demo shows the state diagram generation segment in-process: the generated 
     "    APPROVED --> PAYOUT_PENDING : REQUEST_PAYOUT",
     "    APPROVED --> EXPIRED : EXPIRE",
     "    PAYOUT_PENDING --> PAID : PAYOUT_COMPLETE",
+    "    PAYOUT_PENDING --> PAYOUT_PENDING : PARTIAL_PAYOUT",
     "    PAYOUT_PENDING --> EXPIRED : EXPIRE",
     "    REJECTED --> DISPUTED : DISPUTE",
     "    REJECTED --> CAPTURING : RESUBMIT",
@@ -5263,10 +5265,10 @@ test("demo shows the state diagram generation segment in-process: the generated 
   assert.deepEqual(stateDiagramText.split("\n"), EXPECTED_LINES);
   // The shape the backlog pins: first line is the mermaid fence,
   // the block carries the stateDiagram-v2 header, and the edge
-  // count equals the transition-table snapshot's pinned 23.
+  // count equals the transition-table snapshot's pinned 24.
   assert.equal(stateDiagramText.split("\n")[0], "```mermaid");
   assert.ok(stateDiagramText.includes("stateDiagram-v2"));
-  assert.equal(stateDiagramEdgeCount, 23);
+  assert.equal(stateDiagramEdgeCount, 24);
   assert.equal(stateDiagramEdgeCount, transitionTable().length);
   // Cross-check against the library generator itself and the
   // README-embedded copy — the demo segment is not
@@ -5289,12 +5291,12 @@ test("demo shows the state diagram generation segment in-process: the generated 
     "state diagram generation segment must follow the transition-table JSON export segment",
   );
   for (const line of [
-    "  stateDiagram(): 28 lines, 23 edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)",
+    "  stateDiagram(): 29 lines, 24 edges (generated from transitionTable() — the Mermaid block the README embeds verbatim)",
     "  first line: ```mermaid",
     "  second line: stateDiagram-v2",
     "  initial transition (line 4): [*] --> DRAFT",
     "  first edge (line 5): DRAFT --> OPEN : PUBLISH",
-    "  last edge (line 27): DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT",
+    "  last edge (line 28): DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT",
   ]) {
     assert.ok(text.includes(line), `missing diagram line: ${line}`);
   }
@@ -6551,13 +6553,13 @@ test("demo shows the terminal-state judgement segment in-process: all 14 states 
   // Independent checks built in the test — the demo segment
   // is not self-certifying: the standalone function reproduces
   // the same verdicts, and the transition table's own shape
-  // (states with no outgoing edge, 23 edges in total)
+  // (states with no outgoing edge, 24 edges in total)
   // reproduces the same terminal set.
   for (const { state, terminal } of EXPECTED) {
     assert.equal(isTerminal(state), terminal, `state ${state}`);
   }
   const edges = transitionTable();
-  assert.equal(edges.length, 23);
+  assert.equal(edges.length, 24);
   const withOutgoing = new Set(edges.map((e) => e.from));
   assert.deepEqual(
     EXPECTED.map(({ state }) => state).filter((s) => !withOutgoing.has(s)),
@@ -6585,7 +6587,7 @@ test("demo shows the terminal-state judgement segment in-process: all 14 states 
     "  SUBMITTED       -> isTerminal: false (2 outgoing edges in transitionTable())",
     "  IN_REVIEW       -> isTerminal: false (3 outgoing edges in transitionTable())",
     "  APPROVED        -> isTerminal: false (2 outgoing edges in transitionTable())",
-    "  PAYOUT_PENDING  -> isTerminal: false (2 outgoing edges in transitionTable())",
+    "  PAYOUT_PENDING  -> isTerminal: false (3 outgoing edges in transitionTable())",
     "  PAID            -> isTerminal: true (terminal — 0 outgoing edges in transitionTable())",
     "  REJECTED        -> isTerminal: false (2 outgoing edges in transitionTable())",
     "  DISPUTED        -> isTerminal: false (3 outgoing edges in transitionTable())",

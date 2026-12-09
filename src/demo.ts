@@ -6098,10 +6098,10 @@ export async function runDemo(): Promise<DemoResult> {
   // derived by calling transitionTableJson itself (the demo
   // tests cross-check the full parsed edge list against the
   // committed snapshot as well):
-  //   23 edges in total
+  //   24 edges in total
   //   index 0  (first):  DRAFT --PUBLISH--> OPEN
   //   index 16 (payout): PAYOUT_PENDING --PAYOUT_COMPLETE--> PAID
-  //   index 22 (last):   DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED
+  //   index 23 (last):   DISPUTED --ARBITRATE_SPLIT--> SPLIT_SETTLED
   //   every edge carries its keys in from, event, to order
   // The segment is pure: no task instance, no dispatch, no
   // network, no randomness, no wall clock.
@@ -6137,15 +6137,15 @@ export async function runDemo(): Promise<DemoResult> {
   // expectations — written out here from src/taskLifecycle.ts,
   // never derived by calling stateDiagram itself (the demo tests
   // cross-check the full generated block line by line as well):
-  //   28 lines in total, 23 of them edge lines
+  //   29 lines in total, 24 of them edge lines
   //   line 1:  ```mermaid (the opening fence)
   //   line 2:  stateDiagram-v2
   //   line 4:      [*] --> DRAFT (the initial transition)
   //   line 5:      DRAFT --> OPEN : PUBLISH (the first edge)
-  //   line 27:     DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT (last edge)
-  //   line 28: ``` (the closing fence)
+  //   line 28:     DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT (last edge)
+  //   line 29: ``` (the closing fence)
   // The edge-line count must equal the transition table's edge
-  // count — the same 23 the committed snapshot pins — and the
+  // count — the same 24 the committed snapshot pins — and the
   // segment asserts that here, outside the printed summary: a
   // diagram whose shape broke would fail the demo itself, not
   // just a test. The segment is pure: no task instance, no
@@ -6612,7 +6612,7 @@ export async function runDemo(): Promise<DemoResult> {
   //   SUBMITTED      -> false (2 outgoing edges)
   //   IN_REVIEW      -> false (3 outgoing edges)
   //   APPROVED       -> false (2 outgoing edges)
-  //   PAYOUT_PENDING -> false (2 outgoing edges)
+  //   PAYOUT_PENDING -> false (3 outgoing edges)
   //   PAID           -> true  (terminal, 0 outgoing edges)
   //   REJECTED       -> false (2 outgoing edges)
   //   DISPUTED       -> false (3 outgoing edges)
@@ -6620,7 +6620,7 @@ export async function runDemo(): Promise<DemoResult> {
   //   ABANDONED      -> true  (terminal, 0 outgoing edges)
   //   EXPIRED        -> true  (terminal, 0 outgoing edges)
   // The outgoing counts are the transition table's own shape
-  // (23 edges in total), and the segment cross-checks the two
+  // (24 edges in total), and the segment cross-checks the two
   // views against each other outside the printed lines: the
   // isTerminal set must equal, state for state, the set of
   // states with no outgoing edge in `transitionTable()`, and
@@ -6652,7 +6652,7 @@ export async function runDemo(): Promise<DemoResult> {
     SUBMITTED: 2,
     IN_REVIEW: 3,
     APPROVED: 2,
-    PAYOUT_PENDING: 2,
+    PAYOUT_PENDING: 3,
     PAID: 0,
     REJECTED: 2,
     DISPUTED: 3,
@@ -6689,7 +6689,7 @@ export async function runDemo(): Promise<DemoResult> {
     ALL_STATES.length !== 14 ||
     enumeratedStates.size !== 14 ||
     !ALL_STATES.every((state) => enumeratedStates.has(state)) ||
-    terminalEdges.length !== 23 ||
+    terminalEdges.length !== 24 ||
     terminalByState.length !== 14 ||
     !terminalByState.every(
       ({ state, terminal }) => terminal === terminalExpected[state],

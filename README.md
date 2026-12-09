@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2574 tests, all local
+npm test   # 2594 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -616,6 +616,7 @@ stateDiagram-v2
     APPROVED --> PAYOUT_PENDING : REQUEST_PAYOUT
     APPROVED --> EXPIRED : EXPIRE
     PAYOUT_PENDING --> PAID : PAYOUT_COMPLETE
+    PAYOUT_PENDING --> PAYOUT_PENDING : PARTIAL_PAYOUT
     PAYOUT_PENDING --> EXPIRED : EXPIRE
     REJECTED --> DISPUTED : DISPUTE
     REJECTED --> CAPTURING : RESUBMIT
@@ -633,7 +634,7 @@ stateDiagram-v2
   (`invalid transition:` / `invalid allowedEvents:` /
   `invalid isTerminal: unknown state …`); a mistyped state never
   silently reads as "no transition" / "no events" / "not terminal".
-- Terminal states: `PAID`, `ABANDONED`, `EXPIRED`.
+- Terminal states: `PAID`, `SPLIT_SETTLED`, `ABANDONED`, `EXPIRED`.
 - `transitionTableJson()` exports the whole transition table as canonical
   JSON; `test/__snapshots__/transitionTable.snapshot.json` is the committed
   snapshot (`test/transitionSnapshot.test.ts` fails if the table ever
@@ -1432,7 +1433,7 @@ tasks:
 ```ts
 import { totalPaidOut } from "dataquest-task-lifecycle";
 
-totalPaidOut(allTasks); // => 20630.0 — sum of recorded PAYOUT_COMPLETE amounts
+totalPaidOut(allTasks); // => 20630.0 — sum of cumulative settled amounts (installments + final payment)
 ```
 
 Honest accounting rules: only `PAID` tasks contribute; a `PAID` task
@@ -1446,6 +1447,35 @@ amount (or batch sum) whose minor-unit total overflows throws
 `total paid out computation overflowed: inputs too large` instead of
 returning `Infinity` — legacy snapshots stay readable, only summing
 them fails, loudly.
+
+### Installment payouts (`PARTIAL_PAYOUT`)
+
+A quote that settles in tranches is recorded installment by
+installment: `dispatch("PARTIAL_PAYOUT", { payoutAmount, payoutRef? })`
+from `PAYOUT_PENDING` stays in `PAYOUT_PENDING` — the task only moves
+to `PAID` on the closing `PAYOUT_COMPLETE`, which may itself carry 0
+when the installments already covered the quote. The amount is
+mandatory on this event and must be greater than 0 (a missing or zero
+installment throws before anything is appended); the usual shape rules
+apply (finite, ≥ 0, at most 2 decimal places). Every installment keeps
+its own `payoutRef` in the audit history, so each tranche stays
+traceable to its transfer.
+
+The settlement readers sum every installment plus the final payment
+as the cumulative settled amount: `remainingOwed()` reports the
+shrinking balance while the task is still pending, `totalPaidOut()`
+and `payoutMismatch()` read the cumulative total once the task is
+`PAID`, and `isSettlementComplete(task, { exact: true })` compares
+the cumulative total against the quote. Overpayment by installments
+is reported, not blocked, by default — the same "negative remaining
+means overpaid" rule as a single overpaid completion — but the
+opt-in gates compare cumulatively when enabled: with
+`requireExactPayout: true` an installment that would take the
+cumulative total past the quote is refused (the exact settlement
+would become unreachable) and the closing payment must bring the
+cumulative total to exactly the quote; with `maxPayoutAmount` set,
+splitting a payment across installments cannot smuggle it past the
+cap.
 
 Migration note: the stored fields stay major-unit numbers — no field
 is renamed and no existing amount changes meaning. Only new
@@ -1479,7 +1509,7 @@ verbatim, survives `toJSON()` / `fromJSON()` and NDJSON round-trips, is
 committed into the audit-history hash chain, and a malformed value in an
 untrusted snapshot is rejected as `invalid history`. The
 `payoutMismatch()` helper compares the last `ACCEPT` quote against the
-`PAYOUT_COMPLETE` settled amount, and `mismatchedPayouts()` screens a
+cumulative settled amount (every installment plus the final payment), and `mismatchedPayouts()` screens a
 batch with it:
 
 ```ts
@@ -3388,7 +3418,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2574 tests covering the happy path, reject→resubmit
+`npm test` runs 2594 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
@@ -4206,7 +4236,7 @@ declaration order and serialized as canonical JSON (2-space indent,
 trailing newline) — the export a frontend or documentation tool
 consumes. Its per-iteration self-check parses the output back and
 pins it to the hand-written expectations in the bench comments
-(exactly 23 edges — the count pinned by the committed snapshot —
+(exactly 24 edges — the count pinned by the committed snapshot —
 with the first edge DRAFT / PUBLISH / OPEN, the payout edge
 PAYOUT_PENDING / PAYOUT_COMPLETE / PAID present, and the last edge
 DISPUTED / ARBITRATE_SPLIT / SPLIT_SETTLED in place); one timed pass is
@@ -4217,7 +4247,7 @@ declaration order as plain objects, without any serialization —
 the form a state-machine consumer uses directly, and the
 construction the JSON export and the diagram both build on. Its
 per-iteration self-check pins the output to the hand-written
-expectations in the bench comments (exactly 23 edges written out
+expectations in the bench comments (exactly 24 edges written out
 in full in declaration order — the list pinned by the committed
 snapshot — with every edge's keys in from / event / to order,
 spot-checked against the `transitionTableJson` edge set through
@@ -4233,8 +4263,8 @@ iteration (no network, no wall clock): all edges enumerated in
 declaration order and assembled as a Mermaid stateDiagram-v2 block
 — the block this README embeds verbatim above. Its per-iteration
 self-check pins the output to the hand-written expectations in
-the bench comments (exactly 28 lines — the opening fence, the
-`stateDiagram-v2` / direction / initial lines, the 23 edges, and
+the bench comments (exactly 29 lines — the opening fence, the
+`stateDiagram-v2` / direction / initial lines, the 24 edges, and
 the closing fence — with all 14 states present, the first edge
 DRAFT / PUBLISH / OPEN, the payout edge PAYOUT_PENDING /
 PAYOUT_COMPLETE / PAID present, and the last edge DISPUTED /
