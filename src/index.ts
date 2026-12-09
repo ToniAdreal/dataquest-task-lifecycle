@@ -81,9 +81,12 @@ export {
   renderTaskSettlements,
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
+  taskSettlementReportsFromNdjson,
+  taskSettlementReportsToNdjson,
 } from "./settlementSummary.js";
 export type {
   KeyedTaskSettlementsSummaryJson,
+  TaskSettlementReportResult,
   TaskSettlementsSummaryCsv,
   TaskSettlementsSummaryDiff,
 } from "./settlementSummary.js";

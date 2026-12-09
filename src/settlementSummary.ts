@@ -1,6 +1,16 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { formatMinorUnits } from "./taskLifecycle.js";
-import type { AuditChainOptions, AuditSecret, TaskSettlementsSummary } from "./taskLifecycle.js";
+import {
+  formatMinorUnits,
+  MAX_PAYOUT_REF_LENGTH,
+  MAX_TASK_ID_LENGTH,
+  toMinorUnits,
+} from "./taskLifecycle.js";
+import type {
+  AuditChainOptions,
+  AuditSecret,
+  TaskSettlementReport,
+  TaskSettlementsSummary,
+} from "./taskLifecycle.js";
 
 /**
  * The task settlements summary as carried by
@@ -881,4 +891,557 @@ export function diffTaskSettlementsSummaries(
     diff.unquotedPaidTotalChanged = unquotedPaidTotal;
   }
   return diff;
+}
+
+/**
+ * Per-task outcome of a batch settlement-report transport: exactly one of
+ * `report` / `error` is set — the dataquest-side mirror of escrow's
+ * `SettlementReportResult` (backlog #1623), for the same reason: a batch
+ * built by driving {@link buildTaskSettlementReport} per task records a
+ * per-task failure as `{ taskId, error }` (the caught error's message)
+ * instead of aborting the whole file, so one un-settleable task never
+ * blocks the day-end batch.
+ */
+export type TaskSettlementReportResult =
+  | { taskId: string; report: TaskSettlementReport; error?: undefined }
+  | { taskId: string; report?: undefined; error: string };
+
+/**
+ * Canonical JSON for settlement-report NDJSON lines: object keys sorted
+ * recursively (so a JSON round-trip that reorders keys still
+ * re-exports byte-identically), array order preserved, primitives via
+ * `JSON.stringify`. A non-JSON value (notably `undefined`, which
+ * `JSON.stringify` would silently drop) throws instead of being
+ * silently normalized — an export that silently altered a report
+ * would be worse than no export. Same semantics as the sibling
+ * {@link canonicalJsonForSummaryMac} and escrow's
+ * `canonicalJsonForSettlementReports`.
+ */
+function canonicalJsonForTaskSettlementReports(value: unknown): string {
+  if (value === null) return "null";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new Error(
+        "Task settlement reports: cannot canonicalize a non-finite number for NDJSON",
+      );
+    }
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string" || typeof value === "boolean") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalJsonForTaskSettlementReports(entry)).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    return `{${keys
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${canonicalJsonForTaskSettlementReports(record[key])}`,
+      )
+      .join(",")}}`;
+  }
+  throw new Error(
+    `Task settlement reports: cannot canonicalize a non-JSON value of type ${typeof value} for NDJSON`,
+  );
+}
+
+/**
+ * Envelope fields of one {@link TaskSettlementReportResult} line: exactly
+ * `taskId` plus exactly one of `report` / `error`. Anything else is a
+ * caller bug or a tampered line, never a result this library minted.
+ */
+const TASK_SETTLEMENT_REPORT_RESULT_FIELDS: ReadonlySet<string> = new Set([
+  "taskId",
+  "report",
+  "error",
+]);
+
+/**
+ * Fields of one {@link TaskSettlementReport}: the three always-present
+ * fields (`taskId`, `state`, `complete`) plus the five optional ones
+ * (`quoted`, `paid`, `remaining`, `payoutRef`, `mismatch`).
+ */
+const TASK_SETTLEMENT_REPORT_FIELDS: ReadonlySet<string> = new Set([
+  "taskId",
+  "state",
+  "quoted",
+  "paid",
+  "remaining",
+  "payoutRef",
+  "mismatch",
+  "complete",
+]);
+
+/** Fields of a {@link PayoutMismatch} carried on a report. */
+const PAYOUT_MISMATCH_FIELDS: ReadonlySet<string> = new Set([
+  "quoted",
+  "paid",
+  "delta",
+]);
+
+/** Every {@link TaskState} value, for the report shape check. */
+const TASK_STATES: ReadonlySet<string> = new Set([
+  "DRAFT",
+  "OPEN",
+  "ACCEPTED",
+  "CAPTURING",
+  "SUBMITTED",
+  "IN_REVIEW",
+  "APPROVED",
+  "PAYOUT_PENDING",
+  "PAID",
+  "REJECTED",
+  "DISPUTED",
+  "SPLIT_SETTLED",
+  "ABANDONED",
+  "EXPIRED",
+]);
+
+/**
+ * Validate one batch-result envelope: a record with only the
+ * {@link TASK_SETTLEMENT_REPORT_RESULT_FIELDS} keys, a non-empty
+ * `taskId` under the same cap the task constructor enforces, exactly
+ * one of `report` / `error`, and — for a failure entry — a non-empty
+ * string `error` (the caught error's message, as a batch builder
+ * records it). Every failure throws `<prefix>: …`. The report
+ * payload itself is checked by
+ * {@link assertTaskSettlementReportShape} /
+ * {@link assertTaskSettlementReportArithmetic}, not here.
+ */
+function assertTaskSettlementReportResultEnvelope(
+  result: unknown,
+  prefix: string,
+): asserts result is TaskSettlementReportResult {
+  const fail = (reason: string): never => {
+    throw new Error(`${prefix}: ${reason}`);
+  };
+  if (!isRecord(result)) {
+    fail(
+      `result must be an object { taskId, report } or { taskId, error }, got ${result === null ? "null" : Array.isArray(result) ? "array" : typeof result}`,
+    );
+  }
+  // TS does not narrow on the `never`-returning arrow `fail()` above
+  // (the same quirk escrow's `assertSettlementReportResultEnvelope`
+  // hits), so the record is cast explicitly, as `assertSummaryShape`
+  // does.
+  const r = result as Record<string, unknown>;
+  for (const key of Object.keys(r)) {
+    if (!TASK_SETTLEMENT_REPORT_RESULT_FIELDS.has(key)) {
+      fail(`unknown field ${JSON.stringify(key)}`);
+    }
+  }
+  // Direct `throw` here, not the `fail()` arrow: TS does not narrow
+  // `unknown` across a `never`-returning arrow call, so the length
+  // check below would not see `taskId` as a string.
+  const taskId: unknown = r.taskId;
+  if (typeof taskId !== "string" || taskId.length === 0) {
+    throw new Error(`${prefix}: taskId must be a non-empty string`);
+  }
+  if (taskId.length > MAX_TASK_ID_LENGTH) {
+    throw new Error(
+      `${prefix}: taskId must be at most ${MAX_TASK_ID_LENGTH} characters, got ${taskId.length}`,
+    );
+  }
+  const hasReport = r.report !== undefined;
+  const hasError = r.error !== undefined;
+  if (hasReport === hasError)
+    fail("result must carry exactly one of report or error");
+  const error: unknown = r.error;
+  if (hasError && (typeof error !== "string" || error.length === 0)) {
+    throw new Error(
+      `${prefix}: error must be a non-empty string when present`,
+    );
+  }
+}
+
+/**
+ * Validate the structural shape of one {@link TaskSettlementReport}
+ * before it is serialized (or after it is parsed back): a record with
+ * only the {@link TASK_SETTLEMENT_REPORT_FIELDS} keys, the three
+ * always-present fields (`taskId`, `state`, `complete`) present and
+ * well-typed, and every optional field well-typed when present —
+ * `quoted` / `paid` / `remaining` safe integers in minor units
+ * (`quoted` and `paid` never negative; `remaining` may be negative,
+ * an overpayment), `payoutRef` a non-empty string under the same cap
+ * `dispatch()` enforces, `mismatch` exactly `{ quoted, paid, delta }`
+ * of finite numbers, `complete` a boolean. Unknown or missing fields
+ * fail closed: a report with a field the builder never writes is not
+ * a report this library can carry, and a missing `complete` would
+ * leave the settlement verdict unstated. Every failure throws
+ * `<prefix>: …`.
+ *
+ * This is shape only — the money figures are checked against each
+ * other by {@link assertTaskSettlementReportArithmetic}, not here.
+ */
+function assertTaskSettlementReportShape(
+  report: unknown,
+  prefix: string,
+): asserts report is TaskSettlementReport {
+  const fail = (reason: string): never => {
+    throw new Error(`${prefix}: ${reason}`);
+  };
+  if (!isRecord(report)) {
+    fail(
+      `report must be an object, got ${report === null ? "null" : Array.isArray(report) ? "array" : typeof report}`,
+    );
+  }
+  const r = report as Record<string, unknown>;
+  for (const key of Object.keys(r)) {
+    if (!TASK_SETTLEMENT_REPORT_FIELDS.has(key)) {
+      fail(`unknown field ${JSON.stringify(key)}`);
+    }
+  }
+  for (const field of ["taskId", "state", "complete"] as const) {
+    if (!(field in r)) {
+      fail(`missing field ${JSON.stringify(field)}`);
+    }
+  }
+  const taskId: unknown = r.taskId;
+  if (typeof taskId !== "string" || taskId.length === 0) {
+    throw new Error(`${prefix}: taskId must be a non-empty string`);
+  }
+  if (taskId.length > MAX_TASK_ID_LENGTH) {
+    throw new Error(
+      `${prefix}: taskId must be at most ${MAX_TASK_ID_LENGTH} characters, got ${taskId.length}`,
+    );
+  }
+  const state: unknown = r.state;
+  if (typeof state !== "string" || !TASK_STATES.has(state)) {
+    throw new Error(
+      `${prefix}: state must be a TaskState, got ${JSON.stringify(state)}`,
+    );
+  }
+  for (const field of ["quoted", "paid", "remaining"] as const) {
+    const value: unknown = r[field];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+      fail(
+        `${field} must be a safe integer, got ${
+          typeof value === "number" ? String(value) : JSON.stringify(value)
+        }`,
+      );
+    }
+    if (field !== "remaining" && (value as number) < 0) {
+      fail(`${field} must not be negative, got ${value}`);
+    }
+  }
+  const payoutRef: unknown = r.payoutRef;
+  if (payoutRef !== undefined) {
+    if (typeof payoutRef !== "string" || payoutRef.length === 0) {
+      throw new Error(
+        `${prefix}: payoutRef must be a non-empty string when present`,
+      );
+    }
+    if (payoutRef.length > MAX_PAYOUT_REF_LENGTH) {
+      throw new Error(
+        `${prefix}: payoutRef must be at most ${MAX_PAYOUT_REF_LENGTH} characters, got ${payoutRef.length}`,
+      );
+    }
+  }
+  const mismatch: unknown = r.mismatch;
+  if (mismatch !== undefined) {
+    if (!isRecord(mismatch)) {
+      fail(
+        `mismatch must be an object { quoted, paid, delta }, got ${mismatch === null ? "null" : Array.isArray(mismatch) ? "array" : typeof mismatch}`,
+      );
+    }
+    // TS does not narrow on the `never`-returning arrow `fail()` above
+    // (the same quirk escrow's envelope check hits), so the record is
+    // cast explicitly.
+    const m = mismatch as Record<string, unknown>;
+    for (const key of Object.keys(m)) {
+      if (!PAYOUT_MISMATCH_FIELDS.has(key)) {
+        fail(`mismatch has unknown field ${JSON.stringify(key)}`);
+      }
+    }
+    for (const field of PAYOUT_MISMATCH_FIELDS) {
+      if (!(field in m)) {
+        fail(`mismatch is missing field ${JSON.stringify(field)}`);
+      }
+      const value: unknown = m[field];
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        fail(
+          `mismatch.${field} must be a finite number, got ${
+            typeof value === "number" ? String(value) : JSON.stringify(value)
+          }`,
+        );
+      }
+    }
+  }
+  if (typeof r.complete !== "boolean") {
+    fail(
+      `complete must be a boolean, got ${JSON.stringify(r.complete)}`,
+    );
+  }
+}
+
+/**
+ * Recompute the settlement arithmetic a {@link TaskSettlementReport}
+ * carries and fail closed when the carried figures disagree with the
+ * recomputation — the `remainingOwed()` identity, in the report's own
+ * minor units: `remaining` is present exactly when both `quoted` and
+ * `paid` are, and then it must equal `quoted - paid`; a `mismatch`
+ * is present exactly when the task is `PAID`, both amounts were
+ * recorded, and they differ — and then its `delta` must equal
+ * `(paid - quoted) / 100` and its `quoted` / `paid` must convert
+ * back to the report's minor-unit figures through the same
+ * {@link toMinorUnits} rule the builder uses (so a legacy sub-cent
+ * pair — `mismatch.paid: 100.004` against `paid: 10000` — still
+ * passes, while a tampered cent does not). Every figure the builder
+ * mints satisfies this by construction, so a report that fails here
+ * was hand-built or tampered with, not built by this library.
+ *
+ * This is deliberately stricter than
+ * {@link assertTaskSettlementReportShape} (and than
+ * `parseTaskSettlementsJson`, which accepts any structurally
+ * consistent summary): the NDJSON transport is the batch-audit hop,
+ * and a batch file whose balances do not add up must fail at the
+ * boundary instead of flowing into a reconciliation total as
+ * plausible-looking figures. It is still structural, not a
+ * re-verification of the audit chain — a hand-built report whose
+ * figures happen to add up still imports, and chain verification
+ * still belongs to `verifyHistoryChain` over the task's own history.
+ * It also does not cross-check the envelope `taskId` against the
+ * report's own `taskId` (escrow's NDJSON keeps the same boundary:
+ * each side is validated on its own).
+ *
+ * Runs after {@link assertTaskSettlementReportShape}, so every field
+ * read here is already known to be well-typed. Every failure throws
+ * `<prefix>: …`.
+ */
+function assertTaskSettlementReportArithmetic(
+  report: TaskSettlementReport,
+  prefix: string,
+): void {
+  const fail = (reason: string): never => {
+    throw new Error(`${prefix}: ${reason}`);
+  };
+  const hasQuoted = report.quoted !== undefined;
+  const hasPaid = report.paid !== undefined;
+  if (hasQuoted && hasPaid) {
+    const expected = (report.quoted as number) - (report.paid as number);
+    if (report.remaining === undefined) {
+      fail(
+        `remaining is missing: quoted ${report.quoted} and paid ${report.paid} were both recorded, so remaining must be ${expected}`,
+      );
+    }
+    if (report.remaining !== expected) {
+      fail(
+        `remaining ${report.remaining} does not match quoted ${report.quoted} minus paid ${report.paid} (recomputed ${expected})`,
+      );
+    }
+  } else if (report.remaining !== undefined) {
+    fail(
+      `remaining ${report.remaining} is present without both quoted and paid recorded (quoted is ${hasQuoted ? "recorded" : "missing"}, paid is ${hasPaid ? "recorded" : "missing"})`,
+    );
+  }
+  if (report.mismatch !== undefined) {
+    const mismatch = report.mismatch;
+    if (report.state !== "PAID") {
+      fail(
+        `mismatch is present but the task is ${report.state}: only a PAID task carries a mismatch`,
+      );
+    }
+    if (!hasQuoted || !hasPaid) {
+      fail(
+        "mismatch is present without both quoted and paid recorded: a mismatch compares two amounts",
+      );
+    }
+    const quoted = report.quoted as number;
+    const paid = report.paid as number;
+    if (paid === quoted) {
+      fail(
+        "mismatch is present but quoted and paid are equal: an exactly-settled task carries no mismatch",
+      );
+    }
+    const expectedDelta = (paid - quoted) / 100;
+    if (mismatch.delta !== expectedDelta) {
+      fail(
+        `mismatch.delta ${mismatch.delta} does not match (paid ${paid} - quoted ${quoted}) / 100 (recomputed ${expectedDelta})`,
+      );
+    }
+    for (const [field, minorUnits] of [
+      ["quoted", quoted],
+      ["paid", paid],
+    ] as const) {
+      // IIFE so the conversion failure becomes a prefixed validation
+      // error without a try/catch assignment TS cannot prove definite.
+      const converted = ((): number => {
+        try {
+          return toMinorUnits(mismatch[field] as number);
+        } catch (err) {
+          throw new Error(
+            `${prefix}: mismatch.${field} ${JSON.stringify(mismatch[field])} cannot be converted to minor units: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      })();
+      if (converted !== minorUnits) {
+        fail(
+          `mismatch.${field} ${mismatch[field]} converts to ${converted} minor units, not the reported ${field} ${minorUnits}`,
+        );
+      }
+    }
+  } else if (
+    report.state === "PAID" &&
+    hasQuoted &&
+    hasPaid &&
+    report.paid !== report.quoted
+  ) {
+    fail(
+      `mismatch is missing: a PAID task with quoted ${report.quoted} and paid ${report.paid} always carries a mismatch`,
+    );
+  }
+}
+
+/**
+ * Export a batch of task settlement-report results as NDJSON: one
+ * canonical JSON object per line, line order = batch order — the
+ * "one report per line" counterpart to the history NDJSON
+ * (`historyToNdjson` / `historyFromNdjson`), for shipping a whole
+ * day-end batch to a log pipeline or an auditor instead of one
+ * report at a time. A success entry is `{ taskId, report }`, a
+ * failure entry is `{ taskId, error }` — exactly the
+ * {@link TaskSettlementReportResult} shape a batch built by driving
+ * {@link buildTaskSettlementReport} per task returns, so a batch
+ * built by the library exports without reshaping.
+ *
+ * Each line is canonical JSON (object keys sorted recursively), so
+ * the export is byte-stable: export → import → export yields the
+ * identical string, whatever key order the caller's objects happened
+ * to carry. Every line ends with `\n`, including the last one. An
+ * empty batch exports to the empty string, the same rule the history
+ * NDJSON uses for an empty history.
+ *
+ * Before serializing, every entry is validated: the envelope by
+ * {@link assertTaskSettlementReportResultEnvelope} and a success
+ * entry's report by {@link assertTaskSettlementReportShape} plus the
+ * settlement-arithmetic recomputation — a malformed or internally
+ * inconsistent report throws
+ * `cannot render task settlement reports as NDJSON: …` instead of
+ * producing a file the import would refuse. The input batch is only
+ * read, never mutated, and the caller keeps its own key order: the
+ * canonical form is computed per line, not by reordering the input.
+ */
+export function taskSettlementReportsToNdjson(
+  results: readonly TaskSettlementReportResult[],
+): string {
+  if (!Array.isArray(results)) {
+    throw new Error(
+      `invalid taskSettlementReportsToNdjson: results must be an array, got ${results === null ? "null" : typeof results}`,
+    );
+  }
+  if (results.length === 0) return "";
+  const lines: string[] = [];
+  for (const result of results) {
+    assertTaskSettlementReportResultEnvelope(
+      result,
+      "cannot render task settlement reports as NDJSON",
+    );
+    if (result.report !== undefined) {
+      assertTaskSettlementReportShape(
+        result.report,
+        "cannot render task settlement reports as NDJSON",
+      );
+      assertTaskSettlementReportArithmetic(
+        result.report,
+        "cannot render task settlement reports as NDJSON",
+      );
+    }
+    lines.push(canonicalJsonForTaskSettlementReports(result));
+  }
+  return lines.join("\n") + "\n";
+}
+
+/**
+ * Parse NDJSON text back into a batch of task settlement-report
+ * results — the inverse of {@link taskSettlementReportsToNdjson}, for
+ * the receiving end of the batch-audit hop: an auditor that received
+ * a day-end file gets the typed results back without hand-writing a
+ * parser per line.
+ *
+ * Strict in the same way the history NDJSON import is:
+ *  - empty or whitespace-only input throws — unlike an empty batch
+ *    *value*, an empty NDJSON *document* is a truncated or missing
+ *    file, not a file of zero reports (same choice as
+ *    `historyFromNdjson`);
+ *  - a line that is not valid JSON throws naming its 1-based physical
+ *    line number (`invalid ndjson: line 7: not valid JSON`);
+ *  - each parsed line is envelope-checked (unknown fields, a missing
+ *    or overlong `taskId`, both or neither of `report` / `error`,
+ *    a non-string `error`) and a success line's report goes through
+ *    the same shape check the renderer applies plus the
+ *    settlement-arithmetic recomputation — a tampered amount (a
+ *    `paid` or `remaining` that no longer adds up, a `mismatch`
+ *    whose delta no longer matches) throws
+ *    `invalid ndjson: line N: …` instead of being repaired;
+ *  - a repeated `taskId` throws naming the line — a batch never
+ *    contains two reports for one task (the same rule the batch
+ *    summarizers apply), so a duplicated line would double-count in
+ *    summaries;
+ *  - CRLF input is accepted: a trailing `\r` is stripped from each
+ *    line before parsing. Blank lines are skipped, and line numbers
+ *    always count physical lines.
+ *
+ * Honest limit, shared with `parseTaskSettlementsJson`: this is
+ * structural validation plus settlement-arithmetic recomputation
+ * only. Importing a report does not re-verify the audit chain it
+ * claims to summarize — a hand-built document whose figures happen
+ * to add up still parses — and chain verification still belongs to
+ * `verifyHistoryChain` over the task's own history, not to this
+ * import.
+ *
+ * Pure: the input string is only read, never mutated, and the
+ * returned results are fresh objects (a second parse of the same
+ * text yields independent copies).
+ */
+export function taskSettlementReportsFromNdjson(
+  text: string,
+): TaskSettlementReportResult[] {
+  if (typeof text !== "string") {
+    throw new Error("invalid ndjson: input must be a string");
+  }
+  const values: unknown[] = [];
+  const lineOf: number[] = []; // lineOf[entryIndex] = 1-based line number
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    if (rawLine === undefined) continue;
+    const line = rawLine.replace(/\r$/, "").trim();
+    if (line === "") continue;
+    try {
+      values.push(JSON.parse(line));
+    } catch {
+      throw new Error(`invalid ndjson: line ${i + 1}: not valid JSON`);
+    }
+    lineOf.push(i + 1);
+  }
+  if (values.length === 0) {
+    throw new Error(
+      "invalid ndjson: input is empty (no task settlement reports)",
+    );
+  }
+  const seen = new Set<string>();
+  const results: TaskSettlementReportResult[] = [];
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    const lineNo = lineOf[i] ?? i + 1;
+    const prefix = `invalid ndjson: line ${lineNo}`;
+    assertTaskSettlementReportResultEnvelope(value, prefix);
+    const result = value as TaskSettlementReportResult;
+    if (seen.has(result.taskId)) {
+      throw new Error(
+        `${prefix}: duplicate taskId ${JSON.stringify(result.taskId)} in batch: taskIds must be unique within a batch (a repeated task would produce two identical reports and double-count in summaries)`,
+      );
+    }
+    seen.add(result.taskId);
+    if (result.report !== undefined) {
+      assertTaskSettlementReportShape(result.report, prefix);
+      assertTaskSettlementReportArithmetic(result.report, prefix);
+    }
+    results.push(result);
+  }
+  return results;
 }

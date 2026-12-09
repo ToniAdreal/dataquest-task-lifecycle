@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2594 tests, all local
+npm test   # 2618 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1564,6 +1564,30 @@ buildTaskSettlementReport(paidTask);
 //      remaining: 1000, payoutRef: "xfer-88f2",
 //      mismatch: { quoted: 100, paid: 90, delta: -10 }, complete: true }
 ```
+
+A whole day-end batch of those reports travels as NDJSON, one
+canonical JSON object per line:
+`taskSettlementReportsToNdjson(results)` /
+`taskSettlementReportsFromNdjson(text)`, where each result is
+`{ taskId, report }` or `{ taskId, error }` — the per-task failure
+form, so one un-settleable task never blocks the batch file. Every
+line is canonical JSON (keys sorted recursively), so export →
+import → export is byte-identical whatever key order the caller's
+objects carried. Both directions validate: the envelope (exactly
+`taskId` plus one of `report` / `error`), the report shape, and the
+settlement arithmetic itself — `remaining` must equal
+`quoted - paid`, and a `mismatch` must carry the delta
+`(paid - quoted) / 100` with `quoted` / `paid` converting back to
+the report's minor-unit figures — so a tampered amount fails at the
+boundary instead of flowing into a reconciliation total. Import
+skips blank lines, accepts `\r\n`, and attributes every failure to
+its 1-based physical line number (`invalid ndjson: line 7: …`); a
+repeated `taskId` is rejected, and an empty document throws (an
+empty batch *value* still exports to the empty string). The check
+is structural plus arithmetic recomputation, not a re-verification
+of the audit chain: a hand-built report whose figures happen to
+add up still imports, and chain verification still belongs to
+`verifyHistoryChain` over the task's own history.
 
 `payoutMismatch()` returns `undefined` — no mismatch to report — when
 the task is not `PAID`, when either amount was never recorded (the
@@ -3418,7 +3442,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2594 tests covering the happy path, reject→resubmit
+`npm test` runs 2618 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
