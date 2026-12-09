@@ -83,7 +83,14 @@
  *      partially-settled task, a quoted-but-unpaid task, and a
  *      settled task that was never quoted — one timed pass is four
  *      calls, self-checked per iteration for the two hand-computed
- *      balances and the two `undefined` readings.
+ *      balances and the two `undefined` readings. The single-task
+ *      settlement report itself, `buildTaskSettlementReport`, is
+ *      measured on its own row: one task per report shape it
+ *      distinguishes — an exactly-settled task, an underpaid task, a
+ *      quoted-but-unpaid APPROVED task, and an overpaid task — one
+ *      timed pass is one call, rotating through the four tasks,
+ *      self-checked per iteration for all eight report fields
+ *      against the hand-computed expectations.
  *      This is the batch pass finance reconciliation runs
  *      over a whole task set, as opposed to the per-task webhook paths
  *      above. A combined
@@ -1919,6 +1926,7 @@ import {
   approvalStatement,
   buildPayoutWebhook,
   buildPayoutWebhooks,
+  buildTaskSettlementReport,
   createQuorum,
   deliverPayoutWebhook,
   deliverPayoutWebhookToMany,
@@ -2005,6 +2013,7 @@ import {
   type TaskEvent,
   type TaskHistoryEntry,
   type TaskLifecycleSignedSnapshotEnvelope,
+  type TaskSettlementReport,
   type TaskSettlementsSummary,
   type TaskSettlementsSummaryDiff,
   type TaskSnapshot,
@@ -2893,6 +2902,157 @@ const remainingOwedNoQuoteTask = buildPaidTask("BENCH-RO-04", {
       "benchmark fixture failed: remainingOwed balances differ from the hand-computed expectations",
     );
   }
+}
+
+// buildTaskSettlementReport fixture: the one-call single-task
+// settlement report finance displays per task, measured on its own
+// row — one task per report shape the builder distinguishes:
+//   - BENCH-TSR-01: PAID, quoted 100, settled exactly 100, ref
+//     "bench-pay-tsr-01" -> { quoted: 10000, paid: 10000,
+//     remaining: 0, payoutRef: "bench-pay-tsr-01", no mismatch,
+//     complete: true };
+//   - BENCH-TSR-02: PAID, quoted 100, settled 80, ref
+//     "bench-pay-tsr-02" -> { quoted: 10000, paid: 8000,
+//     remaining: 2000, mismatch: { quoted: 100, paid: 80,
+//     delta: -20 }, complete: true } — the underpaid direction;
+//   - BENCH-TSR-03: APPROVED carrying a 100 quote, never paid
+//     -> { quoted: 10000 } only, complete: false — the unpaid
+//     shape (six entries: PUBLISH -> ACCEPT -> START_CAPTURE ->
+//     SUBMIT -> BEGIN_REVIEW -> APPROVE);
+//   - BENCH-TSR-04: PAID, quoted 100, settled 120, ref
+//     "bench-pay-tsr-04" -> { quoted: 10000, paid: 12000,
+//     remaining: -2000, mismatch: { quoted: 100, paid: 120,
+//     delta: 20 }, complete: true } — the overpaid direction.
+// Amounts are dollars on the wire; the report carries integer minor
+// units, and the mismatch triple stays in major units exactly as
+// payoutMismatch reports it. Hand-computed, never derived by calling
+// buildTaskSettlementReport itself.
+function buildApprovedTask(id: string, quotedAmount: number): TaskLifecycle {
+  const task = new TaskLifecycle(id);
+  LIFECYCLE.slice(0, 6).forEach(({ event, actor }, i) => {
+    const extra: { quotedAmount?: number } = {};
+    if (event === "ACCEPT") extra.quotedAmount = quotedAmount;
+    task.dispatch(event, {
+      actor,
+      at: new Date(BASE_MS + i * 1000).toISOString(),
+      ...extra,
+    });
+  });
+  return task;
+}
+const taskSettlementReportTasks: TaskLifecycle[] = [
+  buildPaidTask("BENCH-TSR-01", {
+    quotedAmount: 100,
+    payoutAmount: 100,
+    payoutRef: "bench-pay-tsr-01",
+  }),
+  buildPaidTask("BENCH-TSR-02", {
+    quotedAmount: 100,
+    payoutAmount: 80,
+    payoutRef: "bench-pay-tsr-02",
+  }),
+  buildApprovedTask("BENCH-TSR-03", 100),
+  buildPaidTask("BENCH-TSR-04", {
+    quotedAmount: 100,
+    payoutAmount: 120,
+    payoutRef: "bench-pay-tsr-04",
+  }),
+];
+const expectedTaskSettlementReports: Array<{
+  taskId: string;
+  state: TaskState;
+  quoted?: number;
+  paid?: number;
+  remaining?: number;
+  payoutRef?: string;
+  mismatch?: PayoutMismatch;
+  complete: boolean;
+}> = [
+  {
+    taskId: "BENCH-TSR-01",
+    state: "PAID",
+    quoted: 10000,
+    paid: 10000,
+    remaining: 0,
+    payoutRef: "bench-pay-tsr-01",
+    complete: true,
+  },
+  {
+    taskId: "BENCH-TSR-02",
+    state: "PAID",
+    quoted: 10000,
+    paid: 8000,
+    remaining: 2000,
+    payoutRef: "bench-pay-tsr-02",
+    mismatch: { quoted: 100, paid: 80, delta: -20 },
+    complete: true,
+  },
+  {
+    taskId: "BENCH-TSR-03",
+    state: "APPROVED",
+    quoted: 10000,
+    complete: false,
+  },
+  {
+    taskId: "BENCH-TSR-04",
+    state: "PAID",
+    quoted: 10000,
+    paid: 12000,
+    remaining: -2000,
+    payoutRef: "bench-pay-tsr-04",
+    mismatch: { quoted: 100, paid: 120, delta: 20 },
+    complete: true,
+  },
+];
+function checkTaskSettlementReport(
+  report: TaskSettlementReport,
+  expected: {
+    taskId: string;
+    state: TaskState;
+    quoted?: number;
+    paid?: number;
+    remaining?: number;
+    payoutRef?: string;
+    mismatch?: PayoutMismatch;
+    complete: boolean;
+  },
+): boolean {
+  return (
+    report.taskId === expected.taskId &&
+    report.state === expected.state &&
+    report.quoted === expected.quoted &&
+    report.paid === expected.paid &&
+    report.remaining === expected.remaining &&
+    report.payoutRef === expected.payoutRef &&
+    report.complete === expected.complete &&
+    (expected.mismatch === undefined
+      ? report.mismatch === undefined
+      : report.mismatch !== undefined &&
+        report.mismatch.quoted === expected.mismatch.quoted &&
+        report.mismatch.paid === expected.mismatch.paid &&
+        report.mismatch.delta === expected.mismatch.delta)
+  );
+}
+if (
+  taskSettlementReportTasks.length !== 4 ||
+  taskSettlementReportTasks[0]?.state !== "PAID" ||
+  taskSettlementReportTasks[0]?.history.length !== 8 ||
+  taskSettlementReportTasks[1]?.state !== "PAID" ||
+  taskSettlementReportTasks[1]?.history.length !== 8 ||
+  taskSettlementReportTasks[2]?.state !== "APPROVED" ||
+  taskSettlementReportTasks[2]?.history.length !== 6 ||
+  taskSettlementReportTasks[3]?.state !== "PAID" ||
+  taskSettlementReportTasks[3]?.history.length !== 8 ||
+  !taskSettlementReportTasks.every((task, i) =>
+    checkTaskSettlementReport(
+      buildTaskSettlementReport(task),
+      expectedTaskSettlementReports[i]!,
+    ),
+  )
+) {
+  throw new Error(
+    "benchmark fixture failed: buildTaskSettlementReport reports differ from the hand-computed expectations",
+  );
 }
 
 // totalQuoted fixture: the owed-half summary over a fixed MIXED batch,
@@ -10980,7 +11140,7 @@ checkPayoutMismatchCorpus("payoutMismatch fixture");
 //   SUBMITTED      -> [BEGIN_REVIEW, EXPIRE]
 //   IN_REVIEW      -> [APPROVE, REJECT, EXPIRE]
 //   APPROVED       -> [REQUEST_PAYOUT, EXPIRE]
-//   PAYOUT_PENDING -> [PAYOUT_COMPLETE, EXPIRE]
+//   PAYOUT_PENDING -> [PAYOUT_COMPLETE, PARTIAL_PAYOUT, EXPIRE]
 //   PAID           -> [] (terminal)
 //   REJECTED       -> [DISPUTE, RESUBMIT]
 //   DISPUTED       -> [ARBITRATE_APPROVE, ARBITRATE_REJECT, ARBITRATE_SPLIT]
@@ -10998,7 +11158,7 @@ const allowedEventsFixture: Array<{
   { state: "SUBMITTED", expected: ["BEGIN_REVIEW", "EXPIRE"] },
   { state: "IN_REVIEW", expected: ["APPROVE", "REJECT", "EXPIRE"] },
   { state: "APPROVED", expected: ["REQUEST_PAYOUT", "EXPIRE"] },
-  { state: "PAYOUT_PENDING", expected: ["PAYOUT_COMPLETE", "EXPIRE"] },
+  { state: "PAYOUT_PENDING", expected: ["PAYOUT_COMPLETE", "PARTIAL_PAYOUT", "EXPIRE"] },
   { state: "PAID", expected: [] },
   { state: "REJECTED", expected: ["DISPUTE", "RESUBMIT"] },
   { state: "DISPUTED", expected: ["ARBITRATE_APPROVE", "ARBITRATE_REJECT", "ARBITRATE_SPLIT"] },
@@ -16561,6 +16721,28 @@ function benchRemainingOwed(): number {
   }, ITERATIONS);
 }
 
+function benchBuildTaskSettlementReport(): number {
+  let cursor = 0;
+  return measure(() => {
+    // One call per op, rotating through the four report shapes so
+    // every shape is timed across iterations; the per-iteration
+    // self-check pins all eight report fields of the current task
+    // against the hand-computed expectations.
+    const index = cursor % taskSettlementReportTasks.length;
+    cursor += 1;
+    if (
+      !checkTaskSettlementReport(
+        buildTaskSettlementReport(taskSettlementReportTasks[index]!),
+        expectedTaskSettlementReports[index]!,
+      )
+    ) {
+      throw new Error(
+        "benchmark self-check failed: buildTaskSettlementReport",
+      );
+    }
+  }, ITERATIONS);
+}
+
 function benchTotalQuoted(): number {
   return measure(() => {
     if (totalQuoted(totalQuotedBatch) !== expectedTotalQuoted) {
@@ -18416,6 +18598,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "totalPaidOut (12 PAID tasks)", ops: benchTotalPaidOut() },
   { path: "isSettlementComplete (3 verdicts: complete PAID, missing-amount PAID, non-PAID)", ops: benchIsSettlementComplete() },
   { path: "remainingOwed (4-task set: exact, partial, quoted-unpaid, no-quote)", ops: benchRemainingOwed() },
+  { path: "buildTaskSettlementReport (4-task set, rotating: exact, underpaid, approved-unpaid, overpaid)", ops: benchBuildTaskSettlementReport() },
   { path: "totalQuoted (10 mixed tasks)", ops: benchTotalQuoted() },
   { path: "summarizeTaskSettlements (10 mixed tasks)", ops: benchSummarizeTaskSettlements() },
   { path: "diffTaskSettlementsSummaries (10-task summaries, 4 fields moved)", ops: benchDiffTaskSettlementsSummaries() },
