@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2618 tests, all local
+npm test   # 2638 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1588,6 +1588,30 @@ is structural plus arithmetic recomputation, not a re-verification
 of the audit chain: a hand-built report whose figures happen to
 add up still imports, and chain verification still belongs to
 `verifyHistoryChain` over the task's own history.
+
+A single report travels as one JSON document:
+`renderTaskSettlementReportJson(report)` /
+`parseTaskSettlementReportJson(text)` — the single-report mirror of
+the batch NDJSON above and of escrow's `renderReportJson` /
+`parseSettlementReportJson`. The text is canonical JSON (keys sorted
+recursively), so rendering the same report twice is byte-identical
+whatever key order the caller's object carried, and a parsed report
+re-renders byte-identically; an explicit `undefined` optional field
+renders exactly like the builder's report, which omits it. Both
+directions validate the report shape and recompute the settlement
+arithmetic — `remaining` must equal `quoted - paid`, and a
+`mismatch` must be present exactly when a `PAID` task's amounts
+differ, with its `delta` equal to `(paid - quoted) / 100` — so a
+tampered figure fails at the boundary with
+`cannot parse task settlement report JSON: …` (or
+`cannot render task settlement report JSON: …` on export) instead of
+flowing into a reconciliation total. The check is structural plus
+arithmetic recomputation, not a re-verification of the audit chain:
+a hand-built report whose figures happen to add up still imports,
+and chain verification still belongs to `verifyHistoryChain` over
+the task's own history. Keyed (HMAC) envelopes are deliberately not
+here yet — a later item adds them, in the same order escrow went
+(plain first, keyed second).
 
 `payoutMismatch()` returns `undefined` — no mismatch to report — when
 the task is not `PAID`, when either amount was never recorded (the
@@ -3442,7 +3466,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2618 tests covering the happy path, reject→resubmit
+`npm test` runs 2638 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

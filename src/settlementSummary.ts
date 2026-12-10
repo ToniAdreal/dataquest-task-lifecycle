@@ -1445,3 +1445,124 @@ export function taskSettlementReportsFromNdjson(
   }
   return results;
 }
+
+/**
+ * Render one task's settlement report as JSON — the text form for
+ * the API/storage hop, the single-report mirror of the batch NDJSON
+ * (`taskSettlementReportsToNdjson`) and of escrow's
+ * `renderReportJson` (backlog #1649): a caller that stored a report
+ * with this function gets a document whose fields are numbers, not
+ * strings, so a consumer parsing it gets `9000`, not `"9000"`.
+ *
+ * The text is canonical JSON (object keys sorted recursively via
+ * {@link canonicalJsonForTaskSettlementReports}), so rendering the
+ * same report twice is byte-identical whatever key order the
+ * caller's object carried — and a parsed report re-renders
+ * byte-identically through this function. Before rendering, the
+ * report is shape-checked with
+ * {@link assertTaskSettlementReportShape} plus the settlement
+ * arithmetic recomputation
+ * ({@link assertTaskSettlementReportArithmetic}): a malformed or
+ * internally inconsistent report throws
+ * `cannot render task settlement report JSON: …` instead of
+ * becoming a plausible-looking JSON document — `JSON.stringify`
+ * turns `Infinity` / `NaN` into `null` without complaint, so a
+ * non-finite figure would otherwise leave this function as a
+ * plausible-looking `null` and corrupt a downstream import. An
+ * explicit `undefined` optional field is dropped the way
+ * `JSON.stringify` drops it, so a caller-built report with
+ * `quoted: undefined` renders identically to the builder's.
+ *
+ * Keyed (HMAC) envelopes are deliberately out of scope here — a
+ * later item adds them, in the same order escrow went
+ * (`renderReportJson` plain first, keyed second, backlog #1634 →
+ * #1646).
+ *
+ * Honest limit, shared with the NDJSON transport: this is
+ * structural validation plus settlement-arithmetic recomputation
+ * only. Importing a report does not re-verify the audit chain it
+ * claims to summarize — a hand-built report whose figures happen
+ * to add up still parses — and chain verification still belongs to
+ * `verifyHistoryChain` over the task's own history, not to this
+ * import.
+ *
+ * Pure: the report is only read, never mutated.
+ */
+export function renderTaskSettlementReportJson(
+  report: TaskSettlementReport,
+): string {
+  assertTaskSettlementReportShape(
+    report,
+    "cannot render task settlement report JSON",
+  );
+  assertTaskSettlementReportArithmetic(
+    report,
+    "cannot render task settlement report JSON",
+  );
+  // `JSON.parse(JSON.stringify(...))` drops explicit `undefined`
+  // fields the way the plain renderer does, so a report the shape
+  // check accepts never fails canonicalization here; the canonical
+  // string is then deterministic regardless of the caller's key
+  // order.
+  const normalized = JSON.parse(JSON.stringify(report)) as unknown;
+  return canonicalJsonForTaskSettlementReports(normalized);
+}
+
+/**
+ * Parse one task's settlement report back from JSON — the inverse
+ * of {@link renderTaskSettlementReportJson}, for the receiving end
+ * of the API/storage hop: a caller that stored a report with
+ * `renderTaskSettlementReportJson` gets a typed report back without
+ * hand-writing a parser for each field.
+ *
+ * The check is exactly the shape check `renderTaskSettlementReportJson`
+ * applies, in the other direction, plus the same settlement
+ * arithmetic recomputation: unparseable text, a JSON value that is
+ * not a report object, an unknown or missing field, a non-integer
+ * or unsafe-integer figure (including `null`, which is what a
+ * non-finite figure becomes after a plain `JSON.stringify`, and
+ * `1e999`, which `JSON.parse` reads as `Infinity`), a `remaining`
+ * that does not equal `quoted - paid`, or a `mismatch` whose
+ * `delta` does not match `(paid - quoted) / 100` — or that is
+ * present when it should not be, or missing when the task is an
+ * under- or overpaid `PAID` task — all throw
+ * `cannot parse task settlement report JSON: …` instead of
+ * returning a plausible-looking half-report. A parsed report
+ * re-renders byte-identically through
+ * `renderTaskSettlementReportJson`.
+ *
+ * Honest limit, shared with `renderTaskSettlementReportJson`: this
+ * is structural validation plus settlement-arithmetic recomputation
+ * only. Importing a report does not re-verify the audit chain it
+ * claims to summarize.
+ *
+ * Pure: the input string is only read, never mutated, and the
+ * returned report is a fresh object (a second parse of the same
+ * text yields an independent copy).
+ */
+export function parseTaskSettlementReportJson(
+  text: string,
+): TaskSettlementReport {
+  if (typeof text !== "string") {
+    throw new Error(
+      "cannot parse task settlement report JSON: input must be a JSON string",
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(
+      `cannot parse task settlement report JSON: invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  assertTaskSettlementReportShape(
+    parsed,
+    "cannot parse task settlement report JSON",
+  );
+  assertTaskSettlementReportArithmetic(
+    parsed,
+    "cannot parse task settlement report JSON",
+  );
+  return parsed;
+}

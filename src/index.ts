@@ -76,8 +76,10 @@ export type {
 } from "./arbitration.js";
 export {
   diffTaskSettlementsSummaries,
+  parseTaskSettlementReportJson,
   parseTaskSettlementsCsv,
   parseTaskSettlementsJson,
+  renderTaskSettlementReportJson,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
