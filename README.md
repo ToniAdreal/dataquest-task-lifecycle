@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2655 tests, all local
+npm test   # 2665 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1583,7 +1583,12 @@ boundary instead of flowing into a reconciliation total. Import
 skips blank lines, accepts `\r\n`, and attributes every failure to
 its 1-based physical line number (`invalid ndjson: line 7: …`); a
 repeated `taskId` is rejected, and an empty document throws (an
-empty batch *value* still exports to the empty string). The check
+empty batch *value* still exports to the empty string). A success
+line's envelope `taskId` must also match the report's own
+`taskId`, so a line that names one task on the envelope and
+another inside the report is rejected instead of filing the
+figures under the wrong task (a failure entry carries no report
+and is unaffected). The check
 is structural plus arithmetic recomputation, not a re-verification
 of the audit chain: a hand-built report whose figures happen to
 add up still imports, and chain verification still belongs to
@@ -3479,7 +3484,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2655 tests covering the happy path, reject→resubmit
+`npm test` runs 2665 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

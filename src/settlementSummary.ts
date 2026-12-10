@@ -1345,9 +1345,13 @@ function assertTaskSettlementReportShape(
  * re-verification of the audit chain — a hand-built report whose
  * figures happen to add up still imports, and chain verification
  * still belongs to `verifyHistoryChain` over the task's own history.
- * It also does not cross-check the envelope `taskId` against the
- * report's own `taskId` (escrow's NDJSON keeps the same boundary:
- * each side is validated on its own).
+ * The import does additionally cross-check
+ * the envelope `taskId` against the report's own `taskId` (in
+ * `taskSettlementReportsFromNdjson`, after this recomputation):
+ * a line whose envelope names one task and whose report names
+ * another is rejected at the boundary instead of being filed
+ * under the wrong task. Escrow's NDJSON still keeps the old
+ * boundary — each side validated on its own (backlog #1652).
  *
  * Runs after {@link assertTaskSettlementReportShape}, so every field
  * read here is already known to be well-typed. Every failure throws
@@ -1522,6 +1526,13 @@ export function taskSettlementReportsToNdjson(
  *    contains two reports for one task (the same rule the batch
  *    summarizers apply), so a duplicated line would double-count in
  *    summaries;
+ *  - a success line's envelope `taskId` must match the report's
+ *    own `taskId` — a line whose envelope names one task and whose
+ *    report names another throws
+ *    `invalid ndjson: line N: envelope taskId "A" does not match
+ *    report taskId "B"` instead of filing the figures under the
+ *    wrong task; a failure entry carries no report, so it is
+ *    unaffected;
  *  - CRLF input is accepted: a trailing `\r` is stripped from each
  *    line before parsing. Blank lines are skipped, and line numbers
  *    always count physical lines.
@@ -1581,6 +1592,11 @@ export function taskSettlementReportsFromNdjson(
     if (result.report !== undefined) {
       assertTaskSettlementReportShape(result.report, prefix);
       assertTaskSettlementReportArithmetic(result.report, prefix);
+      if (result.report.taskId !== result.taskId) {
+        throw new Error(
+          `${prefix}: envelope taskId ${JSON.stringify(result.taskId)} does not match report taskId ${JSON.stringify(result.report.taskId)}`,
+        );
+      }
     }
     results.push(result);
   }
