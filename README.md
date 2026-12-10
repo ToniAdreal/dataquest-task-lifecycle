@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2688 tests, all local
+npm test   # 2705 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1628,6 +1628,27 @@ arithmetic error. The secret is a non-empty string or `Buffer`,
 never written into the text, and the two forms never accept each
 other, so a signed import cannot silently downgrade to the unkeyed
 form.
+
+A single report also travels as one CSV row for the bookkeeping
+hop: `renderTaskSettlementReportCsv(report)` /
+`parseTaskSettlementReportCsv(text)` — the single-report mirror of
+the summary CSV and the spreadsheet sibling of the JSON form
+above. The header is
+`taskId,state,quoted,paid,remaining,payoutRef,mismatchQuoted,mismatchPaid,mismatchDelta,complete`;
+`quoted` / `paid` / `remaining` stay integer minor units, the
+nested `mismatch` flattens into its three major-unit figures
+verbatim (a legacy sub-cent `100.004` stays `100.004`), an absent
+optional field is an empty cell, and `complete` is `true` or
+`false`. `taskId` and `payoutRef` are RFC 4180-quoted when they
+carry a comma, quote, or line break. Import is strict — exact
+header, exactly one data row, canonical integer/decimal spellings
+only, the mismatch columns all empty or all present — and both
+directions run the same shape check and settlement-arithmetic
+recomputation as the JSON form, so a tampered figure fails with
+`cannot parse task settlement report CSV: …` instead of flowing
+into a reconciliation total. Like the other transports, this is
+structural validation plus arithmetic recomputation, not a
+re-verification of the audit chain.
 
 Two reports of the same task compare with
 `diffTaskSettlementReport(before, after)` — the single-task mirror
@@ -3495,7 +3516,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2688 tests covering the happy path, reject→resubmit
+`npm test` runs 2705 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

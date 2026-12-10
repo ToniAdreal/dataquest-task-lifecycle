@@ -77,9 +77,11 @@ export type {
 export {
   diffTaskSettlementReport,
   diffTaskSettlementsSummaries,
+  parseTaskSettlementReportCsv,
   parseTaskSettlementReportJson,
   parseTaskSettlementsCsv,
   parseTaskSettlementsJson,
+  renderTaskSettlementReportCsv,
   renderTaskSettlementReportJson,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
@@ -90,6 +92,7 @@ export {
 export type {
   KeyedTaskSettlementReportJson,
   KeyedTaskSettlementsSummaryJson,
+  TaskSettlementReportCsv,
   TaskSettlementReportDiff,
   TaskSettlementReportResult,
   TaskSettlementsSummaryCsv,

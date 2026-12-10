@@ -332,7 +332,10 @@ export function renderTaskSettlementsCsv(
  * parser shape escrow's `parseSettlementReportCsv` uses, adapted
  * to this module's error prefix.
  */
-function parseCsvRecords(text: string): string[][] {
+function parseCsvRecords(
+  text: string,
+  prefix = "cannot parse task settlements CSV",
+): string[][] {
   const records: string[][] = [];
   let record: string[] = [];
   let field = "";
@@ -382,7 +385,7 @@ function parseCsvRecords(text: string): string[][] {
         i += 1;
       } else {
         throw new Error(
-          `cannot parse task settlements CSV: unexpected character after a closing quote: ${JSON.stringify(c)}`,
+          `${prefix}: unexpected character after a closing quote: ${JSON.stringify(c)}`,
         );
       }
       continue;
@@ -406,7 +409,7 @@ function parseCsvRecords(text: string): string[][] {
     }
   }
   if (inQuotes) {
-    throw new Error("cannot parse task settlements CSV: unterminated quoted field");
+    throw new Error(`${prefix}: unterminated quoted field`);
   }
   // A trailing newline already closed the last record; only push a final
   // record when the text ends mid-field or mid-record.
@@ -425,16 +428,20 @@ function parseCsvRecords(text: string): string[][] {
  */
 const CSV_INTEGER = /^(0|-?[1-9]\d*)$/;
 
-function parseCsvInteger(value: string, where: string): number {
+function parseCsvInteger(
+  value: string,
+  where: string,
+  prefix = "cannot parse task settlements CSV",
+): number {
   if (!CSV_INTEGER.test(value)) {
     throw new Error(
-      `cannot parse task settlements CSV: ${where} must be a canonical integer, got ${JSON.stringify(value)}`,
+      `${prefix}: ${where} must be a canonical integer, got ${JSON.stringify(value)}`,
     );
   }
   const n = Number(value);
   if (!Number.isSafeInteger(n)) {
     throw new Error(
-      `cannot parse task settlements CSV: ${where} must be a safe integer, got ${JSON.stringify(value)}`,
+      `${prefix}: ${where} must be a safe integer, got ${JSON.stringify(value)}`,
     );
   }
   return n;
@@ -1866,4 +1873,234 @@ export function parseTaskSettlementReportJson(
     "cannot parse task settlement report JSON",
   );
   return envelope.report as TaskSettlementReport;
+}
+
+/**
+ * The single-task settlement report as carried by
+ * {@link renderTaskSettlementReportCsv} — the whole
+ * {@link TaskSettlementReport}, nothing less. Unlike escrow's
+ * `SettlementReportCsv`, which is a subset of its report, this CSV
+ * carries every field (the nested `mismatch` flattened into three
+ * columns), so a parsed value is the full report and re-renders
+ * byte-identically; no field is ever invented on import.
+ */
+export type TaskSettlementReportCsv = TaskSettlementReport;
+
+/**
+ * The canonical column order for the single-report CSV — the
+ * declaration order of {@link TaskSettlementReport}, with the nested
+ * `mismatch` flattened into `mismatchQuoted` / `mismatchPaid` /
+ * `mismatchDelta` where `mismatch` itself sits. Both directions
+ * require exactly this header, so a report rendered twice is
+ * byte-identical and a parsed report re-renders byte-identically.
+ */
+const REPORT_CSV_FIELDS = [
+  "taskId",
+  "state",
+  "quoted",
+  "paid",
+  "remaining",
+  "payoutRef",
+  "mismatchQuoted",
+  "mismatchPaid",
+  "mismatchDelta",
+  "complete",
+] as const;
+
+const REPORT_CSV_HEADER = REPORT_CSV_FIELDS.join(",");
+
+/**
+ * Render one task's settlement report as CSV — the bookkeeping-hop
+ * text form of {@link buildTaskSettlementReport}'s output, the
+ * single-report mirror of the summary CSV
+ * ({@link renderTaskSettlementsCsv}) and the spreadsheet sibling of
+ * the single-report JSON ({@link renderTaskSettlementReportJson}):
+ * a caller that exported a report with this function gets a row
+ * that pastes straight into a reconciliation spreadsheet.
+ *
+ * The output is a header row plus exactly one data row:
+ *
+ * ```csv
+ * taskId,state,quoted,paid,remaining,payoutRef,mismatchQuoted,mismatchPaid,mismatchDelta,complete
+ * DEMO-001,PAID,10000,9000,1000,xfer-88f2,100,90,-10,true
+ * ```
+ *
+ * `quoted` / `paid` / `remaining` are integer minor units, exactly
+ * as the report carries them; the flattened mismatch columns keep
+ * the mismatch's own major-unit figures verbatim (a legacy sub-cent
+ * `100.004` stays `100.004`), so no figure is re-derived or rounded
+ * on the way out. An absent optional field is an empty cell — never
+ * `0`, never the text `undefined` — and the three mismatch columns
+ * are empty together or present together. `complete` is `true` or
+ * `false`. `taskId` and `payoutRef` run through the RFC 4180
+ * escaper, so a comma, quote, or line break in either survives the
+ * round-trip instead of shifting a money column.
+ *
+ * Before rendering, the report is shape-checked with
+ * {@link assertTaskSettlementReportShape} plus the settlement
+ * arithmetic recomputation
+ * ({@link assertTaskSettlementReportArithmetic}): a malformed or
+ * internally inconsistent report throws
+ * `cannot render task settlement report as CSV: …` instead of
+ * becoming a plausible-looking row.
+ *
+ * Honest limit, shared with the JSON and NDJSON transports: this is
+ * structural validation plus arithmetic recomputation only.
+ * Importing a report does not re-verify the audit chain it claims
+ * to summarize.
+ *
+ * Pure: the report is only read, never mutated.
+ */
+export function renderTaskSettlementReportCsv(
+  report: TaskSettlementReport,
+): string {
+  assertTaskSettlementReportShape(
+    report,
+    "cannot render task settlement report as CSV",
+  );
+  assertTaskSettlementReportArithmetic(
+    report,
+    "cannot render task settlement report as CSV",
+  );
+  const cells = [
+    report.taskId,
+    report.state,
+    report.quoted === undefined ? "" : String(report.quoted),
+    report.paid === undefined ? "" : String(report.paid),
+    report.remaining === undefined ? "" : String(report.remaining),
+    report.payoutRef ?? "",
+    report.mismatch === undefined ? "" : String(report.mismatch.quoted),
+    report.mismatch === undefined ? "" : String(report.mismatch.paid),
+    report.mismatch === undefined ? "" : String(report.mismatch.delta),
+    String(report.complete),
+  ];
+  return `${REPORT_CSV_HEADER}\n${cells.map(csvField).join(",")}`;
+}
+
+/**
+ * Parse one flattened mismatch figure: canonical decimal text, the
+ * exact spelling `String(number)` emits — `100`, `90.5`, `100.004`,
+ * `-10`. Anything else (`1e3`, `007`, `5.0`, `-0`, `+5`, ` 5`,
+ * `NaN`, `Infinity`) is rejected, so a parsed report re-renders
+ * byte-identically instead of silently normalizing the spelling a
+ * caller wrote.
+ */
+function parseReportCsvDecimal(value: string, where: string): number {
+  const n = Number(value);
+  if (value === "" || !Number.isFinite(n) || String(n) !== value) {
+    throw new Error(
+      `cannot parse task settlement report CSV: ${where} must be a canonical decimal, got ${JSON.stringify(value)}`,
+    );
+  }
+  return n;
+}
+
+/**
+ * Parse one task's settlement report back from CSV — the inverse of
+ * {@link renderTaskSettlementReportCsv}, for the receiving end of
+ * the bookkeeping hop.
+ *
+ * The check is strict: the header must be exactly
+ * `taskId,state,quoted,paid,remaining,payoutRef,mismatchQuoted,mismatchPaid,mismatchDelta,complete`;
+ * there must be exactly one data row; the minor-unit columns must
+ * be empty (absent) or canonical integers; the mismatch columns
+ * must be all empty or all canonical decimals; `complete` must be
+ * `true` or `false`; and the rebuilt report must pass the same
+ * shape check and settlement-arithmetic recomputation the renderer
+ * applies — a `remaining` that does not equal `quoted - paid`, or a
+ * mismatch that is present when it should not be (or missing when
+ * the task is an under- or overpaid `PAID` task), throws
+ * `cannot parse task settlement report CSV: …` instead of returning
+ * a plausible-looking half-report. A UTF-8 byte-order mark is
+ * stripped and trailing blank lines are ignored, the same transport
+ * rules the summary CSV parser applies. A parsed report re-renders
+ * byte-identically through {@link renderTaskSettlementReportCsv}.
+ *
+ * Honest limit, shared with {@link renderTaskSettlementReportCsv}:
+ * structural validation plus arithmetic recomputation only;
+ * importing does not re-verify the audit chain.
+ *
+ * Pure: the input string is only read, and the returned report is a
+ * fresh object (a second parse of the same text yields an
+ * independent copy).
+ */
+export function parseTaskSettlementReportCsv(
+  text: string,
+): TaskSettlementReport {
+  const prefix = "cannot parse task settlement report CSV";
+  if (typeof text !== "string") {
+    throw new Error(`${prefix}: input must be a CSV string`);
+  }
+  const records = parseCsvRecords(text.replace(/^\uFEFF/, ""), prefix);
+  while (records.length > 0) {
+    const last = records[records.length - 1]!;
+    if (last.length === 1 && last[0] === "") records.pop();
+    else break;
+  }
+  const fail = (reason: string): never => {
+    throw new Error(`${prefix}: ${reason}`);
+  };
+  if (records.length !== 2) {
+    fail(`expected 2 records (header + 1 data row), got ${records.length}`);
+  }
+  const header = records[0]!;
+  if (header.join(",") !== REPORT_CSV_HEADER) {
+    fail(`header must be exactly ${JSON.stringify(REPORT_CSV_HEADER)}`);
+  }
+  const row = records[1]!;
+  if (row.length !== REPORT_CSV_FIELDS.length) {
+    fail(
+      `data row must have ${REPORT_CSV_FIELDS.length} columns, got ${row.length}`,
+    );
+  }
+  const cell = (field: (typeof REPORT_CSV_FIELDS)[number]): string =>
+    row[REPORT_CSV_FIELDS.indexOf(field)]!;
+  const optionalMinorUnits = (
+    field: "quoted" | "paid" | "remaining",
+  ): number | undefined => {
+    const value = cell(field);
+    return value === "" ? undefined : parseCsvInteger(value, field, prefix);
+  };
+  const mismatchCells = [
+    cell("mismatchQuoted"),
+    cell("mismatchPaid"),
+    cell("mismatchDelta"),
+  ];
+  const mismatchPresent = mismatchCells.filter((c) => c !== "").length;
+  if (mismatchPresent !== 0 && mismatchPresent !== 3) {
+    fail(
+      "mismatchQuoted, mismatchPaid, and mismatchDelta must be all empty or all present",
+    );
+  }
+  const completeCell = cell("complete");
+  if (completeCell !== "true" && completeCell !== "false") {
+    fail(
+      `complete must be "true" or "false", got ${JSON.stringify(completeCell)}`,
+    );
+  }
+  const quoted = optionalMinorUnits("quoted");
+  const paid = optionalMinorUnits("paid");
+  const remaining = optionalMinorUnits("remaining");
+  const payoutRef = cell("payoutRef");
+  const report: TaskSettlementReport = {
+    taskId: cell("taskId"),
+    state: cell("state") as TaskState,
+    ...(quoted !== undefined ? { quoted } : {}),
+    ...(paid !== undefined ? { paid } : {}),
+    ...(remaining !== undefined ? { remaining } : {}),
+    ...(payoutRef !== "" ? { payoutRef } : {}),
+    ...(mismatchPresent === 3
+      ? {
+          mismatch: {
+            quoted: parseReportCsvDecimal(mismatchCells[0]!, "mismatchQuoted"),
+            paid: parseReportCsvDecimal(mismatchCells[1]!, "mismatchPaid"),
+            delta: parseReportCsvDecimal(mismatchCells[2]!, "mismatchDelta"),
+          },
+        }
+      : {}),
+    complete: completeCell === "true",
+  };
+  assertTaskSettlementReportShape(report, prefix);
+  assertTaskSettlementReportArithmetic(report, prefix);
+  return report;
 }
