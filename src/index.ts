@@ -88,6 +88,7 @@ export {
   taskSettlementReportsToNdjson,
 } from "./settlementSummary.js";
 export type {
+  KeyedTaskSettlementReportJson,
   KeyedTaskSettlementsSummaryJson,
   TaskSettlementReportDiff,
   TaskSettlementReportResult,

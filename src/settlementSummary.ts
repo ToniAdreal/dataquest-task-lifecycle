@@ -112,13 +112,13 @@ function canonicalJsonForSummaryMac(value: unknown): string {
 }
 
 /**
- * Validate a summary-MAC secret: it must be a non-empty string or
+ * Validate a settlement-MAC secret: it must be a non-empty string or
  * Buffer (mirrors the hash-chain `assertAuditSecret` fail-fast style
  * in `src/taskLifecycle.ts` — an empty secret would silently provide
  * no MAC security at all, so it is a caller configuration error,
  * never a verification result).
  */
-function assertSummaryMacSecret(
+function assertSettlementMacSecret(
   secret: unknown,
   tag: string,
 ): asserts secret is AuditSecret {
@@ -555,7 +555,7 @@ export function renderTaskSettlementsJson(
     }
     return JSON.stringify(ordered);
   }
-  assertSummaryMacSecret(secret, "cannot render task settlements summary as JSON");
+  assertSettlementMacSecret(secret, "cannot render task settlements summary as JSON");
   assertSummaryShape(summary, "cannot render task settlements summary as JSON");
   // Rebuild in canonical field order, as the plain form does, so the
   // envelope's summary is the same bytes for the same summary.
@@ -642,7 +642,7 @@ export function parseTaskSettlementsJson(
     assertSummaryShape(parsed, "cannot parse task settlements JSON");
     return parsed as TaskSettlementsSummary;
   }
-  assertSummaryMacSecret(secret, "cannot parse task settlements JSON");
+  assertSettlementMacSecret(secret, "cannot parse task settlements JSON");
   if (typeof text !== "string") {
     throw new Error("cannot parse task settlements JSON: input must be a JSON string");
   }
@@ -1604,6 +1604,41 @@ export function taskSettlementReportsFromNdjson(
 }
 
 /**
+ * The keyed (MAC-authenticated) form of one task's settlement report
+ * as rendered by {@link renderTaskSettlementReportJson} with an
+ * `auditSecret`: the report plus a version tag and an HMAC-SHA256
+ * hex digest over the canonical JSON of the report. The shape
+ * mirrors the keyed summary envelope
+ * ({@link KeyedTaskSettlementsSummaryJson}) and escrow's keyed
+ * single-report envelope: `{ v: 1, report, mac }`, with the version
+ * outside the MAC coverage and the secret never in the text.
+ */
+export interface KeyedTaskSettlementReportJson {
+  v: 1;
+  report: TaskSettlementReport;
+  mac: string;
+}
+
+/** The keyed report envelope fields, in the order they are written. */
+const KEYED_REPORT_ENVELOPE_FIELDS = ["v", "report", "mac"] as const;
+
+/**
+ * HMAC-SHA256 (hex) over the canonical JSON of one report — the same
+ * canonical form the plain renderer writes
+ * ({@link canonicalJsonForTaskSettlementReports}), so a reordered
+ * document still carries the same MAC. A string secret and a `Buffer`
+ * holding the same bytes produce the same MAC.
+ */
+function computeReportMac(
+  report: unknown,
+  secret: AuditSecret,
+): string {
+  return createHmac("sha256", secret)
+    .update(canonicalJsonForTaskSettlementReports(report), "utf8")
+    .digest("hex");
+}
+
+/**
  * Render one task's settlement report as JSON — the text form for
  * the API/storage hop, the single-report mirror of the batch NDJSON
  * (`taskSettlementReportsToNdjson`) and of escrow's
@@ -1630,10 +1665,19 @@ export function taskSettlementReportsFromNdjson(
  * `JSON.stringify` drops it, so a caller-built report with
  * `quoted: undefined` renders identically to the builder's.
  *
- * Keyed (HMAC) envelopes are deliberately out of scope here — a
- * later item adds them, in the same order escrow went
+ * Keyed mode: pass `{ auditSecret }` (`opts` is
+ * {@link AuditChainOptions}, the same shape the hash-chain functions
+ * and the keyed summary take) and the report is wrapped in an
+ * HMAC-SHA256 envelope instead — `{ v: 1, report, mac }`, where
+ * `mac` is the hex digest over the canonical JSON of the report
+ * (keys sorted, so a reordered document still carries the same
+ * MAC). The secret is a non-empty string or `Buffer` and is never
+ * written into the text; an empty or mistyped secret is a
+ * configuration error, thrown before anything is rendered. Without
+ * `auditSecret` the plain form above is rendered, exactly as
+ * before. This is the keyed second step escrow went through
  * (`renderReportJson` plain first, keyed second, backlog #1634 →
- * #1646).
+ * #1646; here #1649 → #1657).
  *
  * Honest limit, shared with the NDJSON transport: this is
  * structural validation plus settlement-arithmetic recomputation
@@ -1647,7 +1691,15 @@ export function taskSettlementReportsFromNdjson(
  */
 export function renderTaskSettlementReportJson(
   report: TaskSettlementReport,
+  opts?: AuditChainOptions,
 ): string {
+  const secret = opts?.auditSecret;
+  if (secret !== undefined) {
+    assertSettlementMacSecret(
+      secret,
+      "cannot render task settlement report JSON",
+    );
+  }
   assertTaskSettlementReportShape(
     report,
     "cannot render task settlement report JSON",
@@ -1662,7 +1714,21 @@ export function renderTaskSettlementReportJson(
   // string is then deterministic regardless of the caller's key
   // order.
   const normalized = JSON.parse(JSON.stringify(report)) as unknown;
-  return canonicalJsonForTaskSettlementReports(normalized);
+  if (secret === undefined) {
+    return canonicalJsonForTaskSettlementReports(normalized);
+  }
+  // Rebuild the report in canonical key order, as the plain form
+  // writes it, so the envelope is the same bytes for the same
+  // report whatever key order the caller's object carried.
+  const ordered = JSON.parse(
+    canonicalJsonForTaskSettlementReports(normalized),
+  ) as TaskSettlementReport;
+  const keyed: KeyedTaskSettlementReportJson = {
+    v: 1,
+    report: ordered,
+    mac: computeReportMac(ordered, secret),
+  };
+  return JSON.stringify(keyed);
 }
 
 /**
@@ -1693,13 +1759,43 @@ export function renderTaskSettlementReportJson(
  * only. Importing a report does not re-verify the audit chain it
  * claims to summarize.
  *
+ * Keyed mode: pass `{ auditSecret }` (`opts` is
+ * {@link AuditChainOptions}, the same shape the hash-chain functions
+ * and the keyed summary take) and the input must be the keyed
+ * envelope `renderTaskSettlementReportJson` writes with the same
+ * secret — `{ v: 1, report, mac }`. The envelope is checked before
+ * any report parsing (exactly the three fields, `v` exactly `1`,
+ * `mac` a 64-character lowercase hex string), the MAC is compared
+ * in constant time against the HMAC-SHA256 of the canonical JSON
+ * of the enclosed report, and only then is the enclosed report run
+ * through the shape check and arithmetic recomputation above — so
+ * a correctly-signed but arithmetically wrong report still reports
+ * an arithmetic error, never a silent accept. A wrong secret, a
+ * missing secret, a tampered report or MAC, a non-`1` version, or
+ * any extra envelope field (including a smuggled secret) all throw
+ * `cannot parse task settlement report JSON: …`. The two forms
+ * never accept each other: a keyed document parsed without a
+ * secret fails the shape check on its envelope fields, and a plain
+ * document parsed with a secret fails the envelope check — a
+ * signed import cannot silently downgrade to the unkeyed form. The
+ * MAC authenticates the document; it does not re-verify the audit
+ * chain the report claims to summarize.
+ *
  * Pure: the input string is only read, never mutated, and the
  * returned report is a fresh object (a second parse of the same
  * text yields an independent copy).
  */
 export function parseTaskSettlementReportJson(
   text: string,
+  opts?: AuditChainOptions,
 ): TaskSettlementReport {
+  const secret = opts?.auditSecret;
+  if (secret !== undefined) {
+    assertSettlementMacSecret(
+      secret,
+      "cannot parse task settlement report JSON",
+    );
+  }
   if (typeof text !== "string") {
     throw new Error(
       "cannot parse task settlement report JSON: input must be a JSON string",
@@ -1713,13 +1809,61 @@ export function parseTaskSettlementReportJson(
       `cannot parse task settlement report JSON: invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  if (secret === undefined) {
+    assertTaskSettlementReportShape(
+      parsed,
+      "cannot parse task settlement report JSON",
+    );
+    assertTaskSettlementReportArithmetic(
+      parsed,
+      "cannot parse task settlement report JSON",
+    );
+    return parsed;
+  }
+  const fail = (reason: string): never => {
+    throw new Error(`cannot parse task settlement report JSON: ${reason}`);
+  };
+  if (!isRecord(parsed)) {
+    fail("keyed report envelope must be an object");
+  }
+  const envelope = parsed as Record<string, unknown>;
+  for (const field of KEYED_REPORT_ENVELOPE_FIELDS) {
+    if (!(field in envelope)) {
+      fail(`keyed report envelope is missing field ${JSON.stringify(field)}`);
+    }
+  }
+  for (const key of Object.keys(envelope)) {
+    if (!(KEYED_REPORT_ENVELOPE_FIELDS as readonly string[]).includes(key)) {
+      fail(`keyed report envelope has unknown field ${JSON.stringify(key)}`);
+    }
+  }
+  if (envelope.v !== 1) {
+    fail(`unsupported keyed report version ${JSON.stringify(envelope.v)}`);
+  }
+  if (typeof envelope.mac !== "string" || !MAC_HEX.test(envelope.mac)) {
+    fail(
+      "keyed report envelope mac must be a 64-character lowercase hex string",
+    );
+  }
+  let expectedMac: string;
+  try {
+    expectedMac = computeReportMac(envelope.report, secret);
+  } catch {
+    // A report that cannot be canonicalized (e.g. a `1e999` figure
+    // JSON.parse read as Infinity) can never carry a valid MAC —
+    // that is a mismatch, not a canonicalization error to leak.
+    fail("mac mismatch");
+  }
+  if (!constantTimeHexEqual(expectedMac!, envelope.mac as string)) {
+    fail("mac mismatch");
+  }
   assertTaskSettlementReportShape(
-    parsed,
+    envelope.report,
     "cannot parse task settlement report JSON",
   );
   assertTaskSettlementReportArithmetic(
-    parsed,
+    envelope.report,
     "cannot parse task settlement report JSON",
   );
-  return parsed;
+  return envelope.report as TaskSettlementReport;
 }

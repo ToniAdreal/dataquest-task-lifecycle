@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2667 tests, all local
+npm test   # 2688 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1614,9 +1614,20 @@ flowing into a reconciliation total. The check is structural plus
 arithmetic recomputation, not a re-verification of the audit chain:
 a hand-built report whose figures happen to add up still imports,
 and chain verification still belongs to `verifyHistoryChain` over
-the task's own history. Keyed (HMAC) envelopes are deliberately not
-here yet — a later item adds them, in the same order escrow went
-(plain first, keyed second).
+the task's own history. Passing `{ auditSecret }` to either
+function switches to the keyed form — the report wrapped in an
+HMAC-SHA256 envelope `{ v: 1, report, mac }`, the same shape as the
+keyed summary envelope and escrow's keyed single-report envelope
+(plain first, keyed second, in the same order escrow went). The MAC
+covers the canonical JSON of the report and is compared in constant
+time before any report parsing, so a rewritten persisted report —
+a shifted `paid` that hides an underpayment — fails closed at
+import instead of silently restating the task's position; a
+correctly-signed but arithmetically wrong report still reports the
+arithmetic error. The secret is a non-empty string or `Buffer`,
+never written into the text, and the two forms never accept each
+other, so a signed import cannot silently downgrade to the unkeyed
+form.
 
 Two reports of the same task compare with
 `diffTaskSettlementReport(before, after)` — the single-task mirror
@@ -3484,7 +3495,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2667 tests covering the happy path, reject→resubmit
+`npm test` runs 2688 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

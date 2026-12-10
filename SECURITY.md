@@ -253,7 +253,17 @@ and verification for the opt-in public-key payout webhook path
   the document is not re-verifying the histories it claims to
   summarize: a correctly-signed summary of invented figures still
   parses, and chain verification still belongs to
-  `verifyHistoryChain` over the tasks' own histories.
+  `verifyHistoryChain` over the tasks' own histories. Single-task
+  settlement reports get the same opt-in layer:
+  `renderTaskSettlementReportJson(report, { auditSecret })` wraps
+  the report in `{ v: 1, report, mac }` and
+  `parseTaskSettlementReportJson(text, { auditSecret })` verifies
+  the MAC in constant time before the shape check and settlement
+  arithmetic recomputation, so a rewritten persisted report fails
+  closed at import while a correctly-signed but arithmetically
+  wrong report still reports the arithmetic error. The two forms
+  never accept each other, and the secret is never written into
+  the envelope.
 - **Strict snapshot and history validation.** `TaskLifecycle.fromJSON`
   runs `parseSnapshot` (`src/taskLifecycle.ts`) on untrusted input:
   the schema-version gate (`v`, when present, must be exactly
