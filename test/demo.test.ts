@@ -57,6 +57,14 @@ import {
   DEMO_IDEMPOTENCY_HEADER_EVENT_ID,
   DEMO_IDEMPOTENCY_HEADER_NOW,
   DEMO_IDEMPOTENCY_HEADER_TASK_ID,
+  DEMO_PARTIAL_PAYOUT_FINAL,
+  DEMO_PARTIAL_PAYOUT_FINAL_REF,
+  DEMO_PARTIAL_PAYOUT_FIRST,
+  DEMO_PARTIAL_PAYOUT_FIRST_REF,
+  DEMO_PARTIAL_PAYOUT_QUOTED,
+  DEMO_PARTIAL_PAYOUT_SECOND,
+  DEMO_PARTIAL_PAYOUT_SECOND_REF,
+  DEMO_PARTIAL_PAYOUT_TASK_ID,
   DEMO_PAYOUT_CAP,
   DEMO_PAYOUT_CAP_BELOW,
   DEMO_PAYOUT_CAP_OVER,
@@ -159,6 +167,7 @@ import {
   truncateOutboxError,
   verifyHistoryChain,
   buildPayoutWebhook,
+  buildTaskSettlementReport,
   deliverPayoutWebhook,
   deliverPayoutWebhookToMany,
   diffTaskSnapshots,
@@ -1380,6 +1389,13 @@ Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, a
   DEMO-112 (requireExactPayout unset — the advisory default): the same underpayment (quoted 6000, paid 5900) lands in PAID; remainingOwed -> quoted 600000, paid 590000, remaining 10000 minor units (100.00 still owed)
   DEMO-112: isSettlementComplete -> true, but with { exact: true } -> false (the default reading only needs a recorded amount; the strict reading compares it to the quote)
 
+Installment payout (PARTIAL_PAYOUT: a quote settles in tranches, and remainingOwed shrinks with each one):
+  DEMO-119 (quoted 100 — 10000 minor units): remainingOwed before any payment -> undefined (no installment recorded yet, so there is no balance to report)
+  DEMO-119: PARTIAL_PAYOUT payoutAmount 30 payoutRef xfer-demo-part-1 -> PAYOUT_PENDING; remainingOwed -> quoted 10000, paid 3000, remaining 7000 (minor units)
+  DEMO-119: PARTIAL_PAYOUT payoutAmount 30 payoutRef xfer-demo-part-2 -> PAYOUT_PENDING; remainingOwed -> quoted 10000, paid 6000, remaining 4000 (minor units); isSettlementComplete -> false (installments alone never close a settlement)
+  DEMO-119: PAYOUT_COMPLETE payoutAmount 40 payoutRef xfer-demo-part-final -> PAID; remainingOwed -> quoted 10000, paid 10000, remaining 0 (minor units — settled exactly as quoted)
+  DEMO-119: buildTaskSettlementReport -> {"taskId":"DEMO-119","state":"PAID","quoted":10000,"paid":10000,"remaining":0,"payoutRef":"xfer-demo-part-final","complete":true}; isSettlementComplete -> true, and with { exact: true } -> true (the strict reading agrees once the cumulative amount matches the quote)
+
 Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dispatch, exactly at the cap settles):
   DEMO-115 (constructed with maxPayoutAmount: 5000): PAYOUT_COMPLETE payoutAmount 4000 -> PAID; history entries: 8 (below the cap — the settlement lands as an ordinary PAYOUT_COMPLETE)
   DEMO-116 (constructed with maxPayoutAmount: 5000): PAYOUT_COMPLETE payoutAmount 6000 -> rejected: "payout amount exceeds maxPayoutAmount: PAYOUT_COMPLETE payoutAmount 6000 exceeds maxPayoutAmount 5000"; state after rejection: PAYOUT_PENDING, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
@@ -1406,7 +1422,7 @@ Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arb
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1202);
+  assert.equal(lines.length, 1209);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5393,7 +5409,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1202);
+  assert.equal(out.trimEnd().split("\n").length, 1209);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -13284,9 +13300,9 @@ test("demo exact-payout gate segment is deterministic: two runs print byte-ident
         "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
       ),
       // The slice ends before the blank line that opens the
-      // payout-amount cap segment that now follows it.
+      // installment payout segment that now follows it.
       ls.indexOf(
-        "Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dispatch, exactly at the cap settles):",
+        "Installment payout (PARTIAL_PAYOUT: a quote settles in tranches, and remainingOwed shrinks with each one):",
       ) - 1,
     );
   const a = await runDemo();
@@ -13308,6 +13324,209 @@ test("demo exact-payout gate segment is deterministic: two runs print byte-ident
     a.exactPayoutDefaultCompleteExact,
     b.exactPayoutDefaultCompleteExact,
   );
+});
+
+test("demo shows the installment payout segment in-process: two tranches shrink the balance and the closing payment settles exactly as quoted", async () => {
+  const {
+    partialPayoutTask,
+    partialPayoutOwedBefore,
+    partialPayoutOwedAfterFirst,
+    partialPayoutOwedAfterSecond,
+    partialPayoutCompleteAfterSecond,
+    partialPayoutOwedAfterClose,
+    partialPayoutReport,
+    partialPayoutComplete,
+    partialPayoutCompleteExact,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // The installment task: quoted 100 (10000 minor units), no
+  // balance before any payment, still PAYOUT_PENDING after
+  // each tranche with the balance falling 10000 -> 7000 ->
+  // 4000, still incomplete after the second tranche, and PAID
+  // after the closing payment with a zero balance and both
+  // settlement-complete readings true.
+  assert.equal(partialPayoutTask.id, DEMO_PARTIAL_PAYOUT_TASK_ID);
+  assert.equal(partialPayoutOwedBefore, undefined);
+  assert.equal(partialPayoutTask.state, "PAID");
+  assert.equal(partialPayoutTask.history.length, 10);
+  assert.deepEqual(partialPayoutOwedAfterFirst, {
+    quoted: 10000,
+    paid: 3000,
+    remaining: 7000,
+  });
+  assert.deepEqual(partialPayoutOwedAfterSecond, {
+    quoted: 10000,
+    paid: 6000,
+    remaining: 4000,
+  });
+  assert.equal(partialPayoutCompleteAfterSecond, false);
+  assert.deepEqual(partialPayoutOwedAfterClose, {
+    quoted: 10000,
+    paid: 10000,
+    remaining: 0,
+  });
+  assert.equal(partialPayoutComplete, true);
+  assert.equal(partialPayoutCompleteExact, true);
+  // Independent re-read through the library (not the demo's own
+  // fields): the two PARTIAL_PAYOUT entries carry the pinned
+  // amounts and refs in order and stay in PAYOUT_PENDING, the
+  // closing entry carries the final amount and ref, and the
+  // rebuilt report matches the demo's field for field.
+  const installments = partialPayoutTask.history.filter(
+    (entry) => entry.event === "PARTIAL_PAYOUT",
+  );
+  assert.equal(installments.length, 2);
+  assert.equal(installments[0]?.payoutAmount, DEMO_PARTIAL_PAYOUT_FIRST);
+  assert.equal(installments[0]?.payoutRef, DEMO_PARTIAL_PAYOUT_FIRST_REF);
+  assert.equal(installments[0]?.from, "PAYOUT_PENDING");
+  assert.equal(installments[0]?.to, "PAYOUT_PENDING");
+  assert.equal(installments[1]?.payoutAmount, DEMO_PARTIAL_PAYOUT_SECOND);
+  assert.equal(installments[1]?.payoutRef, DEMO_PARTIAL_PAYOUT_SECOND_REF);
+  assert.equal(installments[1]?.from, "PAYOUT_PENDING");
+  assert.equal(installments[1]?.to, "PAYOUT_PENDING");
+  const completions = partialPayoutTask.history.filter(
+    (entry) => entry.event === "PAYOUT_COMPLETE",
+  );
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0]?.payoutAmount, DEMO_PARTIAL_PAYOUT_FINAL);
+  assert.equal(completions[0]?.payoutRef, DEMO_PARTIAL_PAYOUT_FINAL_REF);
+  assert.deepEqual(remainingOwed(partialPayoutTask), {
+    quoted: 10000,
+    paid: 10000,
+    remaining: 0,
+  });
+  assert.equal(isSettlementComplete(partialPayoutTask), true);
+  assert.equal(
+    isSettlementComplete(partialPayoutTask, { exact: true }),
+    true,
+  );
+  assert.deepEqual(partialPayoutReport, {
+    taskId: DEMO_PARTIAL_PAYOUT_TASK_ID,
+    state: "PAID",
+    quoted: 10000,
+    paid: 10000,
+    remaining: 0,
+    payoutRef: DEMO_PARTIAL_PAYOUT_FINAL_REF,
+    complete: true,
+  });
+  assert.deepEqual(
+    buildTaskSettlementReport(partialPayoutTask),
+    partialPayoutReport,
+  );
+  // An independent re-drive of the same tranches reproduces the
+  // same report — the demo segment is not self-certifying.
+  const crossCheck = new TaskLifecycle("cross-check");
+  crossCheck.dispatch("PUBLISH");
+  crossCheck.dispatch("ACCEPT", {
+    quotedAmount: DEMO_PARTIAL_PAYOUT_QUOTED,
+  });
+  crossCheck.dispatch("START_CAPTURE");
+  crossCheck.dispatch("SUBMIT");
+  crossCheck.dispatch("BEGIN_REVIEW");
+  crossCheck.dispatch("APPROVE");
+  crossCheck.dispatch("REQUEST_PAYOUT");
+  assert.equal(remainingOwed(crossCheck), undefined);
+  crossCheck.dispatch("PARTIAL_PAYOUT", {
+    payoutAmount: DEMO_PARTIAL_PAYOUT_FIRST,
+    payoutRef: DEMO_PARTIAL_PAYOUT_FIRST_REF,
+  });
+  assert.deepEqual(remainingOwed(crossCheck), {
+    quoted: 10000,
+    paid: 3000,
+    remaining: 7000,
+  });
+  crossCheck.dispatch("PARTIAL_PAYOUT", {
+    payoutAmount: DEMO_PARTIAL_PAYOUT_SECOND,
+    payoutRef: DEMO_PARTIAL_PAYOUT_SECOND_REF,
+  });
+  assert.deepEqual(remainingOwed(crossCheck), {
+    quoted: 10000,
+    paid: 6000,
+    remaining: 4000,
+  });
+  assert.equal(isSettlementComplete(crossCheck), false);
+  crossCheck.dispatch("PAYOUT_COMPLETE", {
+    payoutAmount: DEMO_PARTIAL_PAYOUT_FINAL,
+    payoutRef: DEMO_PARTIAL_PAYOUT_FINAL_REF,
+  });
+  assert.equal(crossCheck.state, "PAID");
+  assert.deepEqual(buildTaskSettlementReport(crossCheck), {
+    ...partialPayoutReport,
+    taskId: "cross-check",
+  });
+
+  // The segment follows the exact-payout gate segment (the
+  // payout-amount cap segment now follows it); its printed
+  // lines are pinned literals (every value is a fixed task id,
+  // amount, or reference, so no normalization is needed).
+  const header =
+    "Installment payout (PARTIAL_PAYOUT: a quote settles in tranches, and remainingOwed shrinks with each one):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):",
+      ),
+    "installment payout segment must follow the exact-payout gate segment",
+  );
+  assert.ok(
+    text.indexOf(
+      "Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dispatch, exactly at the cap settles):",
+    ) > headerAt,
+    "payout-amount cap segment must follow the installment payout segment",
+  );
+  for (const line of [
+    `  ${DEMO_PARTIAL_PAYOUT_TASK_ID} (quoted ${DEMO_PARTIAL_PAYOUT_QUOTED} — 10000 minor units): remainingOwed before any payment -> undefined (no installment recorded yet, so there is no balance to report)`,
+    `  ${DEMO_PARTIAL_PAYOUT_TASK_ID}: PARTIAL_PAYOUT payoutAmount ${DEMO_PARTIAL_PAYOUT_FIRST} payoutRef ${DEMO_PARTIAL_PAYOUT_FIRST_REF} -> PAYOUT_PENDING; remainingOwed -> quoted ${partialPayoutOwedAfterFirst?.quoted}, paid ${partialPayoutOwedAfterFirst?.paid}, remaining ${partialPayoutOwedAfterFirst?.remaining} (minor units)`,
+    `  ${DEMO_PARTIAL_PAYOUT_TASK_ID}: PARTIAL_PAYOUT payoutAmount ${DEMO_PARTIAL_PAYOUT_SECOND} payoutRef ${DEMO_PARTIAL_PAYOUT_SECOND_REF} -> PAYOUT_PENDING; remainingOwed -> quoted ${partialPayoutOwedAfterSecond?.quoted}, paid ${partialPayoutOwedAfterSecond?.paid}, remaining ${partialPayoutOwedAfterSecond?.remaining} (minor units); isSettlementComplete -> ${partialPayoutCompleteAfterSecond} (installments alone never close a settlement)`,
+    `  ${DEMO_PARTIAL_PAYOUT_TASK_ID}: PAYOUT_COMPLETE payoutAmount ${DEMO_PARTIAL_PAYOUT_FINAL} payoutRef ${DEMO_PARTIAL_PAYOUT_FINAL_REF} -> ${partialPayoutTask.state}; remainingOwed -> quoted ${partialPayoutOwedAfterClose?.quoted}, paid ${partialPayoutOwedAfterClose?.paid}, remaining ${partialPayoutOwedAfterClose?.remaining} (minor units — settled exactly as quoted)`,
+    `  ${DEMO_PARTIAL_PAYOUT_TASK_ID}: buildTaskSettlementReport -> ${JSON.stringify(partialPayoutReport)}; isSettlementComplete -> ${partialPayoutComplete}, and with { exact: true } -> ${partialPayoutCompleteExact} (the strict reading agrees once the cumulative amount matches the quote)`,
+  ]) {
+    assert.ok(text.includes(line), `missing installment payout line: ${line}`);
+  }
+  assert.equal(
+    lines[lines.indexOf(header) + 5],
+    `  ${DEMO_PARTIAL_PAYOUT_TASK_ID}: buildTaskSettlementReport -> ${JSON.stringify(partialPayoutReport)}; isSettlementComplete -> ${partialPayoutComplete}, and with { exact: true } -> ${partialPayoutCompleteExact} (the strict reading agrees once the cumulative amount matches the quote)`,
+  );
+});
+
+test("demo installment payout segment is deterministic: two runs print byte-identical installment lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Installment payout (PARTIAL_PAYOUT: a quote settles in tranches, and remainingOwed shrinks with each one):",
+      ),
+      // The slice ends before the blank line that opens the
+      // payout-amount cap segment that now follows it.
+      ls.indexOf(
+        "Payout-amount cap (maxPayoutAmount: a settlement above the cap is refused at dispatch, exactly at the cap settles):",
+      ) - 1,
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + no-balance line + first tranche + second tranche
+  // + closing payment + settlement report; every value is a
+  // pinned literal, so no normalization is needed.
+  assert.equal(segA.length, 6);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.deepEqual(
+    a.partialPayoutOwedAfterFirst,
+    b.partialPayoutOwedAfterFirst,
+  );
+  assert.deepEqual(
+    a.partialPayoutOwedAfterSecond,
+    b.partialPayoutOwedAfterSecond,
+  );
+  assert.deepEqual(
+    a.partialPayoutOwedAfterClose,
+    b.partialPayoutOwedAfterClose,
+  );
+  assert.deepEqual(a.partialPayoutReport, b.partialPayoutReport);
+  assert.equal(a.partialPayoutComplete, b.partialPayoutComplete);
+  assert.equal(a.partialPayoutCompleteExact, b.partialPayoutCompleteExact);
 });
 
 test("demo shows the payout-amount cap segment in-process: a below-cap settlement lands, an over-cap settlement is refused with no trace, and exactly at the cap settles", async () => {
