@@ -8,8 +8,10 @@ import {
 import type {
   AuditChainOptions,
   AuditSecret,
+  PayoutMismatch,
   TaskSettlementReport,
   TaskSettlementsSummary,
+  TaskState,
 } from "./taskLifecycle.js";
 
 /**
@@ -889,6 +891,145 @@ export function diffTaskSettlementsSummaries(
   );
   if (unquotedPaidTotal !== undefined) {
     diff.unquotedPaidTotalChanged = unquotedPaidTotal;
+  }
+  return diff;
+}
+
+/**
+ * Field-level difference between two single-task settlement reports
+ * of the same task. Only fields that moved are present: two
+ * identical reports diff to `{}`. Every amount is already an integer
+ * in minor units (see {@link TaskSettlementReport}), so every money
+ * comparison is exact — there is no float tolerance to disagree
+ * about. A field present on one side only is a move: a quote that
+ * appeared, a payout reference that arrived, a `mismatch` that
+ * appeared or vanished are all changes, even when the figures that
+ * stayed put agree. `mismatch` compares by its three carried
+ * figures (`quoted` / `paid` / `delta`), so a mismatch whose delta
+ * moved by a cent reports, while a mismatch rebuilt with identical
+ * figures does not.
+ */
+export interface TaskSettlementReportDiff {
+  stateChanged?: { from: TaskState; to: TaskState };
+  quotedChanged?: { from: number | undefined; to: number | undefined };
+  paidChanged?: { from: number | undefined; to: number | undefined };
+  remainingChanged?: { from: number | undefined; to: number | undefined };
+  payoutRefChanged?: { from: string | undefined; to: string | undefined };
+  mismatchChanged?: {
+    from: PayoutMismatch | undefined;
+    to: PayoutMismatch | undefined;
+  };
+  completeChanged?: { from: boolean; to: boolean };
+}
+
+/** One optional field's move, or `undefined` when the field did not move — presence itself is a move. */
+function optionalFieldDiff<T>(
+  from: T | undefined,
+  to: T | undefined,
+): { from: T | undefined; to: T | undefined } | undefined {
+  return from === to ? undefined : { from, to };
+}
+
+/** Two mismatches are the same when all three carried figures agree exactly. */
+function sameMismatch(a: PayoutMismatch, b: PayoutMismatch): boolean {
+  return a.quoted === b.quoted && a.paid === b.paid && a.delta === b.delta;
+}
+
+/**
+ * Compare two single-task settlement reports of the same task and
+ * report what changed between them — the reconciliation question
+ * ("what moved since the report I stored last night — an installment
+ * landing, a re-run after a correction?") without hand-written field
+ * compares that disagree about presence or float tolerance.
+ *
+ * The single-task mirror of escrow's `diffSettlementReports`
+ * (backlog #1292), with the same diff shape — `{ <field>Changed: { from, to } }`
+ * per moved field, `{}` when nothing moved — and the same contract:
+ * a comparison, not a validation.
+ *
+ * Only `taskId` itself is not reported: it is the identity the two
+ * reports must share, and reports of different tasks throw
+ * `task settlement report diff failed: cannot diff reports of different tasks …`
+ * — the same fail-fast identity rule escrow's diff uses for
+ * `escrowId`, so diffing across tasks can never report nonsense as
+ * if it were one task's evolution.
+ *
+ * Pure: reads both reports, never mutates them, and every object the
+ * diff carries is a detached copy — mutating a carried `mismatch`
+ * never touches the compared reports. This is a comparison, not a
+ * validation — it does not re-check that either report's `remaining`
+ * equals `quoted - paid`, that its `mismatch` is present exactly
+ * when the amounts differ, or that its figures match any audit
+ * history; run a report through `buildTaskSettlementReport` (or its
+ * history through `verifyHistoryChain`) when the input itself is
+ * untrusted. Both inputs are shape-checked first (the single-report
+ * mirror of escrow #1293): a non-report must fail here rather than
+ * diffing as "no change" (`undefined === undefined`) or as a
+ * phantom move, and a record-shaped but field-missing input must not
+ * reach the field compares as a bare TypeError. Consistency is
+ * deliberately not checked — the arithmetic stays the builders' /
+ * parsers' job.
+ *
+ *   const before = buildTaskSettlementReport(task);
+ *   // One PARTIAL_PAYOUT of 70 has already landed on this
+ *   // PAYOUT_PENDING task; a second installment of 30 closes the
+ *   // quoted balance.
+ *   task.dispatch("PARTIAL_PAYOUT", { actor: "system", payoutAmount: 30 });
+ *   const after = buildTaskSettlementReport(task);
+ *   diffTaskSettlementReport(before, after);
+ *   // { paidChanged: { from: 7000, to: 10000 },
+ *   //   remainingChanged: { from: 3000, to: 0 } }
+ *   // (The quote did not move; the second installment closed the
+ *   // balance. `complete` did not move either — the task is still
+ *   // `PAYOUT_PENDING` until the closing `PAYOUT_COMPLETE`.)
+ */
+export function diffTaskSettlementReport(
+  a: TaskSettlementReport,
+  b: TaskSettlementReport,
+): TaskSettlementReportDiff {
+  if (!isRecord(a) || !isRecord(b)) {
+    throw new Error(
+      "invalid task settlement report diff: both reports must be objects",
+    );
+  }
+  // Shape first: a non-report must fail here rather than diffing
+  // as "no change" (`undefined === undefined`) or as a phantom move,
+  // and a record-shaped but field-missing input must not reach the
+  // field compares as a bare TypeError. Consistency is deliberately
+  // not checked — the arithmetic stays the builders' / parsers' job
+  // (backlog #1292 mirror, #1293).
+  assertTaskSettlementReportShape(a, "invalid task settlement report diff");
+  assertTaskSettlementReportShape(b, "invalid task settlement report diff");
+  if (a.taskId !== b.taskId) {
+    throw new Error(
+      `task settlement report diff failed: cannot diff reports of different tasks (${JSON.stringify(a.taskId)} vs ${JSON.stringify(b.taskId)})`,
+    );
+  }
+  const diff: TaskSettlementReportDiff = {};
+  if (a.state !== b.state) {
+    diff.stateChanged = { from: a.state, to: b.state };
+  }
+  const quoted = optionalFieldDiff(a.quoted, b.quoted);
+  if (quoted !== undefined) diff.quotedChanged = quoted;
+  const paid = optionalFieldDiff(a.paid, b.paid);
+  if (paid !== undefined) diff.paidChanged = paid;
+  const remaining = optionalFieldDiff(a.remaining, b.remaining);
+  if (remaining !== undefined) diff.remainingChanged = remaining;
+  const payoutRef = optionalFieldDiff(a.payoutRef, b.payoutRef);
+  if (payoutRef !== undefined) diff.payoutRefChanged = payoutRef;
+  if (
+    (a.mismatch === undefined) !== (b.mismatch === undefined) ||
+    (a.mismatch !== undefined &&
+      b.mismatch !== undefined &&
+      !sameMismatch(a.mismatch, b.mismatch))
+  ) {
+    diff.mismatchChanged = {
+      from: a.mismatch === undefined ? undefined : { ...a.mismatch },
+      to: b.mismatch === undefined ? undefined : { ...b.mismatch },
+    };
+  }
+  if (a.complete !== b.complete) {
+    diff.completeChanged = { from: a.complete, to: b.complete };
   }
   return diff;
 }

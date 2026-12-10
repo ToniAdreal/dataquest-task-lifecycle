@@ -75,6 +75,7 @@ export type {
   ArbitrationOutcome,
 } from "./arbitration.js";
 export {
+  diffTaskSettlementReport,
   diffTaskSettlementsSummaries,
   parseTaskSettlementReportJson,
   parseTaskSettlementsCsv,
@@ -88,6 +89,7 @@ export {
 } from "./settlementSummary.js";
 export type {
   KeyedTaskSettlementsSummaryJson,
+  TaskSettlementReportDiff,
   TaskSettlementReportResult,
   TaskSettlementsSummaryCsv,
   TaskSettlementsSummaryDiff,

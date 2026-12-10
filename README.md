@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2638 tests, all local
+npm test   # 2655 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1612,6 +1612,19 @@ and chain verification still belongs to `verifyHistoryChain` over
 the task's own history. Keyed (HMAC) envelopes are deliberately not
 here yet — a later item adds them, in the same order escrow went
 (plain first, keyed second).
+
+Two reports of the same task compare with
+`diffTaskSettlementReport(before, after)` — the single-task mirror
+of escrow's `diffSettlementReports`. Only fields that moved are
+present (`{ paidChanged: { from: 7000, to: 10000 }, … }`), and two
+identical reports diff to `{}`. A field present on one side only
+is a move: a quote that appeared, a payout reference that arrived,
+a `mismatch` that appeared or vanished. Reports of different tasks
+throw instead of reporting nonsense as one task's evolution. Like
+its siblings, the diff is a comparison, not a validation: it
+shape-checks both reports first, but it does not re-check that
+either report's `remaining` equals `quoted - paid` — the
+arithmetic stays the builders' / parsers' job.
 
 `payoutMismatch()` returns `undefined` — no mismatch to report — when
 the task is not `PAID`, when either amount was never recorded (the
@@ -3466,7 +3479,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2638 tests covering the happy path, reject→resubmit
+`npm test` runs 2655 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
