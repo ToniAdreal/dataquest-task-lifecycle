@@ -3855,7 +3855,17 @@ underpaid, quoteless-paid, quoted-but-unpaid, and one failure entry —
 one timed pass is one whole-batch conversion, the export self-checked
 per iteration for byte-identical output and the import self-checked
 per iteration for all five results against the hand-computed
-expectations), summary
+expectations), plus the single-report forms of that transport on
+three rows of their own — `renderTaskSettlementReportJson` /
+`parseTaskSettlementReportJson` over one fixed underpaid PAID report
+(quoted 100, settled 90, carrying its mismatch and payoutRef),
+self-checked per iteration against the hand-written canonical JSON
+text and the hand-computed report fields, and
+`diffTaskSettlementReport` over an installment before/after pair (70
+of a 100 quote landed in PAYOUT_PENDING against the closed PAID
+report — state, paid, remaining, payoutRef, and complete move),
+self-checked per iteration for the five changed fields, with an
+identical pair pinned to `{}` outside the timed loop — summary
 comparison (`diffTaskSettlementsSummaries` over two fixed summaries — one
 identical pair, one four-field move) and summary text rendering
 (`renderTaskSettlements` over the same fixed summary — nine lines, pinned
@@ -5151,6 +5161,9 @@ See the throughput row below. One real run on 2026-11-16:
 | buildTaskSettlementReport (4-task set, rotating: exact, underpaid, approved-unpaid, overpaid) | ~16,739 ops/sec (59.74 µs/op) |
 | taskSettlementReportsToNdjson (5-result mixed batch) | ~46,996 ops/sec (21.28 µs/op) |
 | taskSettlementReportsFromNdjson (5-result mixed batch) | ~36,744 ops/sec (27.22 µs/op) |
+| renderTaskSettlementReportJson (underpaid PAID report) | ~112,083 ops/sec (8.92 µs/op) |
+| parseTaskSettlementReportJson (underpaid PAID report) | ~308,136 ops/sec (3.25 µs/op) |
+| diffTaskSettlementReport (installment close, 5 fields moved) | ~1,536,295 ops/sec (0.65 µs/op) |
 | totalQuoted (10 mixed tasks) | ~17,457 ops/sec (57.28 µs/op) |
 | summarizeTaskSettlements (10 mixed tasks) | ~21,195 ops/sec (47.18 µs/op) |
 | diffTaskSettlementsSummaries (10-task summaries, 4 fields moved) | ~821,488 ops/sec (1.22 µs/op) |
@@ -5278,7 +5291,9 @@ on a 2026-12-04 run; the approvalStatement, Quorum snapshot, Quorum revoke cycle
 taskSettlementReportsFromNdjson rows were measured on a 2026-12-09
 run; the dispatch PARTIAL_PAYOUT (single installment) /
 dispatch PARTIAL_PAYOUT sequence rows were measured on a 2026-12-10
-run; the rest of the table is the
+run; the renderTaskSettlementReportJson /
+parseTaskSettlementReportJson / diffTaskSettlementReport rows were
+measured on a 2026-12-11 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.

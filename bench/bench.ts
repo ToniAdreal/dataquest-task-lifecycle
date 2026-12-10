@@ -113,7 +113,20 @@
  *      import self-checked per iteration for all five results
  *      against the hand-computed expectations, with the export ->
  *      import -> export byte-stability pinned once, outside the
- *      timed loop.
+ *      timed loop. The single-report forms of that transport are
+ *      measured on three rows of their own (backlog #1663):
+ *      `renderTaskSettlementReportJson` rendering and
+ *      `parseTaskSettlementReportJson` parsing the same fixed
+ *      underpaid PAID report (quoted 100, settled 90, carrying its
+ *      mismatch and payoutRef), self-checked per iteration against
+ *      the hand-written canonical JSON text and the hand-computed
+ *      report fields respectively, and `diffTaskSettlementReport`
+ *      comparing an installment before/after pair (a 70-of-100
+ *      partial payout in PAYOUT_PENDING against the closed PAID
+ *      report — state, paid, remaining, payoutRef, and complete
+ *      move, the quote stays), self-checked per iteration for the
+ *      five changed fields and their from/to values, with an
+ *      identical pair pinned to `{}` once, outside the timed loop.
  *      This is the batch pass finance reconciliation runs
  *      over a whole task set, as opposed to the per-task webhook paths
  *      above. A combined
@@ -1955,6 +1968,7 @@ import {
   deliverPayoutWebhookToMany,
   diffQuorumSnapshots,
   diffTaskSnapshots,
+  diffTaskSettlementReport,
   diffTaskSettlementsSummaries,
   dispatchArbitration,
   expiredTasks,
@@ -1977,6 +1991,7 @@ import {
   parseHistory,
   parseMinorUnits,
   parsePayoutRetryAfter,
+  parseTaskSettlementReportJson,
   parseTaskSettlementsCsv,
   parseTaskSettlementsJson,
   payoutAging,
@@ -1985,6 +2000,7 @@ import {
   PayoutWebhookOutbox,
   reconcilePayouts,
   remainingOwed,
+  renderTaskSettlementReportJson,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
   renderTaskSettlementsJson,
@@ -2039,6 +2055,7 @@ import {
   type TaskHistoryEntry,
   type TaskLifecycleSignedSnapshotEnvelope,
   type TaskSettlementReport,
+  type TaskSettlementReportDiff,
   type TaskSettlementReportResult,
   type TaskSettlementsSummary,
   type TaskSettlementsSummaryDiff,
@@ -3232,6 +3249,121 @@ if (
 ) {
   throw new Error(
     "benchmark fixture failed: taskSettlementReports NDJSON batch differs from the hand-computed expectations",
+  );
+}
+
+// renderTaskSettlementReportJson / parseTaskSettlementReportJson /
+// diffTaskSettlementReport fixture (backlog #1663): the single-report
+// forms of the NDJSON batch transport above, measured on three rows
+// of their own. The JSON pair round-trips one fixed underpaid PAID
+// report — quoted 100, settled 90, ref "bench-pay-report-json-01" —
+// so the timed paths carry the full field set including the nested
+// mismatch; the canonical text below is hand-written (keys sorted
+// recursively), never derived by calling the renderer. The diff
+// pair is the installment story: 70 of a 100 quote already landed
+// (PAYOUT_PENDING, remaining 3000, not complete) against the closed
+// report (PAID, paid 10000, remaining 0, payoutRef appearing,
+// complete) — five fields move, the quote stays. Hand-computed
+// expectations throughout; the identical-pair empty diff and the
+// render -> parse -> render byte stability are pinned once, outside
+// the timed loop.
+const taskSettlementReportJsonReport: TaskSettlementReport =
+  buildTaskSettlementReport(
+    buildPaidTask("BENCH-REPORT-JSON-01", {
+      quotedAmount: 100,
+      payoutAmount: 90,
+      payoutRef: "bench-pay-report-json-01",
+    }),
+  );
+const expectedTaskSettlementReportJson: {
+  taskId: string;
+  state: TaskState;
+  quoted?: number;
+  paid?: number;
+  remaining?: number;
+  payoutRef?: string;
+  mismatch?: PayoutMismatch;
+  complete: boolean;
+} = {
+  taskId: "BENCH-REPORT-JSON-01",
+  state: "PAID",
+  quoted: 10000,
+  paid: 9000,
+  remaining: 1000,
+  payoutRef: "bench-pay-report-json-01",
+  mismatch: { quoted: 100, paid: 90, delta: -10 },
+  complete: true,
+};
+const EXPECTED_TASK_SETTLEMENT_REPORT_JSON =
+  '{"complete":true,"mismatch":{"delta":-10,"paid":90,"quoted":100},' +
+  '"paid":9000,"payoutRef":"bench-pay-report-json-01","quoted":10000,' +
+  '"remaining":1000,"state":"PAID","taskId":"BENCH-REPORT-JSON-01"}';
+const taskSettlementReportDiffBefore: TaskSettlementReport = {
+  taskId: "BENCH-REPORT-DIFF-01",
+  state: "PAYOUT_PENDING",
+  quoted: 10000,
+  paid: 7000,
+  remaining: 3000,
+  complete: false,
+};
+const taskSettlementReportDiffAfter: TaskSettlementReport = {
+  taskId: "BENCH-REPORT-DIFF-01",
+  state: "PAID",
+  quoted: 10000,
+  paid: 10000,
+  remaining: 0,
+  payoutRef: "bench-pay-report-diff-final",
+  complete: true,
+};
+function checkTaskSettlementReportDiff(
+  diff: TaskSettlementReportDiff,
+): boolean {
+  return (
+    Object.keys(diff).length === 5 &&
+    diff.stateChanged?.from === "PAYOUT_PENDING" &&
+    diff.stateChanged?.to === "PAID" &&
+    diff.paidChanged?.from === 7000 &&
+    diff.paidChanged?.to === 10000 &&
+    diff.remainingChanged?.from === 3000 &&
+    diff.remainingChanged?.to === 0 &&
+    diff.payoutRefChanged !== undefined &&
+    diff.payoutRefChanged.from === undefined &&
+    diff.payoutRefChanged.to === "bench-pay-report-diff-final" &&
+    diff.completeChanged?.from === false &&
+    diff.completeChanged?.to === true &&
+    diff.quotedChanged === undefined &&
+    diff.mismatchChanged === undefined
+  );
+}
+if (
+  !checkTaskSettlementReport(
+    taskSettlementReportJsonReport,
+    expectedTaskSettlementReportJson,
+  ) ||
+  renderTaskSettlementReportJson(taskSettlementReportJsonReport) !==
+    EXPECTED_TASK_SETTLEMENT_REPORT_JSON ||
+  !checkTaskSettlementReport(
+    parseTaskSettlementReportJson(EXPECTED_TASK_SETTLEMENT_REPORT_JSON),
+    expectedTaskSettlementReportJson,
+  ) ||
+  renderTaskSettlementReportJson(
+    parseTaskSettlementReportJson(EXPECTED_TASK_SETTLEMENT_REPORT_JSON),
+  ) !== EXPECTED_TASK_SETTLEMENT_REPORT_JSON ||
+  !checkTaskSettlementReportDiff(
+    diffTaskSettlementReport(
+      taskSettlementReportDiffBefore,
+      taskSettlementReportDiffAfter,
+    ),
+  ) ||
+  Object.keys(
+    diffTaskSettlementReport(
+      taskSettlementReportDiffAfter,
+      taskSettlementReportDiffAfter,
+    ),
+  ).length !== 0
+) {
+  throw new Error(
+    "benchmark fixture failed: single task settlement report JSON/diff differs from the hand-computed expectations",
   );
 }
 
@@ -17181,6 +17313,51 @@ function benchTaskSettlementReportsFromNdjson(): number {
   }, ITERATIONS);
 }
 
+function benchRenderTaskSettlementReportJson(): number {
+  return measure(() => {
+    if (
+      renderTaskSettlementReportJson(taskSettlementReportJsonReport) !==
+      EXPECTED_TASK_SETTLEMENT_REPORT_JSON
+    ) {
+      throw new Error(
+        "benchmark self-check failed: renderTaskSettlementReportJson",
+      );
+    }
+  }, ITERATIONS);
+}
+
+function benchParseTaskSettlementReportJson(): number {
+  return measure(() => {
+    if (
+      !checkTaskSettlementReport(
+        parseTaskSettlementReportJson(EXPECTED_TASK_SETTLEMENT_REPORT_JSON),
+        expectedTaskSettlementReportJson,
+      )
+    ) {
+      throw new Error(
+        "benchmark self-check failed: parseTaskSettlementReportJson",
+      );
+    }
+  }, ITERATIONS);
+}
+
+function benchDiffTaskSettlementReport(): number {
+  return measure(() => {
+    if (
+      !checkTaskSettlementReportDiff(
+        diffTaskSettlementReport(
+          taskSettlementReportDiffBefore,
+          taskSettlementReportDiffAfter,
+        ),
+      )
+    ) {
+      throw new Error(
+        "benchmark self-check failed: diffTaskSettlementReport",
+      );
+    }
+  }, ITERATIONS);
+}
+
 function benchTotalQuoted(): number {
   return measure(() => {
     if (totalQuoted(totalQuotedBatch) !== expectedTotalQuoted) {
@@ -19041,6 +19218,9 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "buildTaskSettlementReport (4-task set, rotating: exact, underpaid, approved-unpaid, overpaid)", ops: benchBuildTaskSettlementReport() },
   { path: "taskSettlementReportsToNdjson (5-result mixed batch)", ops: benchTaskSettlementReportsToNdjson() },
   { path: "taskSettlementReportsFromNdjson (5-result mixed batch)", ops: benchTaskSettlementReportsFromNdjson() },
+  { path: "renderTaskSettlementReportJson (underpaid PAID report)", ops: benchRenderTaskSettlementReportJson() },
+  { path: "parseTaskSettlementReportJson (underpaid PAID report)", ops: benchParseTaskSettlementReportJson() },
+  { path: "diffTaskSettlementReport (installment close, 5 fields moved)", ops: benchDiffTaskSettlementReport() },
   { path: "totalQuoted (10 mixed tasks)", ops: benchTotalQuoted() },
   { path: "summarizeTaskSettlements (10 mixed tasks)", ops: benchSummarizeTaskSettlements() },
   { path: "diffTaskSettlementsSummaries (10-task summaries, 4 fields moved)", ops: benchDiffTaskSettlementsSummaries() },
