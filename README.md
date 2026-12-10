@@ -5040,8 +5040,8 @@ See the throughput row below. One real run on 2026-11-16:
 | dispatch maxVisitsByState (visit budget, 2 CAPTURING visits) | ~9,719 ops/sec (102.89 µs/op) |
 | dispatch rolePolicy (authorized ACCEPT dispatch) | ~63,514 ops/sec (15.74 µs/op) |
 | dispatch {at} (explicit timestamp) | ~41,833 ops/sec (23.90 µs/op) |
-| dispatch PARTIAL_PAYOUT (single installment, 30 of 100 quoted) | ~40,399 ops/sec (24.75 µs/op) |
-| dispatch PARTIAL_PAYOUT sequence (2 x 30 + closing 40, full settlement) | ~8,365 ops/sec (119.55 µs/op) |
+| dispatch PARTIAL_PAYOUT (single installment, 30 of 100 quoted) | ~50,365 ops/sec (19.85 µs/op) |
+| dispatch PARTIAL_PAYOUT sequence (2 x 30 + closing 40, full settlement) | ~14,117 ops/sec (70.84 µs/op) |
 | dispatchArbitration approve (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,623 ops/sec (131.18 µs/op) |
 | dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~15,055 ops/sec (66.42 µs/op) |
 | dispatchArbitration split (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,274 ops/sec (137.47 µs/op) |
