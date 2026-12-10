@@ -3644,7 +3644,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred forty-seven hot
+`npm run bench` measures locally-observed throughput for the one hundred forty-nine hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -4812,7 +4812,41 @@ is pinned to throw exactly
 `invalid dispatch options: at must be canonical ISO-8601, got not-a-date`
 and to leave state and history byte-identical; one timed
 pass is one fresh task driven to the pinned 2-entry
-history plus its timestamped dispatch. The
+history plus its timestamped dispatch. The dispatch
+`PARTIAL_PAYOUT` single-installment path runs one
+installment of 30 on a fresh task on every iteration (no
+network, no randomness, no wall clock): the task is
+driven through `PUBLISH`, `ACCEPT` (quote 100), and the
+rest of the lifecycle to a pinned 7-entry history in
+`PAYOUT_PENDING` under fixed timestamps, then one
+`PARTIAL_PAYOUT` of 30 lands — the installment-payout
+path every tranche-settling deployment pays. Its
+per-iteration self-check pins the dispatch return to
+`PAYOUT_PENDING`, the state to stay `PAYOUT_PENDING`,
+the history to exactly 8 entries, the appended entry to
+the pinned step fields (seq 8, `PARTIAL_PAYOUT`,
+`PAYOUT_PENDING` -> `PAYOUT_PENDING`, amount 30, the
+fixed BASE + 7s timestamp, actor "system"), and
+`remainingOwed()` to the hand-written balance
+`{ quoted: 10000, paid: 3000, remaining: 7000 }`; outside
+the timed loop, a module-load probe pins the
+pre-installment shape (`PAYOUT_PENDING`, 7 entries,
+`remainingOwed()` undefined) and runs the full sequence
+once. The dispatch `PARTIAL_PAYOUT` sequence path runs
+two installments of 30 plus the closing `PAYOUT_COMPLETE`
+of 40 (payoutRef "bench-close-001") on a fresh task on
+every iteration (no network, no randomness, no wall
+clock), from the same pinned 7-entry `PAYOUT_PENDING`
+fixture. Its per-iteration self-check pins the balances
+7000 -> 4000 -> 0 across the three dispatches, the final
+state to `PAID`, the history to exactly 10 entries, and
+the closing entry to the pinned step fields (seq 10,
+`PAYOUT_COMPLETE`, `PAYOUT_PENDING` -> `PAID`, amount 40,
+payoutRef "bench-close-001", the fixed BASE + 9s
+timestamp, actor "system"). Both rows prebuild their fresh
+tasks once at module load (one per timed pass), so the
+fixture rebuild cost stays outside the timed region and the
+figures are the dispatch-plus-self-check cost. The
 `getSlaDeadline` path reads the SLA deadline of every
 state on every iteration (no network, no randomness, no
 wall clock): all 14 states in transition-table
@@ -5006,6 +5040,8 @@ See the throughput row below. One real run on 2026-11-16:
 | dispatch maxVisitsByState (visit budget, 2 CAPTURING visits) | ~9,719 ops/sec (102.89 µs/op) |
 | dispatch rolePolicy (authorized ACCEPT dispatch) | ~63,514 ops/sec (15.74 µs/op) |
 | dispatch {at} (explicit timestamp) | ~41,833 ops/sec (23.90 µs/op) |
+| dispatch PARTIAL_PAYOUT (single installment, 30 of 100 quoted) | ~40,399 ops/sec (24.75 µs/op) |
+| dispatch PARTIAL_PAYOUT sequence (2 x 30 + closing 40, full settlement) | ~8,365 ops/sec (119.55 µs/op) |
 | dispatchArbitration approve (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,623 ops/sec (131.18 µs/op) |
 | dispatchArbitration reject (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~15,055 ops/sec (66.42 µs/op) |
 | dispatchArbitration split (DISPUTED, 5/5 plain quorum, rebuilt fixture) | ~7,274 ops/sec (137.47 µs/op) |
@@ -5166,6 +5202,8 @@ on a 2026-12-04 run; the approvalStatement, Quorum snapshot, Quorum revoke cycle
 2026-12-07 run; the keyed NDJSON round-trip row was measured on a 2026-12-08 run; the buildTaskSettlementReport row was measured on a
 2026-12-09 run; the taskSettlementReportsToNdjson /
 taskSettlementReportsFromNdjson rows were measured on a 2026-12-09
+run; the dispatch PARTIAL_PAYOUT (single installment) /
+dispatch PARTIAL_PAYOUT sequence rows were measured on a 2026-12-10
 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
