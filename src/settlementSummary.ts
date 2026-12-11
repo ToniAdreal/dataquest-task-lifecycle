@@ -274,6 +274,32 @@ function csvField(value: string): string {
   return value;
 }
 
+/** The keyed summary-CSV MAC trailer line: `#mac:v1:` plus a hex digest. */
+const SUMMARY_CSV_MAC_TRAILER = /^#mac:v1:([0-9a-f]{64})$/;
+
+/** A MAC trailer of some other version, for the version error. */
+const SUMMARY_CSV_MAC_TRAILER_VERSION = /^#mac:v([0-9]+):/;
+
+/**
+ * HMAC-SHA256 (hex) over the domain-separated keyed summary-CSV
+ * input: the fixed tag `task-settlements-summary-csv:v1`, a
+ * newline, then the plain CSV text exactly as
+ * {@link renderTaskSettlementsCsv} renders it (header and data row
+ * joined by `\n`, no trailing newline). The tag keeps this MAC
+ * distinct from the keyed single-report CSV
+ * (`task-settlement-report-csv:v1`) and from the keyed summary
+ * JSON, whose MAC covers canonical JSON instead — a trailer lifted
+ * from one document never verifies on the other. A string secret
+ * and a `Buffer` holding the same bytes produce the same MAC.
+ * Mirrors escrow's keyed summary CSV trailer (backlog #1680), with
+ * this repo's `auditSecret` naming.
+ */
+function computeSummaryCsvMac(plainCsv: string, secret: AuditSecret): string {
+  return createHmac("sha256", secret)
+    .update(`task-settlements-summary-csv:v1\n${plainCsv}`, "utf8")
+    .digest("hex");
+}
+
 /**
  * Render a task settlements summary as CSV — the text form of the
  * batch position {@link summarizeTaskSettlements} returns, for the
@@ -307,14 +333,45 @@ function csvField(value: string): string {
  * `cannot render task settlements summary as CSV: …` instead of
  * emitting a row that reads `Infinity` or `NaN`.
  *
+ * Keyed mode: pass `{ auditSecret }` (`opts` is
+ * {@link AuditChainOptions}, the same shape the hash-chain
+ * functions and the keyed summary JSON take) and a MAC trailer
+ * line is appended after the data row — `#mac:v1:<hex>`, where
+ * `<hex>` is the HMAC-SHA256 digest over the domain-separated
+ * input `task-settlements-summary-csv:v1\n` followed by the plain
+ * CSV text exactly as rendered above (no trailing newline). The
+ * plain rows stay byte-identical, so a human or spreadsheet can
+ * still read the totals; the trailer is what makes a silent edit
+ * to any total detectable at import. The secret is a non-empty
+ * string or `Buffer` and is never written into the text; an empty
+ * or mistyped secret is a configuration error, thrown before
+ * anything is rendered. Without `auditSecret` the plain form
+ * above is rendered, exactly as before. This is the CSV mirror of
+ * the keyed summary JSON ({@link renderTaskSettlementsJson}): that
+ * one MACs the canonical JSON document, this one MACs the CSV
+ * text itself, because the CSV's bytes are already the
+ * deterministic rendering — the same trailer format escrow's
+ * keyed summary CSV uses (backlog #1680), with a domain tag
+ * distinct from the single-report CSV's.
+ *
  * Pure: the summary is only read, never mutated.
  */
 export function renderTaskSettlementsCsv(
   summary: TaskSettlementsSummary,
+  opts?: AuditChainOptions,
 ): string {
+  const secret = opts?.auditSecret;
+  if (secret !== undefined) {
+    assertSettlementMacSecret(
+      secret,
+      "cannot render task settlements summary as CSV",
+    );
+  }
   assertSummaryShape(summary, "cannot render task settlements summary as CSV");
   const row = SUMMARY_FIELDS.map((field) => csvField(String(summary[field]))).join(",");
-  return `${CSV_HEADER}\n${row}`;
+  const plain = `${CSV_HEADER}\n${row}`;
+  if (secret === undefined) return plain;
+  return `${plain}\n#mac:v1:${computeSummaryCsvMac(plain, secret)}`;
 }
 
 /**
@@ -475,11 +532,89 @@ function parseCsvInteger(
  * as it would render, and chain verification still belongs to
  * `verifyHistoryChain` over the tasks' own histories.
  *
+ * Keyed mode: pass `{ auditSecret }` (`opts` is
+ * {@link AuditChainOptions}, the same shape the hash-chain
+ * functions and the keyed summary JSON take) and the input must
+ * carry the MAC trailer {@link renderTaskSettlementsCsv} writes
+ * with the same secret — a final `#mac:v1:<hex>` line. The
+ * trailer is checked before any CSV parsing: transport noise the
+ * plain parser already tolerates (a UTF-8 BOM, CRLF/CR line
+ * endings, trailing blank lines) is normalized away first, then
+ * the MAC is compared in constant time against the HMAC-SHA256
+ * of the domain-separated plain text above the trailer, and only
+ * then do the structural and arithmetic checks above run — so a
+ * correctly-signed but arithmetically wrong CSV still reports
+ * the arithmetic error, never a silent accept. A wrong secret, a
+ * tampered total or MAC, a missing trailer, or a non-`v1`
+ * trailer all throw `cannot parse task settlements CSV: …`. The
+ * two forms never accept each other: a keyed document parsed
+ * without a secret fails the record count (the trailer is a third
+ * record), and a plain document parsed with a secret fails the
+ * trailer check — a signed import cannot silently downgrade to
+ * the unkeyed form. The MAC authenticates the CSV text; it does
+ * not re-verify the audit histories the summary claims to
+ * summarize.
+ *
  * Pure: the input string is only read, never mutated, and the
  * returned value is a fresh object (a second parse of the same
  * text yields an independent copy).
  */
-export function parseTaskSettlementsCsv(text: string): TaskSettlementsSummary {
+export function parseTaskSettlementsCsv(
+  text: string,
+  opts?: AuditChainOptions,
+): TaskSettlementsSummary {
+  const prefix = "cannot parse task settlements CSV";
+  const secret = opts?.auditSecret;
+  if (secret !== undefined) {
+    assertSettlementMacSecret(secret, prefix);
+    if (typeof text !== "string") {
+      throw new Error(`${prefix}: input must be a CSV string`);
+    }
+    // Trailing blank lines are transport noise; strip them before
+    // looking for the trailer, which must be the final line.
+    const stripped = text.replace(/(?:\r\n|\r|\n)+$/, "");
+    // Try the exact bytes first, then the transport-normalized
+    // form (BOM stripped, CRLF/CR endings folded to LF) the plain
+    // parser tolerates.
+    const variants = [
+      stripped,
+      stripped.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n"),
+    ];
+    let sawTrailer = false;
+    let unsupportedVersion: string | undefined;
+    for (const variant of new Set(variants)) {
+      const trailerStart = variant.lastIndexOf("\n");
+      const trailer =
+        trailerStart === -1 ? variant : variant.slice(trailerStart + 1);
+      const match = SUMMARY_CSV_MAC_TRAILER.exec(trailer);
+      if (match === null) {
+        const version = SUMMARY_CSV_MAC_TRAILER_VERSION.exec(trailer);
+        if (version !== null && version[1] !== "1") {
+          unsupportedVersion = `v${version[1]}`;
+        }
+        continue;
+      }
+      sawTrailer = true;
+      const plain = variant.slice(0, trailerStart);
+      if (
+        match[1] !== undefined &&
+        constantTimeHexEqual(computeSummaryCsvMac(plain, secret), match[1])
+      ) {
+        return parseTaskSettlementsCsv(plain);
+      }
+    }
+    if (unsupportedVersion !== undefined && !sawTrailer) {
+      throw new Error(
+        `${prefix}: unsupported mac trailer version ${JSON.stringify(unsupportedVersion)}`,
+      );
+    }
+    if (sawTrailer) {
+      throw new Error(`${prefix}: mac mismatch`);
+    }
+    throw new Error(
+      `${prefix}: keyed CSV must end with a #mac:v1:<hex> trailer line`,
+    );
+  }
   if (typeof text !== "string") {
     throw new Error("cannot parse task settlements CSV: input must be a CSV string");
   }

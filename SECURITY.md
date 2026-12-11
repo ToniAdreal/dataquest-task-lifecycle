@@ -272,7 +272,17 @@ and verification for the opt-in public-key payout webhook path
   it in constant time before any CSV parsing, so a figure edited
   in the spreadsheet hop fails closed at import while the plain
   rows stay readable. The two forms never accept each other,
-  and the secret is never written into the text.
+  and the secret is never written into the text. The batch
+  summary CSV gets the same trailer layer:
+  `renderTaskSettlementsCsv(summary, { auditSecret })` appends a
+  `#mac:v1:<hex>` line after the data row — HMAC-SHA256 over the
+  domain-separated plain CSV text (`task-settlements-summary-csv:v1`,
+  distinct from the single-report tag) — and
+  `parseTaskSettlementsCsv(text, { auditSecret })` verifies it in
+  constant time before any CSV parsing, so a total edited in the
+  spreadsheet hop fails closed at import. The two forms never
+  accept each other, and the secret is never written into the
+  text.
 - **Strict snapshot and history validation.** `TaskLifecycle.fromJSON`
   runs `parseSnapshot` (`src/taskLifecycle.ts`) on untrusted input:
   the schema-version gate (`v`, when present, must be exactly

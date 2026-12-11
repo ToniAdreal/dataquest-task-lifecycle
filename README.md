@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2740 tests, all local
+npm test   # 2759 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1855,7 +1855,19 @@ belongs to `verifyHistoryChain` over the tasks' own histories. The
 secret is the same `AuditChainOptions` shape the hash-chain
 functions take: a non-empty string or `Buffer`, a configuration
 error when empty or mistyped, and key storage and distribution
-remain the caller's responsibility.
+remain the caller's responsibility. The CSV form gets the trailer
+variant of the same layer: passing `{ auditSecret }` to
+`renderTaskSettlementsCsv` / `parseTaskSettlementsCsv` appends a
+`#mac:v1:<hex>` line after the data row — HMAC-SHA256 over the
+domain-separated input `task-settlements-summary-csv:v1\n` followed
+by the plain CSV text, a tag distinct from the single-report CSV's
+so trailers never cross-verify. The plain rows stay byte-identical
+and spreadsheet-readable; the trailer makes a silent edit to any
+total detectable at import, where the MAC is compared in constant
+time before any CSV parsing and a correctly-signed but
+arithmetically wrong CSV still reports the arithmetic error. The
+two forms never accept each other, and the secret is never written
+into the text.
 
 The same summary also has a plain-text form for a log line or a
 terminal paste: `renderTaskSettlements(summary)` prints a title
@@ -3550,7 +3562,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2740 tests covering the happy path, reject→resubmit
+`npm test` runs 2759 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
