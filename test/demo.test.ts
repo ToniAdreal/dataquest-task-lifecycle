@@ -101,6 +101,10 @@ import {
   DEMO_REPORT_TRANSPORT_INSTALLMENT,
   DEMO_REPORT_TRANSPORT_INSTALLMENT_REF,
   DEMO_REPORT_TRANSPORT_QUOTED,
+  DEMO_REPORT_CSV_PAYOUT_REF,
+  DEMO_REPORT_CSV_QUOTED,
+  DEMO_REPORT_CSV_SETTLED,
+  DEMO_REPORT_CSV_TASK_ID,
   DEMO_REPORT_TRANSPORT_TASK_ID,
   DEMO_RESTORE_QUORUM_NOW,
   DEMO_RESTORE_QUORUM_SIGNERS,
@@ -151,12 +155,14 @@ import {
   parseMinorUnits,
   parsePayoutRetryAfter,
   parseTaskSettlementsCsv,
+  parseTaskSettlementReportCsv,
   parseTaskSettlementReportJson,
   parseTaskSettlementsJson,
   payoutMismatch,
   remainingOwed,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
+  renderTaskSettlementReportCsv,
   renderTaskSettlementReportJson,
   renderTaskSettlementsJson,
   restoreQuorum,
@@ -1450,11 +1456,18 @@ Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthent
   2-of-3 moderator quorum: mod-1 approves at <timestamp> -> approvalCount 1, hasQuorum false (one vote short of threshold 2)
   snapshot() -> {"v":1,"threshold":2,"signers":["mod-1","mod-2","mod-3"],"approvals":[{"signerId":"mod-1","at":"<timestamp>"}]}; JSON round-trip + restoreQuorum(config, parsed) -> approvalCount 1, hasQuorum false — the recorded vote survived the restart unchanged
   restored quorum: mod-2 approves -> approvalCount 2, hasQuorum true — collection continues where the pre-restart quorum left off
-  config mismatch rejected: restoring under threshold 3 throws "invalid quorum snapshot: threshold 2 does not match config threshold 3" — but the plain snapshot carries no MAC, so restore only snapshots you trust (the signed envelope above is the authenticated form)`;
+  config mismatch rejected: restoring under threshold 3 throws "invalid quorum snapshot: threshold 2 does not match config threshold 3" — but the plain snapshot carries no MAC, so restore only snapshots you trust (the signed envelope above is the authenticated form)
+
+Settlement report CSV (one underpaid report as a spreadsheet row — render, parse back, re-render):
+  DEMO-121 (quoted 100 — 10000 minor units): PAYOUT_COMPLETE payoutAmount 90 payoutRef xfer-demo-report-csv -> PAID; buildTaskSettlementReport -> {"taskId":"DEMO-121","state":"PAID","quoted":10000,"paid":9000,"remaining":1000,"payoutRef":"xfer-demo-report-csv","mismatch":{"quoted":100,"paid":90,"delta":-10},"complete":true} (underpaid: mismatch quoted 100, paid 90, delta -10)
+  renderTaskSettlementReportCsv(report) -> 2 lines:
+    taskId,state,quoted,paid,remaining,payoutRef,mismatchQuoted,mismatchPaid,mismatchDelta,complete
+    DEMO-121,PAID,10000,9000,1000,xfer-demo-report-csv,100,90,-10,true
+  parseTaskSettlementReportCsv parses it back deep-equal: true (all eight fields, the mismatch trio flattened into mismatchQuoted/mismatchPaid/mismatchDelta cells); re-render byte-identical: true`;
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1226);
+  assert.equal(lines.length, 1233);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5441,7 +5454,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1226);
+  assert.equal(out.trimEnd().split("\n").length, 1233);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -14475,8 +14488,8 @@ test("demo shows the quorum snapshot restore segment in-process: plain restoreQu
     /invalid quorum snapshot: threshold 2 does not match config threshold 3/,
   );
 
-  // The segment closes the demo, following the settlement
-  // report transport segment; its printed lines are pinned
+  // The segment follows the settlement report transport
+  // segment; its printed lines are pinned
   // literals (fixed clock, fixed signer ids).
   const header =
     "Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthenticated form):";
@@ -14500,7 +14513,13 @@ test("demo shows the quorum snapshot restore segment in-process: plain restoreQu
     lines[lines.indexOf(header) + 4],
     `  config mismatch rejected: restoring under threshold 3 throws "${restoreQuorumMismatchError}" — but the plain snapshot carries no MAC, so restore only snapshots you trust (the signed envelope above is the authenticated form)`,
   );
-  assert.equal(lines.indexOf(header) + 4, lines.length - 1);
+  assert.ok(
+    headerAt <
+      text.indexOf(
+        "Settlement report CSV (one underpaid report as a spreadsheet row — render, parse back, re-render):",
+      ),
+    "settlement report CSV segment must follow the quorum snapshot restore segment",
+  );
 });
 
 test("demo quorum snapshot restore segment is deterministic: two runs print byte-identical restore quorum lines", async () => {
@@ -14509,6 +14528,11 @@ test("demo quorum snapshot restore segment is deterministic: two runs print byte
       ls.indexOf(
         "Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthenticated form):",
       ),
+      // The slice ends before the blank line that opens the
+      // settlement report CSV segment that now follows it.
+      ls.indexOf(
+        "Settlement report CSV (one underpaid report as a spreadsheet row — render, parse back, re-render):",
+      ) - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -14521,4 +14545,91 @@ test("demo quorum snapshot restore segment is deterministic: two runs print byte
   assert.deepEqual(a.restoreQuorumSnapshot, b.restoreQuorumSnapshot);
   assert.deepEqual(a.restoreQuorumReadings, b.restoreQuorumReadings);
   assert.equal(a.restoreQuorumMismatchError, b.restoreQuorumMismatchError);
+});
+
+test("demo shows the settlement report CSV segment in-process: underpaid report renders, parses back deep-equal, re-renders byte-identically", async () => {
+  const {
+    reportCsvTask,
+    reportCsvReport,
+    reportCsvText,
+    reportCsvParsed,
+    reportCsvReRendered,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // The underpaid PAID report carries every field, mismatch
+  // included; the CSV is exactly the pinned two lines.
+  assert.equal(reportCsvTask.state, "PAID");
+  const expectedReport = {
+    taskId: DEMO_REPORT_CSV_TASK_ID,
+    state: "PAID",
+    quoted: 10000,
+    paid: 9000,
+    remaining: 1000,
+    payoutRef: DEMO_REPORT_CSV_PAYOUT_REF,
+    mismatch: { quoted: 100, paid: 90, delta: -10 },
+    complete: true,
+  };
+  assert.deepEqual(reportCsvReport, expectedReport);
+  const expectedCsv =
+    "taskId,state,quoted,paid,remaining,payoutRef,mismatchQuoted," +
+    "mismatchPaid,mismatchDelta,complete\n" +
+    `${DEMO_REPORT_CSV_TASK_ID},PAID,10000,9000,1000,` +
+    `${DEMO_REPORT_CSV_PAYOUT_REF},100,90,-10,true`;
+  assert.equal(reportCsvText, expectedCsv);
+  assert.deepEqual(reportCsvParsed, expectedReport);
+  assert.equal(reportCsvReRendered, expectedCsv);
+
+  // Independent re-drive through the library, not the demo's
+  // own fields: the pinned CSV parses to the same report and
+  // the report re-renders to the same bytes.
+  assert.deepEqual(parseTaskSettlementReportCsv(expectedCsv), expectedReport);
+  assert.equal(
+    renderTaskSettlementReportCsv(reportCsvReport),
+    expectedCsv,
+  );
+
+  // The segment closes the demo, following the quorum snapshot
+  // restore segment; its printed lines are pinned literals.
+  const header =
+    "Settlement report CSV (one underpaid report as a spreadsheet row — render, parse back, re-render):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthenticated form):",
+      ),
+    "settlement report CSV segment must follow the quorum snapshot restore segment",
+  );
+  for (const line of [
+    `  ${DEMO_REPORT_CSV_TASK_ID} (quoted ${DEMO_REPORT_CSV_QUOTED} — 10000 minor units): PAYOUT_COMPLETE payoutAmount ${DEMO_REPORT_CSV_SETTLED} payoutRef ${DEMO_REPORT_CSV_PAYOUT_REF} -> PAID; buildTaskSettlementReport -> ${JSON.stringify(reportCsvReport)} (underpaid: mismatch quoted 100, paid 90, delta -10)`,
+    "  renderTaskSettlementReportCsv(report) -> 2 lines:",
+    ...expectedCsv.split("\n").map((line) => `    ${line}`),
+    "  parseTaskSettlementReportCsv parses it back deep-equal: true (all eight fields, the mismatch trio flattened into mismatchQuoted/mismatchPaid/mismatchDelta cells); re-render byte-identical: true",
+  ]) {
+    assert.ok(text.includes(line), `missing report CSV line: ${line}`);
+  }
+  assert.equal(lines.indexOf(header) + 5, lines.length - 1);
+});
+
+test("demo settlement report CSV segment is deterministic: two runs print byte-identical report CSV lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Settlement report CSV (one underpaid report as a spreadsheet row — render, parse back, re-render):",
+      ),
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + task/report + render header + two CSV lines +
+  // parse verdict; every value is a pinned literal, so no
+  // normalization is needed.
+  assert.equal(segA.length, 6);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.deepEqual(a.reportCsvReport, b.reportCsvReport);
+  assert.equal(a.reportCsvText, b.reportCsvText);
+  assert.deepEqual(a.reportCsvParsed, b.reportCsvParsed);
+  assert.equal(a.reportCsvReRendered, b.reportCsvReRendered);
 });
