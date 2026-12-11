@@ -1940,6 +1940,24 @@
  *      Zero network, zero randomness, and no real waiting
  *      (backoffMs 0 on the timed path too).
  *
+ *  84. strict payout webhook future-skew guard —
+ *      `verifyPayoutWebhookStrict` with `{ now }` over the fixed
+ *      webhook fixture, the injected clock pinned 30 seconds before
+ *      the payload `at`, so the payload sits 30 seconds in the
+ *      future — inside the strict default
+ *      `STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS` (60 seconds)
+ *      guard, the future-side twin of row 76's signing-clock row.
+ *      Only `now` is passed, so all three strict defaults resolve
+ *      on every call and the future-skew gate is the binding one;
+ *      the measured op pins `true` on every iteration. Outside the
+ *      timed loop, a clock 1 ms before the 60-second boundary is
+ *      pinned to `false` while the signature itself still verifies
+ *      under the legacy verifier (only the strict future-skew gate
+ *      rejects it), and a clock exactly at the boundary still
+ *      verifies (inclusive). The guard window is read off the
+ *      library default constant, not re-pinned here. No network,
+ *      no randomness, and no wall clock.
+ *
  * Fixtures are fully deterministic: fixed task id, actors, timestamps
  * (a fixed base instant plus per-step offsets), webhook secret, payload
  * timestamp and eventId. Nothing here reads the network, a random
@@ -1985,6 +2003,7 @@ import {
   MAX_NOTE_LENGTH,
   MAX_OUTBOX_ERROR_LENGTH,
   STRICT_PAYOUT_WEBHOOK_MAX_AGE_MS,
+  STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS,
   historyToNdjson,
   isOverdue,
   isSettlementComplete,
@@ -2121,6 +2140,14 @@ const WEBHOOK_STRICT_OPTS = {
 const WEBHOOK_STRICT_STALE_NOW = new Date(
   WEBHOOK_NOW.getTime() + STRICT_PAYOUT_WEBHOOK_MAX_AGE_MS + 1,
 );
+// Strict future-skew fixture clock: now = at - 30s puts the payload
+// 30 seconds in the future — inside the strict default 60-second
+// future-skew guard, which is the binding gate on this row (the age
+// gate cannot bind on a future payload). Only `now` is passed, as on
+// the signing-clock strict row.
+const WEBHOOK_STRICT_FUTURE_SKEW_OPTS = {
+  now: new Date(WEBHOOK_NOW.getTime() - 30_000),
+};
 /** Pinned 32-byte seed for the Ed25519 webhook key pair (backlog #1572). */
 const WEBHOOK_ED25519_SEED = "bench-ed25519-webhook-key-seed-1";
 /** Second pinned 32-byte seed: the wrong-key control for the same row. */
@@ -2576,6 +2603,56 @@ if (
 ) {
   throw new Error(
     "benchmark fixture failed: webhook verifyPayoutWebhookStrict stale must be false",
+  );
+}
+// Strict future-skew guard fixture checks, outside the timed loop:
+// the timed options inject now = at - 30s, so the payload sits
+// 30 seconds in the future, inside the strict default 60-second
+// guard, and must verify. A clock 1 ms before the boundary (the
+// payload 60,001 ms in the future) must return false while the
+// signature itself still verifies under the legacy verifier (only
+// the strict future-skew gate rejects it), and a clock exactly at
+// the boundary must still verify (inclusive). The guard window is
+// read off the library default
+// (`STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS`), not re-pinned here,
+// so the fixture tracks the documented default.
+if (
+  verifyPayoutWebhookStrict(
+    webhookBody,
+    webhook.signature,
+    WEBHOOK_SECRET,
+    WEBHOOK_STRICT_FUTURE_SKEW_OPTS,
+  ) !== true
+) {
+  throw new Error(
+    "benchmark fixture failed: webhook strict future-skew verify",
+  );
+}
+if (
+  verifyPayoutWebhookStrict(webhookBody, webhook.signature, WEBHOOK_SECRET, {
+    now: new Date(
+      WEBHOOK_NOW.getTime() - STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS - 1,
+    ),
+  })
+) {
+  throw new Error(
+    "benchmark fixture failed: webhook strict over-skew must be false",
+  );
+}
+if (!verifyPayoutWebhook(webhookBody, webhook.signature, WEBHOOK_SECRET)) {
+  throw new Error(
+    "benchmark fixture failed: webhook strict future signature-only control must verify",
+  );
+}
+if (
+  verifyPayoutWebhookStrict(webhookBody, webhook.signature, WEBHOOK_SECRET, {
+    now: new Date(
+      WEBHOOK_NOW.getTime() - STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS,
+    ),
+  }) !== true
+) {
+  throw new Error(
+    "benchmark fixture failed: webhook strict future-skew boundary must verify",
   );
 }
 // Ed25519 payout webhook verification fixture checks, outside the
@@ -16256,6 +16333,31 @@ function benchVerifyPayoutWebhookStrict(): number {
   }, ITERATIONS);
 }
 
+function benchVerifyPayoutWebhookStrictFutureSkew(): number {
+  return measure(() => {
+    // Per-iteration self-check: the fixed signed webhook verifies
+    // under the strict defaults with the injected clock 30 seconds
+    // before the payload `at` — the payload 30 seconds in the
+    // future, inside the strict 60-second future-skew guard, which
+    // is the binding gate (all three defaults still resolve on
+    // every call). The over-skew rejection (1 ms past the guard)
+    // and the inclusive boundary are pinned once, outside the
+    // timed loop (see the strict future-skew fixture above).
+    if (
+      !verifyPayoutWebhookStrict(
+        webhookBody,
+        webhook.signature,
+        WEBHOOK_SECRET,
+        WEBHOOK_STRICT_FUTURE_SKEW_OPTS,
+      )
+    ) {
+      throw new Error(
+        "benchmark self-check failed: verifyPayoutWebhookStrict future-skew guard",
+      );
+    }
+  }, ITERATIONS);
+}
+
 function benchVerifyPayoutWebhookEd25519(): number {
   return measure(() => {
     // Per-iteration self-check: the fixed Ed25519-signed webhook
@@ -19255,6 +19357,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "verifyPayoutWebhook x PayoutEventDedupe receiver flow", ops: benchVerifyPayoutWebhookDedupe() },
   { path: "verifyPayoutWebhook freshness x PayoutEventDedupe receiver flow", ops: benchVerifyPayoutWebhookFreshnessDedupe() },
   { path: "verifyPayoutWebhookStrict (recommended receiver path, 3 gates on)", ops: benchVerifyPayoutWebhookStrict() },
+  { path: "verifyPayoutWebhookStrict (future-skew guard, payload 30s ahead)", ops: benchVerifyPayoutWebhookStrictFutureSkew() },
   { path: "verifyPayoutWebhook Ed25519 (publicKey + keyResolver, 2 verifications)", ops: benchVerifyPayoutWebhookEd25519() },
   { path: "historyToNdjson (8 entries)", ops: benchHistoryToNdjson() },
   { path: "historyFromNdjson (8 entries, chain re-verify)", ops: benchHistoryFromNdjson() },

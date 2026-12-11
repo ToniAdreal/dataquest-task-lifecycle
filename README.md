@@ -3764,7 +3764,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred fifty-four hot
+`npm run bench` measures locally-observed throughput for the one hundred fifty-five hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3854,7 +3854,17 @@ with all three gates on by default, the 5-minute `maxAgeMs`, the
 measures the three default-value parses plus the gates on top of
 the signature-only verify — checked exactly true on every
 iteration, with a payload 1 ms past the strict 5-minute window
-pinned to false once outside the timed loop), payout webhook Ed25519
+pinned to false once outside the timed loop), payout webhook strict
+future-skew guard (`verifyPayoutWebhookStrict` over the same fixed
+signed webhook with the injected clock 30 seconds before the payload
+`at`, so the payload sits 30 seconds in the future inside the strict
+default 60-second `STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS` guard —
+the future-side twin of the strict row, the future-skew gate binding
+while all three defaults still resolve per call — checked exactly
+true on every iteration, with a clock 1 ms before the boundary pinned
+to false while the signature still verifies under the legacy verifier
+and a clock exactly at the boundary pinned to true, both once outside
+the timed loop), payout webhook Ed25519
 verification (`verifyPayoutWebhook` over one fixed Ed25519-signed
 webhook — one direct `publicKey` verification plus one `keyResolver`
 lookup verification per pass, keys derived once at module load from a
@@ -5198,6 +5208,7 @@ See the throughput row below. One real run on 2026-11-16:
 | verifyPayoutWebhook x PayoutEventDedupe receiver flow | ~45,951 ops/sec (21.76 µs/op) |
 | verifyPayoutWebhook freshness x PayoutEventDedupe receiver flow | ~34,830 ops/sec (28.71 µs/op) |
 | verifyPayoutWebhookStrict (recommended receiver path, 3 gates on) | ~102,069 ops/sec (9.80 µs/op) |
+| verifyPayoutWebhookStrict (future-skew guard, payload 30s ahead) | ~128,705 ops/sec (7.77 µs/op) |
 | verifyPayoutWebhook Ed25519 (publicKey + keyResolver, 2 verifications) | ~1,600 ops/sec (625.00 µs/op) |
 | historyToNdjson (8 entries) | ~21,952 ops/sec (45.55 µs/op) |
 | historyFromNdjson (8 entries, chain re-verify) | ~20,283 ops/sec (49.30 µs/op) |
@@ -5347,7 +5358,8 @@ run; the renderTaskSettlementReportJson /
 parseTaskSettlementReportJson / diffTaskSettlementReport rows were
 measured on a 2026-12-11 run; the renderTaskSettlementReportCsv /
 parseTaskSettlementReportCsv rows were measured on a 2026-12-11
-run; the rest of the table is the
+run; the verifyPayoutWebhookStrict future-skew guard row was measured
+on a 2026-12-11 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
