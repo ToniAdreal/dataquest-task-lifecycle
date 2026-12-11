@@ -104,6 +104,7 @@ import {
   DEMO_REPORT_CSV_PAYOUT_REF,
   DEMO_REPORT_CSV_QUOTED,
   DEMO_REPORT_CSV_SETTLED,
+  DEMO_BATCH_OWED_INPUTS,
   DEMO_REPORT_CSV_TASK_ID,
   DEMO_REPORT_TRANSPORT_TASK_ID,
   DEMO_RESTORE_QUORUM_NOW,
@@ -160,6 +161,7 @@ import {
   parseTaskSettlementsJson,
   payoutMismatch,
   remainingOwed,
+  totalRemainingOwed,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
   renderTaskSettlementReportCsv,
@@ -1463,11 +1465,20 @@ Settlement report CSV (one underpaid report as a spreadsheet row — render, par
   renderTaskSettlementReportCsv(report) -> 2 lines:
     taskId,state,quoted,paid,remaining,payoutRef,mismatchQuoted,mismatchPaid,mismatchDelta,complete
     DEMO-121,PAID,10000,9000,1000,xfer-demo-report-csv,100,90,-10,true
-  parseTaskSettlementReportCsv parses it back deep-equal: true (all eight fields, the mismatch trio flattened into mismatchQuoted/mismatchPaid/mismatchDelta cells); re-render byte-identical: true`;
+  parseTaskSettlementReportCsv parses it back deep-equal: true (all eight fields, the mismatch trio flattened into mismatchQuoted/mismatchPaid/mismatchDelta cells); re-render byte-identical: true
+
+Batch remaining owed (totalRemainingOwed over six tasks — the payer-side reconciliation reading, minor units):
+  DEMO-122 (quoted 120, PAYOUT_COMPLETE 120) -> PAID; remaining 0
+  DEMO-123 (quoted 100, PAYOUT_COMPLETE 90) -> PAID; remaining 1000
+  DEMO-124 (quoted 200, PARTIAL_PAYOUT 50) -> PAYOUT_PENDING; remaining 15000
+  DEMO-125 (quoted 80, PAYOUT_COMPLETE 100) -> PAID; remaining -2000
+  DEMO-126 (quoted 60, no payment recorded) -> PAYOUT_PENDING; remainingOwed undefined (balance unobservable, contributes 0)
+  DEMO-127 (quoteless, PAYOUT_COMPLETE 45) -> PAID; remainingOwed undefined (balance unobservable, contributes 0)
+  totalRemainingOwed(tasks) -> 14000 minor units (0 + 1000 + 15000 - 2000 + 0 + 0; the overpayment offsets, unobservable balances contribute 0)`;
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1233);
+  assert.equal(lines.length, 1242);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5454,7 +5465,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1233);
+  assert.equal(out.trimEnd().split("\n").length, 1242);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -14610,7 +14621,14 @@ test("demo shows the settlement report CSV segment in-process: underpaid report 
   ]) {
     assert.ok(text.includes(line), `missing report CSV line: ${line}`);
   }
-  assert.equal(lines.indexOf(header) + 5, lines.length - 1);
+  assert.equal(
+    lines[lines.indexOf(header) + 6],
+    "",
+  );
+  assert.equal(
+    lines[lines.indexOf(header) + 7],
+    "Batch remaining owed (totalRemainingOwed over six tasks — the payer-side reconciliation reading, minor units):",
+  );
 });
 
 test("demo settlement report CSV segment is deterministic: two runs print byte-identical report CSV lines", async () => {
@@ -14619,6 +14637,11 @@ test("demo settlement report CSV segment is deterministic: two runs print byte-i
       ls.indexOf(
         "Settlement report CSV (one underpaid report as a spreadsheet row — render, parse back, re-render):",
       ),
+      // The slice ends before the blank line that opens the
+      // batch remaining-owed segment that now follows it.
+      ls.indexOf(
+        "Batch remaining owed (totalRemainingOwed over six tasks — the payer-side reconciliation reading, minor units):",
+      ) - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -14632,4 +14655,82 @@ test("demo settlement report CSV segment is deterministic: two runs print byte-i
   assert.equal(a.reportCsvText, b.reportCsvText);
   assert.deepEqual(a.reportCsvParsed, b.reportCsvParsed);
   assert.equal(a.reportCsvReRendered, b.reportCsvReRendered);
+});
+
+test("demo shows the batch remaining-owed segment in-process: six mixed tasks sum to 14000 minor units", async () => {
+  const { batchOwedTasks, batchOwedReadings, batchOwedTotal, lines } =
+    await runDemo();
+  const text = lines.join("\n");
+
+  assert.deepEqual(
+    batchOwedTasks.map((task) => task.id),
+    DEMO_BATCH_OWED_INPUTS.map((input) => input.taskId),
+  );
+  const expectedReadings = [
+    { taskId: "DEMO-122", state: "PAID", remaining: 0 },
+    { taskId: "DEMO-123", state: "PAID", remaining: 1000 },
+    { taskId: "DEMO-124", state: "PAYOUT_PENDING", remaining: 15000 },
+    { taskId: "DEMO-125", state: "PAID", remaining: -2000 },
+    { taskId: "DEMO-126", state: "PAYOUT_PENDING", remaining: null },
+    { taskId: "DEMO-127", state: "PAID", remaining: null },
+  ];
+  assert.deepEqual(batchOwedReadings, expectedReadings);
+  assert.equal(batchOwedTotal, 14000);
+
+  // Independent re-drive through the library, not the demo's
+  // own fields: the batch total equals the per-task
+  // remainingOwed sum, unobservable balances counting 0.
+  assert.equal(totalRemainingOwed(batchOwedTasks), 14000);
+  assert.equal(
+    batchOwedTasks.reduce(
+      (sum, task) => sum + (remainingOwed(task)?.remaining ?? 0),
+      0,
+    ),
+    14000,
+  );
+  assert.equal(remainingOwed(batchOwedTasks[4]!), undefined);
+  assert.equal(remainingOwed(batchOwedTasks[5]!), undefined);
+
+  // The segment closes the demo, following the settlement
+  // report CSV segment; its printed lines are pinned literals.
+  const header =
+    "Batch remaining owed (totalRemainingOwed over six tasks — the payer-side reconciliation reading, minor units):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Settlement report CSV (one underpaid report as a spreadsheet row — render, parse back, re-render):",
+      ),
+    "batch remaining-owed segment must follow the settlement report CSV segment",
+  );
+  for (const line of [
+    "  DEMO-122 (quoted 120, PAYOUT_COMPLETE 120) -> PAID; remaining 0",
+    "  DEMO-123 (quoted 100, PAYOUT_COMPLETE 90) -> PAID; remaining 1000",
+    "  DEMO-124 (quoted 200, PARTIAL_PAYOUT 50) -> PAYOUT_PENDING; remaining 15000",
+    "  DEMO-125 (quoted 80, PAYOUT_COMPLETE 100) -> PAID; remaining -2000",
+    "  DEMO-126 (quoted 60, no payment recorded) -> PAYOUT_PENDING; remainingOwed undefined (balance unobservable, contributes 0)",
+    "  DEMO-127 (quoteless, PAYOUT_COMPLETE 45) -> PAID; remainingOwed undefined (balance unobservable, contributes 0)",
+    "  totalRemainingOwed(tasks) -> 14000 minor units (0 + 1000 + 15000 - 2000 + 0 + 0; the overpayment offsets, unobservable balances contribute 0)",
+  ]) {
+    assert.ok(text.includes(line), `missing batch owed line: ${line}`);
+  }
+  assert.equal(lines.indexOf(header) + 7, lines.length - 1);
+});
+
+test("demo batch remaining-owed segment is deterministic: two runs print byte-identical batch owed lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Batch remaining owed (totalRemainingOwed over six tasks — the payer-side reconciliation reading, minor units):",
+      ),
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + six task readings + total; every value is a
+  // pinned literal, so no normalization is needed.
+  assert.equal(segA.length, 8);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.deepEqual(a.batchOwedReadings, b.batchOwedReadings);
+  assert.equal(a.batchOwedTotal, b.batchOwedTotal);
 });
