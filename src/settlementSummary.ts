@@ -1909,6 +1909,31 @@ const REPORT_CSV_FIELDS = [
 
 const REPORT_CSV_HEADER = REPORT_CSV_FIELDS.join(",");
 
+/** The keyed CSV MAC trailer line: `#mac:v1:` plus a hex digest. */
+const REPORT_CSV_MAC_TRAILER = /^#mac:v1:([0-9a-f]{64})$/;
+
+/** A MAC trailer of some other version, for the version error. */
+const REPORT_CSV_MAC_TRAILER_VERSION = /^#mac:v([0-9]+):/;
+
+/**
+ * HMAC-SHA256 (hex) over the domain-separated keyed-CSV input: the
+ * fixed tag `task-settlement-report-csv:v1`, a newline, then the
+ * plain CSV text exactly as {@link renderTaskSettlementReportCsv}
+ * renders it (header and data row joined by `\n`, no trailing
+ * newline). The tag keeps this MAC distinct from every other HMAC
+ * the same secret might produce over text that happens to start
+ * with the CSV header — notably the keyed report JSON, whose MAC
+ * covers canonical JSON instead. A string secret and a `Buffer`
+ * holding the same bytes produce the same MAC. Mirrors escrow's
+ * keyed single-report CSV trailer (backlog #1677), with this
+ * repo's `auditSecret` naming.
+ */
+function computeReportCsvMac(plainCsv: string, secret: AuditSecret): string {
+  return createHmac("sha256", secret)
+    .update(`task-settlement-report-csv:v1\n${plainCsv}`, "utf8")
+    .digest("hex");
+}
+
 /**
  * Render one task's settlement report as CSV — the bookkeeping-hop
  * text form of {@link buildTaskSettlementReport}'s output, the
@@ -1944,6 +1969,27 @@ const REPORT_CSV_HEADER = REPORT_CSV_FIELDS.join(",");
  * `cannot render task settlement report as CSV: …` instead of
  * becoming a plausible-looking row.
  *
+ * Keyed mode: pass `{ auditSecret }` (`opts` is
+ * {@link AuditChainOptions}, the same shape the hash-chain
+ * functions and the keyed report JSON take) and a MAC trailer line
+ * is appended after the data row — `#mac:v1:<hex>`, where `<hex>`
+ * is the HMAC-SHA256 digest over the domain-separated input
+ * `task-settlement-report-csv:v1\n` followed by the plain CSV text
+ * exactly as rendered above (no trailing newline). The plain rows
+ * stay byte-identical, so a human or spreadsheet can still read
+ * the figures; the trailer is what makes a silent edit to any
+ * figure detectable at import. The secret is a non-empty string
+ * or `Buffer` and is never written into the text; an empty or
+ * mistyped secret is a configuration error, thrown before
+ * anything is rendered. Without `auditSecret` the plain form
+ * above is rendered, exactly as before. This is the CSV mirror
+ * of the keyed single-report JSON
+ * ({@link renderTaskSettlementReportJson}): that one MACs the
+ * canonical JSON document, this one MACs the CSV text itself,
+ * because the CSV's bytes are already the deterministic
+ * rendering — the same trailer format escrow's keyed
+ * single-report CSV uses (backlog #1677).
+ *
  * Honest limit, shared with the JSON and NDJSON transports: this is
  * structural validation plus arithmetic recomputation only.
  * Importing a report does not re-verify the audit chain it claims
@@ -1953,7 +1999,15 @@ const REPORT_CSV_HEADER = REPORT_CSV_FIELDS.join(",");
  */
 export function renderTaskSettlementReportCsv(
   report: TaskSettlementReport,
+  opts?: AuditChainOptions,
 ): string {
+  const secret = opts?.auditSecret;
+  if (secret !== undefined) {
+    assertSettlementMacSecret(
+      secret,
+      "cannot render task settlement report as CSV",
+    );
+  }
   assertTaskSettlementReportShape(
     report,
     "cannot render task settlement report as CSV",
@@ -1974,7 +2028,9 @@ export function renderTaskSettlementReportCsv(
     report.mismatch === undefined ? "" : String(report.mismatch.delta),
     String(report.complete),
   ];
-  return `${REPORT_CSV_HEADER}\n${cells.map(csvField).join(",")}`;
+  const plain = `${REPORT_CSV_HEADER}\n${cells.map(csvField).join(",")}`;
+  if (secret === undefined) return plain;
+  return `${plain}\n#mac:v1:${computeReportCsvMac(plain, secret)}`;
 }
 
 /**
@@ -2020,14 +2076,93 @@ function parseReportCsvDecimal(value: string, where: string): number {
  * structural validation plus arithmetic recomputation only;
  * importing does not re-verify the audit chain.
  *
+ * Keyed mode: pass `{ auditSecret }` (`opts` is
+ * {@link AuditChainOptions}, the same shape the hash-chain
+ * functions and the keyed report JSON take) and the input must
+ * carry the MAC trailer {@link renderTaskSettlementReportCsv}
+ * writes with the same secret — a final `#mac:v1:<hex>` line. The
+ * trailer is checked before any CSV parsing: transport noise the
+ * plain parser already tolerates (a UTF-8 BOM, CRLF/CR line
+ * endings, trailing blank lines) is normalized away first, then
+ * the MAC is compared in constant time against the HMAC-SHA256
+ * of the domain-separated plain text above the trailer, and only
+ * then do the structural and arithmetic checks above run — so a
+ * correctly-signed but arithmetically wrong CSV still reports
+ * the arithmetic error, never a silent accept. The exact bytes
+ * above the trailer are tried before the normalized form, so a
+ * quoted `taskId` / `payoutRef` that itself carries a CRLF line
+ * break still verifies against the bytes the renderer signed. A
+ * wrong secret, a tampered figure or MAC, a missing trailer, or
+ * a non-`v1` trailer all throw
+ * `cannot parse task settlement report CSV: …`. The two forms
+ * never accept each other: a keyed document parsed without a
+ * secret fails the record count (the trailer is a third record),
+ * and a plain document parsed with a secret fails the trailer
+ * check — a signed import cannot silently downgrade to the
+ * unkeyed form. The MAC authenticates the CSV text; it does not
+ * re-verify the audit history the report claims to summarize.
+ *
  * Pure: the input string is only read, and the returned report is a
  * fresh object (a second parse of the same text yields an
  * independent copy).
  */
 export function parseTaskSettlementReportCsv(
   text: string,
+  opts?: AuditChainOptions,
 ): TaskSettlementReport {
   const prefix = "cannot parse task settlement report CSV";
+  const secret = opts?.auditSecret;
+  if (secret !== undefined) {
+    assertSettlementMacSecret(secret, prefix);
+    if (typeof text !== "string") {
+      throw new Error(`${prefix}: input must be a CSV string`);
+    }
+    // Trailing blank lines are transport noise; strip them before
+    // looking for the trailer, which must be the final line.
+    const stripped = text.replace(/(?:\r\n|\r|\n)+$/, "");
+    // Try the exact bytes first (a quoted field may carry its own
+    // CRLF, which normalization would rewrite), then the
+    // transport-normalized form (BOM stripped, CRLF/CR endings
+    // folded to LF) the plain parser tolerates.
+    const variants = [
+      stripped,
+      stripped.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n"),
+    ];
+    let sawTrailer = false;
+    let unsupportedVersion: string | undefined;
+    for (const variant of new Set(variants)) {
+      const trailerStart = variant.lastIndexOf("\n");
+      const trailer =
+        trailerStart === -1 ? variant : variant.slice(trailerStart + 1);
+      const match = REPORT_CSV_MAC_TRAILER.exec(trailer);
+      if (match === null) {
+        const version = REPORT_CSV_MAC_TRAILER_VERSION.exec(trailer);
+        if (version !== null && version[1] !== "1") {
+          unsupportedVersion = `v${version[1]}`;
+        }
+        continue;
+      }
+      sawTrailer = true;
+      const plain = variant.slice(0, trailerStart);
+      if (
+        match[1] !== undefined &&
+        constantTimeHexEqual(computeReportCsvMac(plain, secret), match[1])
+      ) {
+        return parseTaskSettlementReportCsv(plain);
+      }
+    }
+    if (unsupportedVersion !== undefined && !sawTrailer) {
+      throw new Error(
+        `${prefix}: unsupported mac trailer version ${JSON.stringify(unsupportedVersion)}`,
+      );
+    }
+    if (sawTrailer) {
+      throw new Error(`${prefix}: mac mismatch`);
+    }
+    throw new Error(
+      `${prefix}: keyed CSV must end with a #mac:v1:<hex> trailer line`,
+    );
+  }
   if (typeof text !== "string") {
     throw new Error(`${prefix}: input must be a CSV string`);
   }

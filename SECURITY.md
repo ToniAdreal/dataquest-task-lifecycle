@@ -263,7 +263,16 @@ and verification for the opt-in public-key payout webhook path
   closed at import while a correctly-signed but arithmetically
   wrong report still reports the arithmetic error. The two forms
   never accept each other, and the secret is never written into
-  the envelope.
+  the envelope. The single-report CSV gets the trailer form of
+  the same layer: `renderTaskSettlementReportCsv(report,
+  { auditSecret })` appends a `#mac:v1:<hex>` line after the
+  data row — HMAC-SHA256 over the domain-separated plain CSV
+  text, the format escrow's keyed single-report CSV uses — and
+  `parseTaskSettlementReportCsv(text, { auditSecret })` verifies
+  it in constant time before any CSV parsing, so a figure edited
+  in the spreadsheet hop fails closed at import while the plain
+  rows stay readable. The two forms never accept each other,
+  and the secret is never written into the text.
 - **Strict snapshot and history validation.** `TaskLifecycle.fromJSON`
   runs `parseSnapshot` (`src/taskLifecycle.ts`) on untrusted input:
   the schema-version gate (`v`, when present, must be exactly
