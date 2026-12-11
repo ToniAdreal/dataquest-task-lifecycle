@@ -96,6 +96,12 @@ import {
   DEMO_REMINDER_TERMINAL_TASK_ID,
   DEMO_PATROL_UNMAPPED_REVIEW_AT,
   DEMO_PATROL_UNMAPPED_TASK_ID,
+  DEMO_REPORT_TRANSPORT_FINAL,
+  DEMO_REPORT_TRANSPORT_FINAL_REF,
+  DEMO_REPORT_TRANSPORT_INSTALLMENT,
+  DEMO_REPORT_TRANSPORT_INSTALLMENT_REF,
+  DEMO_REPORT_TRANSPORT_QUOTED,
+  DEMO_REPORT_TRANSPORT_TASK_ID,
   DEMO_PAYOUT_WEBHOOK_ED25519_EVENT_ID,
   DEMO_PAYOUT_WEBHOOK_ED25519_KEY_ID,
   DEMO_PAYOUT_WEBHOOK_ED25519_NOW,
@@ -142,17 +148,21 @@ import {
   parseMinorUnits,
   parsePayoutRetryAfter,
   parseTaskSettlementsCsv,
+  parseTaskSettlementReportJson,
   parseTaskSettlementsJson,
   payoutMismatch,
   remainingOwed,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
+  renderTaskSettlementReportJson,
   renderTaskSettlementsJson,
   restoreSignedQuorumSnapshot,
   settleArbitrationSplitCents,
   staleTasks,
   stateAtFromHistory,
   stateDiagram,
+  taskSettlementReportsFromNdjson,
+  taskSettlementReportsToNdjson,
   stuckTasks,
   summarizeTaskSettlements,
   tasksApproachingDeadline,
@@ -171,6 +181,7 @@ import {
   deliverPayoutWebhook,
   deliverPayoutWebhookToMany,
   diffTaskSnapshots,
+  diffTaskSettlementReport,
   diffTaskSettlementsSummaries,
   dispatchArbitration,
   verifyPayoutWebhook,
@@ -1418,11 +1429,22 @@ Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arb
   DEMO-118 (quoted 106.3): PUBLISH -> ACCEPT -> START_CAPTURE -> SUBMIT -> BEGIN_REVIEW -> REJECT -> DISPUTE -> ARBITRATE_SPLIT by quorum 5/5 — final state SPLIT_SETTLED (8 audit entries)
   split recorded on the audit entry: worker 7441 cents / refund 3189 cents — the two shares sum to the quoted 10630 cents, nothing stays payable
   settleArbitrationSplitCents(grossCents 10630, workerCents 7441) -> workerCents 7441, refundCents 3189, balanced true — the same division the ruling recorded, recomputed from the quote alone (no fee leg: the worker is paid in full, the remainder refunded in full)
-  evidence "review-notes#118" recorded verbatim on the ruling entry; verifyHistoryChain: true (the split entry is covered by the audit hash chain)`;
+  evidence "review-notes#118" recorded verbatim on the ruling entry; verifyHistoryChain: true (the split entry is covered by the audit hash chain)
+
+Settlement report transport (one report as JSON, the before/after diff across the closing payment, and a three-report NDJSON batch):
+  DEMO-120 (quoted 100 — 10000 minor units): PARTIAL_PAYOUT payoutAmount 30 payoutRef xfer-demo-report-part -> PAYOUT_PENDING; buildTaskSettlementReport -> {"taskId":"DEMO-120","state":"PAYOUT_PENDING","quoted":10000,"paid":3000,"remaining":7000,"complete":false} (no payoutRef yet — only the closing entry evidences the settlement)
+  renderTaskSettlementReportJson(before) -> {"complete":false,"paid":3000,"quoted":10000,"remaining":7000,"state":"PAYOUT_PENDING","taskId":"DEMO-120"}; parseTaskSettlementReportJson parses it back deep-equal: true; re-render byte-identical: true (canonical JSON, keys sorted)
+  DEMO-120: PAYOUT_COMPLETE payoutAmount 70 payoutRef xfer-demo-report-final -> PAID; buildTaskSettlementReport -> {"taskId":"DEMO-120","state":"PAID","quoted":10000,"paid":10000,"remaining":0,"payoutRef":"xfer-demo-report-final","complete":true}
+  diffTaskSettlementReport(before, after) -> state PAYOUT_PENDING -> PAID, paid 3000 -> 10000, remaining 7000 -> 0, payoutRef undefined -> xfer-demo-report-final, complete false -> true (no quotedChanged — the quote did not move)
+  taskSettlementReportsToNdjson([DEMO-111, DEMO-119, DEMO-120] reports) -> 3 lines:
+    {"report":{"complete":true,"paid":600000,"payoutRef":"xfer-demo-exact-111","quoted":600000,"remaining":0,"state":"PAID","taskId":"DEMO-111"},"taskId":"DEMO-111"}
+    {"report":{"complete":true,"paid":10000,"payoutRef":"xfer-demo-part-final","quoted":10000,"remaining":0,"state":"PAID","taskId":"DEMO-119"},"taskId":"DEMO-119"}
+    {"report":{"complete":true,"paid":10000,"payoutRef":"xfer-demo-report-final","quoted":10000,"remaining":0,"state":"PAID","taskId":"DEMO-120"},"taskId":"DEMO-120"}
+  taskSettlementReportsFromNdjson imports the batch back deep-equal: true; re-export byte-identical: true`;
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1209);
+  assert.equal(lines.length, 1220);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5409,7 +5431,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1209);
+  assert.equal(out.trimEnd().split("\n").length, 1220);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -14126,8 +14148,9 @@ test("demo arbitrated split segment walks ARBITRATE_SPLIT to SPLIT_SETTLED", asy
   };
   assert.equal(verifyHistoryChain(tampered), false);
 
-  // The segment closes the demo, after the signed quorum snapshot
-  // segment; its printed lines are pinned literals (every value is
+  // The segment follows the signed quorum snapshot segment
+  // (the settlement report transport segment now closes the
+  // demo); its printed lines are pinned literals (every value is
   // a fixed task id, quote, share, or the deterministic chain
   // verdict, so no normalization is needed).
   const header =
@@ -14149,7 +14172,7 @@ test("demo arbitrated split segment walks ARBITRATE_SPLIT to SPLIT_SETTLED", asy
     assert.ok(text.includes(line), `missing arbitrated split line: ${line}`);
   }
   assert.equal(
-    lines[lines.length - 1],
+    lines[lines.indexOf(header) + 4],
     `  evidence "${DEMO_ARBITRATION_SPLIT_EVIDENCE}" recorded verbatim on the ruling entry; verifyHistoryChain: true (the split entry is covered by the audit hash chain)`,
   );
 });
@@ -14160,6 +14183,11 @@ test("demo arbitrated split segment is deterministic: two runs print byte-identi
       ls.indexOf(
         "Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arbitration outcome):",
       ),
+      // The slice ends before the blank line that opens the
+      // settlement report transport segment that now follows it.
+      ls.indexOf(
+        "Settlement report transport (one report as JSON, the before/after diff across the closing payment, and a three-report NDJSON batch):",
+      ) - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -14173,4 +14201,189 @@ test("demo arbitrated split segment is deterministic: two runs print byte-identi
     a.arbitrationSplitSettlement,
     b.arbitrationSplitSettlement,
   );
+});
+
+test("demo shows the settlement report transport segment in-process: mid-installment JSON round-trip, before/after diff, and NDJSON batch", async () => {
+  const {
+    reportTransportTask,
+    reportTransportBefore,
+    reportTransportJson,
+    reportTransportParsed,
+    reportTransportReRendered,
+    reportTransportAfter,
+    reportTransportDiff,
+    reportTransportBatch,
+    reportTransportNdjson,
+    reportTransportImported,
+    reportTransportReExported,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // The transport task: quoted 100 (10000 minor units), one
+  // installment of 30, then the closing payment of 70.
+  assert.equal(reportTransportTask.id, DEMO_REPORT_TRANSPORT_TASK_ID);
+  assert.equal(reportTransportTask.state, "PAID");
+  assert.equal(reportTransportTask.history.length, 9);
+  assert.deepEqual(reportTransportBefore, {
+    taskId: DEMO_REPORT_TRANSPORT_TASK_ID,
+    state: "PAYOUT_PENDING",
+    quoted: 10000,
+    paid: 3000,
+    remaining: 7000,
+    complete: false,
+  });
+  assert.deepEqual(reportTransportAfter, {
+    taskId: DEMO_REPORT_TRANSPORT_TASK_ID,
+    state: "PAID",
+    quoted: 10000,
+    paid: 10000,
+    remaining: 0,
+    payoutRef: DEMO_REPORT_TRANSPORT_FINAL_REF,
+    complete: true,
+  });
+  // JSON round-trip: canonical text pinned byte for byte, the
+  // parsed report deep-equals the before report, and the
+  // re-render is byte-identical. Independent re-read through
+  // the library, not the demo's own fields.
+  assert.equal(
+    reportTransportJson,
+    '{"complete":false,"paid":3000,"quoted":10000,"remaining":7000,"state":"PAYOUT_PENDING","taskId":"DEMO-120"}',
+  );
+  assert.deepEqual(reportTransportParsed, reportTransportBefore);
+  assert.equal(reportTransportReRendered, reportTransportJson);
+  assert.equal(
+    renderTaskSettlementReportJson(reportTransportBefore),
+    reportTransportJson,
+  );
+  assert.deepEqual(
+    parseTaskSettlementReportJson(reportTransportJson),
+    reportTransportBefore,
+  );
+  assert.deepEqual(
+    buildTaskSettlementReport(reportTransportTask),
+    reportTransportAfter,
+  );
+  // The diff reports exactly the five moved fields; the quote
+  // did not move, so there is no quotedChanged.
+  assert.deepEqual(reportTransportDiff, {
+    stateChanged: { from: "PAYOUT_PENDING", to: "PAID" },
+    paidChanged: { from: 3000, to: 10000 },
+    remainingChanged: { from: 7000, to: 0 },
+    payoutRefChanged: {
+      from: undefined,
+      to: DEMO_REPORT_TRANSPORT_FINAL_REF,
+    },
+    completeChanged: { from: false, to: true },
+  });
+  assert.deepEqual(
+    diffTaskSettlementReport(reportTransportBefore, reportTransportAfter),
+    reportTransportDiff,
+  );
+  // The NDJSON batch: three reports in task-id order, three
+  // canonical lines, import deep-equals the batch and the
+  // re-export is byte-identical.
+  assert.deepEqual(
+    reportTransportBatch.map((entry) => entry.taskId),
+    [DEMO_EXACT_PAYOUT_TASK_ID, DEMO_PARTIAL_PAYOUT_TASK_ID, DEMO_REPORT_TRANSPORT_TASK_ID],
+  );
+  const ndjsonLines = reportTransportNdjson
+    .split("\n")
+    .filter((line) => line !== "");
+  assert.equal(ndjsonLines.length, 3);
+  assert.deepEqual(reportTransportImported, reportTransportBatch);
+  assert.equal(reportTransportReExported, reportTransportNdjson);
+  assert.equal(
+    taskSettlementReportsToNdjson(reportTransportBatch),
+    reportTransportNdjson,
+  );
+  assert.deepEqual(
+    taskSettlementReportsFromNdjson(reportTransportNdjson),
+    reportTransportBatch,
+  );
+  // An independent re-drive of the same installment and
+  // closing payment reproduces the same before/after reports
+  // — the demo segment is not self-certifying.
+  const crossCheck = new TaskLifecycle("cross-check-report");
+  crossCheck.dispatch("PUBLISH");
+  crossCheck.dispatch("ACCEPT", {
+    quotedAmount: DEMO_REPORT_TRANSPORT_QUOTED,
+  });
+  crossCheck.dispatch("START_CAPTURE");
+  crossCheck.dispatch("SUBMIT");
+  crossCheck.dispatch("BEGIN_REVIEW");
+  crossCheck.dispatch("APPROVE");
+  crossCheck.dispatch("REQUEST_PAYOUT");
+  crossCheck.dispatch("PARTIAL_PAYOUT", {
+    payoutAmount: DEMO_REPORT_TRANSPORT_INSTALLMENT,
+    payoutRef: DEMO_REPORT_TRANSPORT_INSTALLMENT_REF,
+  });
+  assert.deepEqual(buildTaskSettlementReport(crossCheck), {
+    ...reportTransportBefore,
+    taskId: "cross-check-report",
+  });
+  crossCheck.dispatch("PAYOUT_COMPLETE", {
+    payoutAmount: DEMO_REPORT_TRANSPORT_FINAL,
+    payoutRef: DEMO_REPORT_TRANSPORT_FINAL_REF,
+  });
+  assert.equal(crossCheck.state, "PAID");
+  assert.deepEqual(buildTaskSettlementReport(crossCheck), {
+    ...reportTransportAfter,
+    taskId: "cross-check-report",
+  });
+
+  // The segment closes the demo, following the arbitrated
+  // split segment; its printed lines are pinned literals
+  // (every value is a fixed task id, amount, or reference,
+  // so no normalization is needed).
+  const header =
+    "Settlement report transport (one report as JSON, the before/after diff across the closing payment, and a three-report NDJSON batch):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Arbitrated split (a disputed task split 70/30 by 5-of-5 quorum — the third arbitration outcome):",
+      ),
+    "settlement report transport segment must follow the arbitrated split segment",
+  );
+  for (const line of [
+    `  ${DEMO_REPORT_TRANSPORT_TASK_ID} (quoted ${DEMO_REPORT_TRANSPORT_QUOTED} — 10000 minor units): PARTIAL_PAYOUT payoutAmount ${DEMO_REPORT_TRANSPORT_INSTALLMENT} payoutRef ${DEMO_REPORT_TRANSPORT_INSTALLMENT_REF} -> PAYOUT_PENDING; buildTaskSettlementReport -> ${JSON.stringify(reportTransportBefore)} (no payoutRef yet — only the closing entry evidences the settlement)`,
+    `  renderTaskSettlementReportJson(before) -> ${reportTransportJson}; parseTaskSettlementReportJson parses it back deep-equal: true; re-render byte-identical: true (canonical JSON, keys sorted)`,
+    `  ${DEMO_REPORT_TRANSPORT_TASK_ID}: PAYOUT_COMPLETE payoutAmount ${DEMO_REPORT_TRANSPORT_FINAL} payoutRef ${DEMO_REPORT_TRANSPORT_FINAL_REF} -> PAID; buildTaskSettlementReport -> ${JSON.stringify(reportTransportAfter)}`,
+    `  diffTaskSettlementReport(before, after) -> state PAYOUT_PENDING -> PAID, paid 3000 -> 10000, remaining 7000 -> 0, payoutRef undefined -> ${DEMO_REPORT_TRANSPORT_FINAL_REF}, complete false -> true (no quotedChanged — the quote did not move)`,
+    `  taskSettlementReportsToNdjson([${DEMO_EXACT_PAYOUT_TASK_ID}, ${DEMO_PARTIAL_PAYOUT_TASK_ID}, ${DEMO_REPORT_TRANSPORT_TASK_ID}] reports) -> 3 lines:`,
+    ...ndjsonLines.map((line) => `    ${line}`),
+    "  taskSettlementReportsFromNdjson imports the batch back deep-equal: true; re-export byte-identical: true",
+  ]) {
+    assert.ok(text.includes(line), `missing report transport line: ${line}`);
+  }
+  assert.equal(
+    lines[lines.indexOf(header) + 9],
+    "  taskSettlementReportsFromNdjson imports the batch back deep-equal: true; re-export byte-identical: true",
+  );
+  assert.equal(lines.indexOf(header) + 9, lines.length - 1);
+});
+
+test("demo settlement report transport segment is deterministic: two runs print byte-identical report transport lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Settlement report transport (one report as JSON, the before/after diff across the closing payment, and a three-report NDJSON batch):",
+      ),
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + mid-installment report + JSON round-trip +
+  // closing report + diff + NDJSON header + three NDJSON
+  // lines + import verdict; every value is a pinned literal,
+  // so no normalization is needed.
+  assert.equal(segA.length, 10);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.deepEqual(a.reportTransportBefore, b.reportTransportBefore);
+  assert.equal(a.reportTransportJson, b.reportTransportJson);
+  assert.deepEqual(a.reportTransportAfter, b.reportTransportAfter);
+  assert.deepEqual(a.reportTransportDiff, b.reportTransportDiff);
+  assert.equal(a.reportTransportNdjson, b.reportTransportNdjson);
+  assert.deepEqual(a.reportTransportImported, b.reportTransportImported);
 });
