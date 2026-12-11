@@ -114,13 +114,17 @@
  *      against the hand-computed expectations, with the export ->
  *      import -> export byte-stability pinned once, outside the
  *      timed loop. The single-report forms of that transport are
- *      measured on three rows of their own (backlog #1663):
+ *      measured on five rows of their own (backlog #1663, #1672):
  *      `renderTaskSettlementReportJson` rendering and
  *      `parseTaskSettlementReportJson` parsing the same fixed
  *      underpaid PAID report (quoted 100, settled 90, carrying its
  *      mismatch and payoutRef), self-checked per iteration against
  *      the hand-written canonical JSON text and the hand-computed
- *      report fields respectively, and `diffTaskSettlementReport`
+ *      report fields respectively; the spreadsheet sibling pair
+ *      `renderTaskSettlementReportCsv` / `parseTaskSettlementReportCsv`
+ *      over that same report, self-checked per iteration against
+ *      the hand-written two-line CSV text and the hand-computed
+ *      report fields respectively; and `diffTaskSettlementReport`
  *      comparing an installment before/after pair (a 70-of-100
  *      partial payout in PAYOUT_PENDING against the closed PAID
  *      report — state, paid, remaining, payoutRef, and complete
@@ -1991,6 +1995,7 @@ import {
   parseHistory,
   parseMinorUnits,
   parsePayoutRetryAfter,
+  parseTaskSettlementReportCsv,
   parseTaskSettlementReportJson,
   parseTaskSettlementsCsv,
   parseTaskSettlementsJson,
@@ -2000,6 +2005,7 @@ import {
   PayoutWebhookOutbox,
   reconcilePayouts,
   remainingOwed,
+  renderTaskSettlementReportCsv,
   renderTaskSettlementReportJson,
   renderTaskSettlements,
   renderTaskSettlementsCsv,
@@ -3253,9 +3259,11 @@ if (
 }
 
 // renderTaskSettlementReportJson / parseTaskSettlementReportJson /
-// diffTaskSettlementReport fixture (backlog #1663): the single-report
-// forms of the NDJSON batch transport above, measured on three rows
-// of their own. The JSON pair round-trips one fixed underpaid PAID
+// renderTaskSettlementReportCsv / parseTaskSettlementReportCsv /
+// diffTaskSettlementReport fixture (backlog #1663, #1672): the
+// single-report forms of the NDJSON batch transport above, measured
+// on five rows of their own. The JSON and CSV pairs round-trip one
+// fixed underpaid PAID
 // report — quoted 100, settled 90, ref "bench-pay-report-json-01" —
 // so the timed paths carry the full field set including the nested
 // mismatch; the canonical text below is hand-written (keys sorted
@@ -3298,6 +3306,11 @@ const EXPECTED_TASK_SETTLEMENT_REPORT_JSON =
   '{"complete":true,"mismatch":{"delta":-10,"paid":90,"quoted":100},' +
   '"paid":9000,"payoutRef":"bench-pay-report-json-01","quoted":10000,' +
   '"remaining":1000,"state":"PAID","taskId":"BENCH-REPORT-JSON-01"}';
+const EXPECTED_TASK_SETTLEMENT_REPORT_CSV =
+  "taskId,state,quoted,paid,remaining,payoutRef,mismatchQuoted," +
+  "mismatchPaid,mismatchDelta,complete\n" +
+  "BENCH-REPORT-JSON-01,PAID,10000,9000,1000," +
+  "bench-pay-report-json-01,100,90,-10,true";
 const taskSettlementReportDiffBefore: TaskSettlementReport = {
   taskId: "BENCH-REPORT-DIFF-01",
   state: "PAYOUT_PENDING",
@@ -3349,6 +3362,15 @@ if (
   renderTaskSettlementReportJson(
     parseTaskSettlementReportJson(EXPECTED_TASK_SETTLEMENT_REPORT_JSON),
   ) !== EXPECTED_TASK_SETTLEMENT_REPORT_JSON ||
+  renderTaskSettlementReportCsv(taskSettlementReportJsonReport) !==
+    EXPECTED_TASK_SETTLEMENT_REPORT_CSV ||
+  !checkTaskSettlementReport(
+    parseTaskSettlementReportCsv(EXPECTED_TASK_SETTLEMENT_REPORT_CSV),
+    expectedTaskSettlementReportJson,
+  ) ||
+  renderTaskSettlementReportCsv(
+    parseTaskSettlementReportCsv(EXPECTED_TASK_SETTLEMENT_REPORT_CSV),
+  ) !== EXPECTED_TASK_SETTLEMENT_REPORT_CSV ||
   !checkTaskSettlementReportDiff(
     diffTaskSettlementReport(
       taskSettlementReportDiffBefore,
@@ -3363,7 +3385,7 @@ if (
   ).length !== 0
 ) {
   throw new Error(
-    "benchmark fixture failed: single task settlement report JSON/diff differs from the hand-computed expectations",
+    "benchmark fixture failed: single task settlement report JSON/CSV/diff differs from the hand-computed expectations",
   );
 }
 
@@ -17341,6 +17363,34 @@ function benchParseTaskSettlementReportJson(): number {
   }, ITERATIONS);
 }
 
+function benchRenderTaskSettlementReportCsv(): number {
+  return measure(() => {
+    if (
+      renderTaskSettlementReportCsv(taskSettlementReportJsonReport) !==
+      EXPECTED_TASK_SETTLEMENT_REPORT_CSV
+    ) {
+      throw new Error(
+        "benchmark self-check failed: renderTaskSettlementReportCsv",
+      );
+    }
+  }, ITERATIONS);
+}
+
+function benchParseTaskSettlementReportCsv(): number {
+  return measure(() => {
+    if (
+      !checkTaskSettlementReport(
+        parseTaskSettlementReportCsv(EXPECTED_TASK_SETTLEMENT_REPORT_CSV),
+        expectedTaskSettlementReportJson,
+      )
+    ) {
+      throw new Error(
+        "benchmark self-check failed: parseTaskSettlementReportCsv",
+      );
+    }
+  }, ITERATIONS);
+}
+
 function benchDiffTaskSettlementReport(): number {
   return measure(() => {
     if (
@@ -19220,6 +19270,8 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "taskSettlementReportsFromNdjson (5-result mixed batch)", ops: benchTaskSettlementReportsFromNdjson() },
   { path: "renderTaskSettlementReportJson (underpaid PAID report)", ops: benchRenderTaskSettlementReportJson() },
   { path: "parseTaskSettlementReportJson (underpaid PAID report)", ops: benchParseTaskSettlementReportJson() },
+  { path: "renderTaskSettlementReportCsv (underpaid PAID report)", ops: benchRenderTaskSettlementReportCsv() },
+  { path: "parseTaskSettlementReportCsv (underpaid PAID report)", ops: benchParseTaskSettlementReportCsv() },
   { path: "diffTaskSettlementReport (installment close, 5 fields moved)", ops: benchDiffTaskSettlementReport() },
   { path: "totalQuoted (10 mixed tasks)", ops: benchTotalQuoted() },
   { path: "summarizeTaskSettlements (10 mixed tasks)", ops: benchSummarizeTaskSettlements() },

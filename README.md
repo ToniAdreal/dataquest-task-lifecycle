@@ -3739,7 +3739,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred forty-nine hot
+`npm run bench` measures locally-observed throughput for the one hundred fifty-four hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3877,11 +3877,15 @@ one timed pass is one whole-batch conversion, the export self-checked
 per iteration for byte-identical output and the import self-checked
 per iteration for all five results against the hand-computed
 expectations), plus the single-report forms of that transport on
-three rows of their own — `renderTaskSettlementReportJson` /
+five rows of their own — `renderTaskSettlementReportJson` /
 `parseTaskSettlementReportJson` over one fixed underpaid PAID report
 (quoted 100, settled 90, carrying its mismatch and payoutRef),
 self-checked per iteration against the hand-written canonical JSON
-text and the hand-computed report fields, and
+text and the hand-computed report fields, the spreadsheet sibling
+pair `renderTaskSettlementReportCsv` / `parseTaskSettlementReportCsv`
+over that same report, self-checked per iteration against the
+hand-written two-line CSV text and the hand-computed report fields,
+and
 `diffTaskSettlementReport` over an installment before/after pair (70
 of a 100 quote landed in PAYOUT_PENDING against the closed PAID
 report — state, paid, remaining, payoutRef, and complete move),
@@ -5184,6 +5188,8 @@ See the throughput row below. One real run on 2026-11-16:
 | taskSettlementReportsFromNdjson (5-result mixed batch) | ~36,744 ops/sec (27.22 µs/op) |
 | renderTaskSettlementReportJson (underpaid PAID report) | ~112,083 ops/sec (8.92 µs/op) |
 | parseTaskSettlementReportJson (underpaid PAID report) | ~308,136 ops/sec (3.25 µs/op) |
+| renderTaskSettlementReportCsv (underpaid PAID report) | ~340,233 ops/sec (2.94 µs/op) |
+| parseTaskSettlementReportCsv (underpaid PAID report) | ~145,544 ops/sec (6.87 µs/op) |
 | diffTaskSettlementReport (installment close, 5 fields moved) | ~1,536,295 ops/sec (0.65 µs/op) |
 | totalQuoted (10 mixed tasks) | ~17,457 ops/sec (57.28 µs/op) |
 | summarizeTaskSettlements (10 mixed tasks) | ~21,195 ops/sec (47.18 µs/op) |
@@ -5314,7 +5320,9 @@ run; the dispatch PARTIAL_PAYOUT (single installment) /
 dispatch PARTIAL_PAYOUT sequence rows were measured on a 2026-12-10
 run; the renderTaskSettlementReportJson /
 parseTaskSettlementReportJson / diffTaskSettlementReport rows were
-measured on a 2026-12-11 run; the rest of the table is the
+measured on a 2026-12-11 run; the renderTaskSettlementReportCsv /
+parseTaskSettlementReportCsv rows were measured on a 2026-12-11
+run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
