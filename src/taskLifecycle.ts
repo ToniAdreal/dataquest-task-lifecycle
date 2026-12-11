@@ -3141,6 +3141,87 @@ export function remainingOwed(task: TaskLifecycle): RemainingOwed | undefined {
 }
 
 /**
+ * Reconciliation helper: sum the outstanding balances across a batch
+ * of tasks — the batch form of {@link remainingOwed}, completing the
+ * batch trio with {@link totalQuoted} and {@link totalPaidOut}
+ * (backlog #1669). Each task is delegated to {@link remainingOwed}
+ * and its `remaining` figure accumulated in integer minor units, so
+ * the result is in minor units (unlike the major-unit
+ * {@link totalQuoted} / {@link totalPaidOut} pair) and the identity
+ * `totalRemainingOwed(tasks) === sum of (remainingOwed(t)?.remaining
+ * ?? 0)` holds by construction.
+ *
+ * Honest accounting rules, all deliberate:
+ *  - presence-based, not state-based, exactly like
+ *    {@link remainingOwed}: a task mid-installments in
+ *    `PAYOUT_PENDING` contributes its shrinking balance, while a
+ *    task with no recorded quote or no recorded payment contributes
+ *    0 — the library cannot report a balance it cannot observe;
+ *  - an overpaid task contributes its negative balance, so
+ *    overpayments offset underpayments in the batch total rather
+ *    than being clamped away;
+ *  - empty input returns 0.
+ *
+ * Overflow is fail-fast, not silent, with the same shape as
+ * {@link totalPaidOut}: a legacy giant amount whose minor-unit
+ * conversion overflows inside {@link remainingOwed} is translated
+ * into `total remaining owed computation overflowed: inputs too
+ * large`, and a batch whose individually safe balances sum past
+ * `Number.MAX_SAFE_INTEGER` minor units throws the same message
+ * instead of returning a rounded total. The check runs after every
+ * addition, so no partial total is ever returned.
+ *
+ * Fail-fast, before any figure is summed: the same
+ * {@link assertTaskBatch} guard as {@link totalPaidOut} — a
+ * non-array batch throws `invalid totalRemainingOwed: tasks must be
+ * an array`, and a non-task entry throws naming its index. A task
+ * id appearing twice in the batch also throws
+ * `invalid totalRemainingOwed: duplicate task "<id>"` before any
+ * figure is summed — the same task counted twice would double its
+ * outstanding balance; the check covers every task regardless of
+ * state, mirroring {@link totalPaidOut} (backlog #1459).
+ *
+ * Pure: reads the tasks, never mutates or dispatches.
+ */
+export function totalRemainingOwed(
+  tasks: readonly TaskLifecycle[],
+): number {
+  assertTaskBatch(tasks, "totalRemainingOwed");
+  const seenTaskIds = new Set<string>();
+  for (const task of tasks) {
+    if (seenTaskIds.has(task.id)) {
+      throw new Error(
+        `invalid totalRemainingOwed: duplicate task ${JSON.stringify(task.id)}`,
+      );
+    }
+    seenTaskIds.add(task.id);
+  }
+  let totalMinorUnits = 0;
+  for (const task of tasks) {
+    let owed: RemainingOwed | undefined;
+    try {
+      owed = remainingOwed(task);
+    } catch {
+      // The converter fails fast on a legacy giant (backlog #844); a
+      // balance conversion failure is this function's own overflow
+      // error, mirroring totalPaidOut's read-side contract.
+      throw new Error(
+        "total remaining owed computation overflowed: inputs too large",
+      );
+    }
+    if (owed !== undefined) {
+      totalMinorUnits += owed.remaining;
+      if (!Number.isSafeInteger(totalMinorUnits)) {
+        throw new Error(
+          "total remaining owed computation overflowed: inputs too large",
+        );
+      }
+    }
+  }
+  return totalMinorUnits;
+}
+
+/**
  * One task's settlement position, as returned by
  * {@link buildTaskSettlementReport}: the single-task counterpart to the
  * batch {@link summarizeTaskSettlements} — everything finance needs to

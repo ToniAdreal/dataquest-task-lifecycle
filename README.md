@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2707 tests, all local
+npm test   # 2719 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1674,18 +1674,19 @@ which parse fine but were never writable through `dispatch()`: quoted
 100.005 / paid 100.004 reports `delta: -0.01`, while 100.001 / 100.002
 rounds to the same cent and is no mismatch — so the
 `summarizeTaskSettlements()` gap identity holds for legacy pairs too.
-All four settlement readers fail fast on malformed input instead of
+All five settlement readers fail fast on malformed input instead of
 dying as a bare `TypeError` or silently answering: `totalPaidOut()`,
-`totalQuoted()`, and `mismatchedPayouts()` throw
+`totalQuoted()`, `totalRemainingOwed()`, and `mismatchedPayouts()` throw
 `invalid <fn>: tasks must be an array` on a non-array batch and name
 the first non-task entry, and `payoutMismatch()` throws
 `invalid payoutMismatch: task must be a TaskLifecycle` on a task that
 is not a task-shaped object — a string batch used to silently answer
 0, and a plain `{}` used to silently answer `undefined`. Since
-backlog #1459, `totalPaidOut()` and `totalQuoted()` also reject a
-task id appearing twice in the batch —
-`invalid totalPaidOut: duplicate task "<id>"` /
-`invalid totalQuoted: duplicate task "<id>"` — checked before any
+backlog #1459, `totalPaidOut()`, `totalQuoted()`, and
+`totalRemainingOwed()` also reject a task id appearing twice in the
+batch — `invalid totalPaidOut: duplicate task "<id>"` /
+`invalid totalQuoted: duplicate task "<id>"` /
+`invalid totalRemainingOwed: duplicate task "<id>"` — checked before any
 figure is summed, so the same task passed twice can never double a
 settlement total; the check covers every task regardless of state,
 the same rule `summarizeTaskSettlements()` already applies.
@@ -1720,6 +1721,26 @@ batch pins the shape, gap -9849 against a -249.5 delta sum, the
 10098.5. A quoteless or unpaid task still
 counts in the batch totals but is invisible to `payoutMismatch()`,
 so it sits outside that identity by construction.
+
+The batch form of the outstanding balance is
+`totalRemainingOwed()`: it delegates each task to
+`remainingOwed()` and sums the `remaining` figures in integer minor
+units, completing the batch trio with `totalQuoted()` and
+`totalPaidOut()`:
+
+```ts
+import { totalRemainingOwed } from "dataquest-task-lifecycle";
+
+totalRemainingOwed(allTasks); // => 6000 — minor units still owed across the batch
+```
+
+Unlike the quoted/paid pair it is presence-based, not
+state-based, exactly like `remainingOwed()`: a task
+mid-installments in `PAYOUT_PENDING` contributes its shrinking
+balance, a quoteless or unpaid task contributes 0, and an overpaid
+task contributes its negative balance unclamped, so overpayments
+offset underpayments in the total. Overflow is fail-fast with
+`total remaining owed computation overflowed: inputs too large`.
 
 The one-call form of that pair is `summarizeTaskSettlements()`: it
 returns the whole batch position at once — task and `PAID` counts,
@@ -3516,7 +3537,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2707 tests covering the happy path, reject→resubmit
+`npm test` runs 2719 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,

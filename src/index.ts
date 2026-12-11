@@ -43,6 +43,7 @@ export {
   tasksByState,
   totalPaidOut,
   totalQuoted,
+  totalRemainingOwed,
   toMinorUnits,
   transition,
   transitionTable,
