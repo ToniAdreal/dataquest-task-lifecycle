@@ -102,6 +102,9 @@ import {
   DEMO_REPORT_TRANSPORT_INSTALLMENT_REF,
   DEMO_REPORT_TRANSPORT_QUOTED,
   DEMO_REPORT_TRANSPORT_TASK_ID,
+  DEMO_RESTORE_QUORUM_NOW,
+  DEMO_RESTORE_QUORUM_SIGNERS,
+  DEMO_RESTORE_QUORUM_THRESHOLD,
   DEMO_PAYOUT_WEBHOOK_ED25519_EVENT_ID,
   DEMO_PAYOUT_WEBHOOK_ED25519_KEY_ID,
   DEMO_PAYOUT_WEBHOOK_ED25519_NOW,
@@ -156,6 +159,7 @@ import {
   renderTaskSettlementsCsv,
   renderTaskSettlementReportJson,
   renderTaskSettlementsJson,
+  restoreQuorum,
   restoreSignedQuorumSnapshot,
   settleArbitrationSplitCents,
   staleTasks,
@@ -1440,11 +1444,17 @@ Settlement report transport (one report as JSON, the before/after diff across th
     {"report":{"complete":true,"paid":600000,"payoutRef":"xfer-demo-exact-111","quoted":600000,"remaining":0,"state":"PAID","taskId":"DEMO-111"},"taskId":"DEMO-111"}
     {"report":{"complete":true,"paid":10000,"payoutRef":"xfer-demo-part-final","quoted":10000,"remaining":0,"state":"PAID","taskId":"DEMO-119"},"taskId":"DEMO-119"}
     {"report":{"complete":true,"paid":10000,"payoutRef":"xfer-demo-report-final","quoted":10000,"remaining":0,"state":"PAID","taskId":"DEMO-120"},"taskId":"DEMO-120"}
-  taskSettlementReportsFromNdjson imports the batch back deep-equal: true; re-export byte-identical: true`;
+  taskSettlementReportsFromNdjson imports the batch back deep-equal: true; re-export byte-identical: true
+
+Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthenticated form):
+  2-of-3 moderator quorum: mod-1 approves at <timestamp> -> approvalCount 1, hasQuorum false (one vote short of threshold 2)
+  snapshot() -> {"v":1,"threshold":2,"signers":["mod-1","mod-2","mod-3"],"approvals":[{"signerId":"mod-1","at":"<timestamp>"}]}; JSON round-trip + restoreQuorum(config, parsed) -> approvalCount 1, hasQuorum false — the recorded vote survived the restart unchanged
+  restored quorum: mod-2 approves -> approvalCount 2, hasQuorum true — collection continues where the pre-restart quorum left off
+  config mismatch rejected: restoring under threshold 3 throws "invalid quorum snapshot: threshold 2 does not match config threshold 3" — but the plain snapshot carries no MAC, so restore only snapshots you trust (the signed envelope above is the authenticated form)`;
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1220);
+  assert.equal(lines.length, 1226);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5431,7 +5441,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1220);
+  assert.equal(out.trimEnd().split("\n").length, 1226);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -14332,8 +14342,7 @@ test("demo shows the settlement report transport segment in-process: mid-install
     taskId: "cross-check-report",
   });
 
-  // The segment closes the demo, following the arbitrated
-  // split segment; its printed lines are pinned literals
+  // The segment follows the arbitrated split segment; its printed lines are pinned literals
   // (every value is a fixed task id, amount, or reference,
   // so no normalization is needed).
   const header =
@@ -14361,7 +14370,13 @@ test("demo shows the settlement report transport segment in-process: mid-install
     lines[lines.indexOf(header) + 9],
     "  taskSettlementReportsFromNdjson imports the batch back deep-equal: true; re-export byte-identical: true",
   );
-  assert.equal(lines.indexOf(header) + 9, lines.length - 1);
+  assert.ok(
+    headerAt <
+      text.indexOf(
+        "Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthenticated form):",
+      ),
+    "quorum snapshot restore segment must follow the settlement report transport segment",
+  );
 });
 
 test("demo settlement report transport segment is deterministic: two runs print byte-identical report transport lines", async () => {
@@ -14370,6 +14385,11 @@ test("demo settlement report transport segment is deterministic: two runs print 
       ls.indexOf(
         "Settlement report transport (one report as JSON, the before/after diff across the closing payment, and a three-report NDJSON batch):",
       ),
+      // The slice ends before the blank line that opens the
+      // quorum snapshot restore segment that now follows it.
+      ls.indexOf(
+        "Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthenticated form):",
+      ) - 1,
     );
   const a = await runDemo();
   const b = await runDemo();
@@ -14386,4 +14406,119 @@ test("demo settlement report transport segment is deterministic: two runs print 
   assert.deepEqual(a.reportTransportDiff, b.reportTransportDiff);
   assert.equal(a.reportTransportNdjson, b.reportTransportNdjson);
   assert.deepEqual(a.reportTransportImported, b.reportTransportImported);
+});
+
+test("demo shows the quorum snapshot restore segment in-process: plain restoreQuorum round-trip, then threshold on the second vote", async () => {
+  const {
+    restoreQuorumSnapshot,
+    restoreQuorumRestored,
+    restoreQuorumReadings,
+    restoreQuorumMismatchError,
+    lines,
+  } = await runDemo();
+  const text = lines.join("\n");
+
+  // The snapshot is exactly the pinned v1 document: threshold 2,
+  // the three signers in order, mod-1's approval at the fixed
+  // clock and nothing else.
+  assert.deepEqual(restoreQuorumSnapshot, {
+    v: 1,
+    threshold: DEMO_RESTORE_QUORUM_THRESHOLD,
+    signers: [...DEMO_RESTORE_QUORUM_SIGNERS],
+    approvals: [{ signerId: "mod-1", at: DEMO_RESTORE_QUORUM_NOW }],
+  });
+  // Readings: one vote and no quorum before the snapshot and
+  // right after the restore; the second vote on the restored
+  // quorum reaches threshold.
+  assert.deepEqual(restoreQuorumReadings, {
+    beforeCount: 1,
+    beforeHasQuorum: false,
+    afterRestoreCount: 1,
+    afterRestoreHasQuorum: false,
+    afterSecondVoteCount: 2,
+    afterSecondVoteHasQuorum: true,
+  });
+  assert.equal(restoreQuorumRestored.approvalCount(), 2);
+  assert.equal(restoreQuorumRestored.hasQuorum(), true);
+  assert.equal(
+    restoreQuorumMismatchError,
+    "invalid quorum snapshot: threshold 2 does not match config threshold 3",
+  );
+
+  // Independent re-drive through the library, not the demo's own
+  // fields: the same config and first vote reproduce the same
+  // snapshot, and a fresh restore of it reads 1 / false before
+  // the second vote brings it to 2 / true.
+  const config = {
+    threshold: DEMO_RESTORE_QUORUM_THRESHOLD,
+    signers: DEMO_RESTORE_QUORUM_SIGNERS,
+    now: () => Date.parse(DEMO_RESTORE_QUORUM_NOW),
+  };
+  const crossCheck = createQuorum(config);
+  crossCheck.approve("mod-1");
+  assert.deepEqual(crossCheck.snapshot(), restoreQuorumSnapshot);
+  const crossRestored = restoreQuorum(
+    config,
+    JSON.parse(JSON.stringify(restoreQuorumSnapshot)) as unknown,
+  );
+  assert.equal(crossRestored.approvalCount(), 1);
+  assert.equal(crossRestored.hasQuorum(), false);
+  crossRestored.approve("mod-2");
+  assert.equal(crossRestored.approvalCount(), 2);
+  assert.equal(crossRestored.hasQuorum(), true);
+  assert.throws(
+    () =>
+      restoreQuorum(
+        { ...config, threshold: 3 },
+        JSON.parse(JSON.stringify(restoreQuorumSnapshot)) as unknown,
+      ),
+    /invalid quorum snapshot: threshold 2 does not match config threshold 3/,
+  );
+
+  // The segment closes the demo, following the settlement
+  // report transport segment; its printed lines are pinned
+  // literals (fixed clock, fixed signer ids).
+  const header =
+    "Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthenticated form):";
+  const headerAt = text.indexOf(header);
+  assert.ok(
+    headerAt >
+      text.indexOf(
+        "Settlement report transport (one report as JSON, the before/after diff across the closing payment, and a three-report NDJSON batch):",
+      ),
+    "quorum snapshot restore segment must follow the settlement report transport segment",
+  );
+  for (const line of [
+    `  2-of-3 moderator quorum: mod-1 approves at ${DEMO_RESTORE_QUORUM_NOW} -> approvalCount 1, hasQuorum false (one vote short of threshold ${DEMO_RESTORE_QUORUM_THRESHOLD})`,
+    `  snapshot() -> ${JSON.stringify(restoreQuorumSnapshot)}; JSON round-trip + restoreQuorum(config, parsed) -> approvalCount 1, hasQuorum false — the recorded vote survived the restart unchanged`,
+    "  restored quorum: mod-2 approves -> approvalCount 2, hasQuorum true — collection continues where the pre-restart quorum left off",
+    `  config mismatch rejected: restoring under threshold 3 throws "${restoreQuorumMismatchError}" — but the plain snapshot carries no MAC, so restore only snapshots you trust (the signed envelope above is the authenticated form)`,
+  ]) {
+    assert.ok(text.includes(line), `missing restore quorum line: ${line}`);
+  }
+  assert.equal(
+    lines[lines.indexOf(header) + 4],
+    `  config mismatch rejected: restoring under threshold 3 throws "${restoreQuorumMismatchError}" — but the plain snapshot carries no MAC, so restore only snapshots you trust (the signed envelope above is the authenticated form)`,
+  );
+  assert.equal(lines.indexOf(header) + 4, lines.length - 1);
+});
+
+test("demo quorum snapshot restore segment is deterministic: two runs print byte-identical restore quorum lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Quorum snapshot restore (restoreQuorum across a restart — the plain, unauthenticated form):",
+      ),
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  const segA = segment(a.lines);
+  // Header + first vote + snapshot/restore + second vote +
+  // mismatch rejection; every value is a pinned literal, so no
+  // normalization is needed.
+  assert.equal(segA.length, 5);
+  assert.deepEqual(segA, segment(b.lines));
+  assert.deepEqual(a.restoreQuorumSnapshot, b.restoreQuorumSnapshot);
+  assert.deepEqual(a.restoreQuorumReadings, b.restoreQuorumReadings);
+  assert.equal(a.restoreQuorumMismatchError, b.restoreQuorumMismatchError);
 });
