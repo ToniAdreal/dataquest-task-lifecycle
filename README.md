@@ -3769,7 +3769,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred fifty-six hot
+`npm run bench` measures locally-observed throughput for the one hundred sixty-two hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -4179,6 +4179,10 @@ a fixed 2-case corpus), settlement payoutRef length guard
 dispatch actor length guard (`MAX_ACTOR_LENGTH` over a fixed
 2-case corpus), dispatch idempotency-key length guard
 (`MAX_IDEMPOTENCY_KEY_LENGTH` over a fixed 2-case corpus),
+constructor task-id length guard (`MAX_TASK_ID_LENGTH`
+over a fixed 2-case corpus), payout webhook event-id
+length guard (`MAX_EVENT_ID_LENGTH` over a fixed 2-case
+corpus),
 SLA deadline write (`setSlaDeadline` / `clearSlaDeadline`
 as a write–overwrite–clear cycle on a fixed OPEN task),
 and single-step transition dispatch (`benchTransition`
@@ -5089,7 +5093,31 @@ comments (cross-checked against the demo's DEMO-097 /
 DEMO-098 length-limit probes); the filler strings are
 presented only by length and are never printed; one timed
 pass of either row is one full corpus pass of 2 dispatch
-attempts on fresh tasks. The
+attempts on fresh tasks. The `MAX_TASK_ID_LENGTH` and
+`MAX_EVENT_ID_LENGTH` paths close the length-guard group
+in the same fixed 2-case corpus shape (no network, no
+randomness, no wall clock): the constructor task id
+capped at 256 characters — an exactly-at-limit id
+constructing a task in DRAFT with 0 entries storing the
+exact id, its PUBLISH landing OPEN with 1 entry, and 257
+characters rejected with exactly `invalid task: id must
+be at most 256 characters, got 257` before any task
+exists — and the payout webhook eventId capped at 256
+characters — an exactly-at-limit eventId building the
+fixed PAID task's signed webhook with its pinned payload
+fields and deterministic HMAC signature and 257
+characters rejected with exactly `cannot build payout
+webhook: 'eventId' must be at most 256 characters, got
+257 for task BENCH-001`, leaving the task in PAID with 8
+entries. Each row's per-iteration self-check pins both
+cases to the hand-written expectations in the bench
+comments (cross-checked against the demo's length-limit
+probes); the filler strings are presented only by length
+and are never printed; one timed pass of the taskId row
+is one full corpus pass of 2 construction attempts (the
+accepted one plus its PUBLISH), and one timed pass of
+the eventId row is 2 build attempts on the shared PAID
+fixture, which building never mutates. The
 `setSlaDeadline` + `clearSlaDeadline` path runs one full
 write cycle on a shared fixed OPEN task on every iteration
 (no network, no randomness, no wall clock): set the current
@@ -5380,6 +5408,8 @@ See the throughput row below. One real run on 2026-11-16:
 | MAX_PAYOUT_REF_LENGTH payoutRef guard (2-case corpus) | ~2,123 ops/sec (471.01 µs/op) |
 | MAX_ACTOR_LENGTH actor guard (2-case corpus) | ~3,274 ops/sec (305.46 µs/op) |
 | MAX_IDEMPOTENCY_KEY_LENGTH idempotencyKey guard (2-case corpus) | ~1,686 ops/sec (593.25 µs/op) |
+| MAX_TASK_ID_LENGTH taskId guard (2-case corpus) | ~2,063 ops/sec (484.64 µs/op) |
+| MAX_EVENT_ID_LENGTH eventId guard (2-case corpus) | ~2,071 ops/sec (482.93 µs/op) |
 | setSlaDeadline + clearSlaDeadline (OPEN task write cycle) | ~219,180 ops/sec (4.56 µs/op) |
 | benchTransition (single step, snapshot restore) | ~78,253 ops/sec (12.78 µs/op) |
 | history getter (defensive copy, 64 entries) | ~18,182 ops/sec (55.00 µs/op) |
@@ -5433,7 +5463,8 @@ on a 2026-12-11 run; the totalRemainingOwed row was measured on a
 2026-12-12 run; the MAX_EVIDENCE_LENGTH / MAX_PAYOUT_REF_LENGTH
 guard rows were measured on a 2026-12-12 run; the MAX_ACTOR_LENGTH /
 MAX_IDEMPOTENCY_KEY_LENGTH guard rows were measured on a 2026-12-12
-run; the rest of the table is the
+run; the MAX_TASK_ID_LENGTH / MAX_EVENT_ID_LENGTH guard rows
+were measured on a 2026-12-12 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.

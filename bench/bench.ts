@@ -479,7 +479,23 @@
  *      untouched in DRAFT. One timed pass of either row is
  *      one full corpus pass of 2 dispatch attempts on fresh
  *      tasks, and the filler strings are presented only by
- *      length, never printed.
+ *      length, never printed. The same group closes with the
+ *      two remaining short-string caps in the same 2-case
+ *      shape: `MAX_TASK_ID_LENGTH` (256) on the constructor
+ *      task id — an exactly-at-limit id constructs a task
+ *      whose PUBLISH lands OPEN with 1 entry and one
+ *      character over is rejected before any task exists —
+ *      and `MAX_EVENT_ID_LENGTH` (256) on the payout
+ *      webhook eventId — an exactly-at-limit eventId builds
+ *      the fixed PAID task's signed webhook with its pinned
+ *      signature and one character over is rejected with
+ *      the task untouched in PAID. One timed pass of the
+ *      taskId row is one full corpus pass of 2 construction
+ *      attempts (the accepted one plus its PUBLISH); one
+ *      timed pass of the eventId row is 2 build attempts on
+ *      the shared PAID fixture (building never mutates it);
+ *      the filler strings are presented only by length,
+ *      never printed.
  *
  *  25. SLA deadline write — `setSlaDeadline(deadline)` /
  *      `clearSlaDeadline(state)` over one fixed OPEN task (see
@@ -2039,11 +2055,13 @@ import {
   GENESIS_PREV_HASH,
   historyFromNdjson,
   MAX_ACTOR_LENGTH,
+  MAX_EVENT_ID_LENGTH,
   MAX_EVIDENCE_LENGTH,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_NOTE_LENGTH,
   MAX_OUTBOX_ERROR_LENGTH,
   MAX_PAYOUT_REF_LENGTH,
+  MAX_TASK_ID_LENGTH,
   STRICT_PAYOUT_WEBHOOK_MAX_AGE_MS,
   STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS,
   historyToNdjson,
@@ -15887,6 +15905,185 @@ function checkMaxIdempotencyKeyLength(where: string): void {
 // both corpus cases match their hand-written expectations.
 checkMaxIdempotencyKeyLength("MAX_IDEMPOTENCY_KEY_LENGTH fixture");
 
+// Task-id-length guard fixture: the same 2-case corpus
+// shape for the `MAX_TASK_ID_LENGTH` boundary on the
+// constructor task id. Hand-written expectations — written
+// out here from `src/taskLifecycle.ts` (the exported
+// constant and the constructor validation, which runs
+// before any task state exists) and cross-checked against
+// the demo's length-limit probe, never derived by calling
+// the constructor itself:
+//   - `MAX_TASK_ID_LENGTH` is 256;
+//   - a task constructed with an id of exactly 256
+//     characters starts in DRAFT with 0 history entries
+//     storing the exact id, and its PUBLISH lands OPEN
+//     with 1 entry (seq 1) — the at-cap id is fully usable,
+//     not merely constructible;
+//   - an id of 257 characters is rejected with exactly
+//     "invalid task: id must be at most 256 characters,
+//     got 257", before any task exists to mutate.
+// The filler ids are built once, outside the timed loop,
+// from the hand-pinned limit below — a drift between that
+// pin, the exported constant, and the rejection text fails
+// the bench itself. Ids are presented only by length:
+// neither filler string is ever printed.
+const TASK_ID_LIMIT_PINNED: number = 256;
+const TASK_ID_EXACT = "t".repeat(TASK_ID_LIMIT_PINNED);
+const TASK_ID_OVER = "t".repeat(TASK_ID_LIMIT_PINNED + 1);
+const EXPECTED_TASK_ID_REJECTION =
+  "invalid task: id must be at most 256 characters, got 257";
+function checkMaxTaskIdLength(where: string): void {
+  if (
+    MAX_TASK_ID_LENGTH !== TASK_ID_LIMIT_PINNED ||
+    TASK_ID_EXACT.length !== TASK_ID_LIMIT_PINNED ||
+    TASK_ID_OVER.length !== TASK_ID_LIMIT_PINNED + 1
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  const accepted = new TaskLifecycle(TASK_ID_EXACT);
+  const initialState: TaskState = accepted.state;
+  const initialHistory: readonly TaskHistoryEntry[] = accepted.history;
+  if (
+    accepted.id !== TASK_ID_EXACT ||
+    accepted.id.length !== TASK_ID_LIMIT_PINNED ||
+    initialState !== "DRAFT" ||
+    initialHistory.length !== 0
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  const published: TaskState = accepted.dispatch("PUBLISH", {
+    actor: "researcher",
+    at: new Date(BASE_MS).toISOString(),
+  });
+  const entries: readonly TaskHistoryEntry[] = accepted.history;
+  if (
+    published !== "OPEN" ||
+    entries.length !== 1 ||
+    entries[0]!.seq !== 1 ||
+    entries[0]!.event !== "PUBLISH"
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  let rejection = "";
+  try {
+    new TaskLifecycle(TASK_ID_OVER);
+  } catch (err) {
+    rejection = err instanceof Error ? err.message : String(err);
+  }
+  if (rejection !== EXPECTED_TASK_ID_REJECTION) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+}
+// One-time exhaustive validation (outside the timed loop):
+// both corpus cases match their hand-written expectations.
+checkMaxTaskIdLength("MAX_TASK_ID_LENGTH fixture");
+
+// Event-id-length guard fixture: the same 2-case corpus
+// shape for the `MAX_EVENT_ID_LENGTH` boundary on the
+// payout webhook eventId. Hand-written expectations —
+// written out here from `src/settlementWebhook.ts` (the
+// exported constant and the build validation, which runs
+// before signing) and cross-checked against the demo's
+// length-limit probe, never derived by calling the build
+// itself:
+//   - `MAX_EVENT_ID_LENGTH` is 256;
+//   - building the fixed PAID fixture's webhook (BENCH-001,
+//     payoutRef bench-pay-001, quoted and settled 125) with
+//     an eventId of exactly 256 characters pins the
+//     payload's event, eventId, taskId, payoutRef,
+//     payoutAmount, quotedAmount, and timestamp plus the
+//     deterministic HMAC signature (the same fixed task,
+//     secret, and instant as the plain build row);
+//   - an eventId of 257 characters is rejected with
+//     exactly "cannot build payout webhook: 'eventId'
+//     must be at most 256 characters, got 257 for task
+//     BENCH-001", before signing: the shared fixture stays
+//     in PAID with 8 history entries.
+// The filler eventIds are built once, outside the timed
+// loop, from the hand-pinned limit below — a drift between
+// that pin, the exported constant, and the rejection text
+// fails the bench itself. EventIds are presented only by
+// length: neither filler string is ever printed.
+const EVENT_ID_LIMIT_PINNED: number = 256;
+const EVENT_ID_EXACT = "e".repeat(EVENT_ID_LIMIT_PINNED);
+const EVENT_ID_OVER = "e".repeat(EVENT_ID_LIMIT_PINNED + 1);
+const EXPECTED_EVENT_ID_REJECTION =
+  "cannot build payout webhook: 'eventId' must be at most 256 characters, got 257 for task BENCH-001";
+// The at-cap build's HMAC signature, pinned from one
+// deterministic build (fixed task, secret, instant,
+// eventId): every timed iteration must reproduce it
+// exactly, which proves the 256-character eventId landed
+// in the signed payload, not merely in a side field.
+const EVENT_ID_EXACT_SIGNATURE = buildPayoutWebhook(
+  paidTask,
+  WEBHOOK_SECRET,
+  { now: WEBHOOK_NOW, eventId: EVENT_ID_EXACT },
+).signature;
+function checkMaxEventIdLength(where: string): void {
+  if (
+    MAX_EVENT_ID_LENGTH !== EVENT_ID_LIMIT_PINNED ||
+    EVENT_ID_EXACT.length !== EVENT_ID_LIMIT_PINNED ||
+    EVENT_ID_OVER.length !== EVENT_ID_LIMIT_PINNED + 1
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  const built = buildPayoutWebhook(paidTask, WEBHOOK_SECRET, {
+    now: WEBHOOK_NOW,
+    eventId: EVENT_ID_EXACT,
+  });
+  if (
+    built.payload.event !== "PAYOUT_COMPLETE" ||
+    built.payload.eventId !== EVENT_ID_EXACT ||
+    built.payload.eventId.length !== EVENT_ID_LIMIT_PINNED ||
+    built.payload.taskId !== "BENCH-001" ||
+    built.payload.payoutRef !== "bench-pay-001" ||
+    built.payload.payoutAmount !== 125 ||
+    built.payload.quotedAmount !== 125 ||
+    built.payload.at !== WEBHOOK_NOW.toISOString() ||
+    built.signature !== EVENT_ID_EXACT_SIGNATURE
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  let rejection = "";
+  try {
+    buildPayoutWebhook(paidTask, WEBHOOK_SECRET, {
+      now: WEBHOOK_NOW,
+      eventId: EVENT_ID_OVER,
+    });
+  } catch (err) {
+    rejection = err instanceof Error ? err.message : String(err);
+  }
+  if (
+    rejection !== EXPECTED_EVENT_ID_REJECTION ||
+    paidTask.state !== "PAID" ||
+    paidTask.history.length !== 8
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+}
+// One-time exhaustive validation (outside the timed loop):
+// both corpus cases match their hand-written expectations,
+// and the pinned at-cap signature genuinely verifies (not
+// merely stable across builds).
+checkMaxEventIdLength("MAX_EVENT_ID_LENGTH fixture");
+{
+  const built = buildPayoutWebhook(paidTask, WEBHOOK_SECRET, {
+    now: WEBHOOK_NOW,
+    eventId: EVENT_ID_EXACT,
+  });
+  if (
+    !verifyPayoutWebhook(
+      JSON.stringify(built.payload),
+      built.signature,
+      WEBHOOK_SECRET,
+    )
+  ) {
+    throw new Error(
+      "benchmark fixture failed: at-cap eventId webhook does not verify",
+    );
+  }
+}
+
 // Set/clear SLA deadline fixture: one fixed task in OPEN (PUBLISH
 // at BASE_MS, the same fixed timestamp the other fixtures use),
 // starting with no deadline for any state. Hand-written
@@ -19634,6 +19831,30 @@ function benchMaxIdempotencyKeyLength(): number {
   }, ITERATIONS);
 }
 
+function benchMaxTaskIdLength(): number {
+  return measure(() => {
+    // Fresh tasks per iteration: the accepted case
+    // constructs and publishes its task, so no corpus task
+    // can be reused across calls. Per-iteration self-check:
+    // the at-limit id constructs and publishes cleanly and
+    // the over-limit id is rejected before any task exists
+    // (see the fixture above).
+    checkMaxTaskIdLength("MAX_TASK_ID_LENGTH guard");
+  }, ITERATIONS);
+}
+
+function benchMaxEventIdLength(): number {
+  return measure(() => {
+    // Shared PAID fixture per iteration: building a webhook
+    // never mutates its task, so the same fixture serves
+    // every call. Per-iteration self-check: the at-limit
+    // build reproduces the pinned payload and signature
+    // and the over-limit build is rejected before signing
+    // (see the fixture above).
+    checkMaxEventIdLength("MAX_EVENT_ID_LENGTH guard");
+  }, ITERATIONS);
+}
+
 function benchSetClearSlaDeadline(): number {
   return measure(() => {
     // Shared fixture task per iteration: the cycle ends with
@@ -20014,6 +20235,8 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "MAX_PAYOUT_REF_LENGTH payoutRef guard (2-case corpus)", ops: benchMaxPayoutRefLength() },
   { path: "MAX_ACTOR_LENGTH actor guard (2-case corpus)", ops: benchMaxActorLength() },
   { path: "MAX_IDEMPOTENCY_KEY_LENGTH idempotencyKey guard (2-case corpus)", ops: benchMaxIdempotencyKeyLength() },
+  { path: "MAX_TASK_ID_LENGTH taskId guard (2-case corpus)", ops: benchMaxTaskIdLength() },
+  { path: "MAX_EVENT_ID_LENGTH eventId guard (2-case corpus)", ops: benchMaxEventIdLength() },
   { path: "setSlaDeadline + clearSlaDeadline (OPEN task write cycle)", ops: benchSetClearSlaDeadline() },
   { path: "benchTransition (single step, snapshot restore)", ops: benchTransition() },
   { path: "history getter (defensive copy, 64 entries)", ops: benchHistoryGetter() },
