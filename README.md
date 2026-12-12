@@ -3766,7 +3766,7 @@ No network, no randomness in assertions.
 
 ## Benchmarks
 
-`npm run bench` measures locally-observed throughput for the one hundred fifty-five hot
+`npm run bench` measures locally-observed throughput for the one hundred fifty-six hot
 paths (3000 timed iterations per op after 200 warmup, printing the Node
 version and CPU): hash-chained `dispatch`, dispatch
 idempotency dedupe (`dispatch` with a pinned
@@ -3891,7 +3891,7 @@ wrong-secret, unkeyed, and tampered-line imports pinned to reject
 once outside the timed loop, and the secret never appearing in the
 NDJSON text), payout reconciliation
 screening (`mismatchedPayouts` / `unreconciledPayouts` / `totalPaidOut` /
-`totalQuoted` / `summarizeTaskSettlements` over a batch of tasks, plus the
+`totalQuoted` / `totalRemainingOwed` / `summarizeTaskSettlements` over a batch of tasks, plus the
 per-task predicate `isSettlementComplete` on its own row — one complete
 PAID task and two controls, a PAID task whose completion entry carries a
 payoutRef but no payoutAmount and a non-PAID task carrying a quote, one
@@ -4291,7 +4291,15 @@ PAID without a quote, 2 non-PAID carrying quotes that must contribute
 0); its per-iteration self-check pins the returned total to the
 hand-computed sum of the contributing quotes (100 + 200 + 150 + 300 +
 250 + 175 = 1175), and the empty batch is pinned to 0 once, outside
-the timed loop. The `summarizeTaskSettlements` path runs the one-call
+the timed loop. The `totalRemainingOwed` path runs over the same
+fixed six-task mixed batch the demo closes with (exact-paid,
+underpaid, mid-installment, overpaid, quoted-but-unpaid, and
+quoteless-paid); its per-iteration self-check pins the returned
+total to the hand-computed 14000 minor units (0 + 1000 + 15000 -
+2000 + 0 + 0) and to the per-task `remainingOwed` sum, so the row
+pays the identity check on top of the batch call, and the empty
+batch is pinned to 0 once, outside the timed loop. The
+`summarizeTaskSettlements` path runs the one-call
 batch summary over its own fixed mixed batch of 10 tasks (6 PAID
 quoted-and-settled, 2 of them mismatched, 2 PAID without a quote, 2
 non-PAID carrying quotes that must contribute 0); its per-iteration
@@ -5230,6 +5238,7 @@ See the throughput row below. One real run on 2026-11-16:
 | parseTaskSettlementReportCsv (underpaid PAID report) | ~145,544 ops/sec (6.87 µs/op) |
 | diffTaskSettlementReport (installment close, 5 fields moved) | ~1,536,295 ops/sec (0.65 µs/op) |
 | totalQuoted (10 mixed tasks) | ~17,457 ops/sec (57.28 µs/op) |
+| totalRemainingOwed (6 mixed tasks) | ~10,102 ops/sec (98.99 µs/op) |
 | summarizeTaskSettlements (10 mixed tasks) | ~21,195 ops/sec (47.18 µs/op) |
 | diffTaskSettlementsSummaries (10-task summaries, 4 fields moved) | ~821,488 ops/sec (1.22 µs/op) |
 | renderTaskSettlements (10-task summary, 9-line text) | ~364,244 ops/sec (2.75 µs/op) |
@@ -5361,7 +5370,8 @@ parseTaskSettlementReportJson / diffTaskSettlementReport rows were
 measured on a 2026-12-11 run; the renderTaskSettlementReportCsv /
 parseTaskSettlementReportCsv rows were measured on a 2026-12-11
 run; the verifyPayoutWebhookStrict future-skew guard row was measured
-on a 2026-12-11 run; the rest of the table is the
+on a 2026-12-11 run; the totalRemainingOwed row was measured on a
+2026-12-12 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.

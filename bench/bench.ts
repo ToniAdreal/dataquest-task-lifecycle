@@ -95,7 +95,14 @@
  *      partially-settled task, a quoted-but-unpaid task, and a
  *      settled task that was never quoted — one timed pass is four
  *      calls, self-checked per iteration for the two hand-computed
- *      balances and the two `undefined` readings. The single-task
+ *      balances and the two `undefined` readings. The batch form of
+ *      that reader, `totalRemainingOwed`, is measured on its own row
+ *      over the same fixed six-task mixed batch the demo closes with
+ *      (backlog #1687): exact-paid, underpaid, mid-installment,
+ *      overpaid, quoted-but-unpaid, and quoteless-paid, self-checked
+ *      per iteration against the hand-computed 14000 minor-unit total
+ *      and the per-task `remainingOwed` sum, with the empty batch
+ *      pinned to 0 once, outside the timed loop. The single-task
  *      settlement report itself, `buildTaskSettlementReport`, is
  *      measured on its own row: one task per report shape it
  *      distinguishes — an exactly-settled task, an underpaid task, a
@@ -2050,6 +2057,7 @@ import {
   taskSettlementReportsToNdjson,
   totalPaidOut,
   totalQuoted,
+  totalRemainingOwed,
   toMinorUnits,
   transition,
   transitionTable,
@@ -3512,6 +3520,101 @@ if (totalQuoted(totalQuotedBatch) !== expectedTotalQuoted) {
 if (totalQuoted([]) !== 0) {
   throw new Error(
     "benchmark fixture failed: totalQuoted of an empty batch is not 0",
+  );
+}
+
+// totalRemainingOwed fixture: the batch form of remainingOwed over
+// the same fixed six-task mixed batch the demo closes with (backlog
+// #1687), so the throughput row and the demo segment pin the same
+// contribution rules:
+//   - BENCH-TRO-01: PAID, quoted 120, settled exactly 120 -> 0;
+//   - BENCH-TRO-02: PAID, quoted 100, settled 90 -> 1000;
+//   - BENCH-TRO-03: PAYOUT_PENDING, quoted 200, one PARTIAL_PAYOUT
+//     installment of 50 -> 15000 (presence-based, not state-based);
+//   - BENCH-TRO-04: PAID, quoted 80, settled 100 -> -2000 (the
+//     overpayment offsets, never clamped);
+//   - BENCH-TRO-05: PAYOUT_PENDING, quoted 60, never paid ->
+//     undefined, contributes 0;
+//   - BENCH-TRO-06: PAID, settled 45, never quoted -> undefined,
+//     contributes 0.
+// Hand-computed expectation, in integer minor units — never derived
+// by calling totalRemainingOwed itself:
+//   0 + 1000 + 15000 - 2000 + 0 + 0 = 14000.
+// The empty batch is pinned to 0 once, outside the timed loop.
+function buildBatchOwedTask(
+  id: string,
+  input: {
+    quoted?: number;
+    settle: "complete" | "partial" | "none";
+    paid: number;
+  },
+): TaskLifecycle {
+  const task = new TaskLifecycle(id);
+  LIFECYCLE.slice(0, 7).forEach(({ event, actor }, i) => {
+    const extra: { quotedAmount?: number } = {};
+    if (event === "ACCEPT" && input.quoted !== undefined)
+      extra.quotedAmount = input.quoted;
+    task.dispatch(event, {
+      actor,
+      at: new Date(BASE_MS + i * 1000).toISOString(),
+      ...extra,
+    });
+  });
+  if (input.settle !== "none") {
+    task.dispatch(
+      input.settle === "partial" ? "PARTIAL_PAYOUT" : "PAYOUT_COMPLETE",
+      {
+        actor: "system",
+        at: new Date(BASE_MS + 7000).toISOString(),
+        payoutAmount: input.paid,
+        payoutRef: `bench-pay-${id.toLowerCase()}`,
+      },
+    );
+  }
+  return task;
+}
+const totalRemainingOwedBatch: TaskLifecycle[] = [
+  buildBatchOwedTask("BENCH-TRO-01", { quoted: 120, settle: "complete", paid: 120 }),
+  buildBatchOwedTask("BENCH-TRO-02", { quoted: 100, settle: "complete", paid: 90 }),
+  buildBatchOwedTask("BENCH-TRO-03", { quoted: 200, settle: "partial", paid: 50 }),
+  buildBatchOwedTask("BENCH-TRO-04", { quoted: 80, settle: "complete", paid: 100 }),
+  buildBatchOwedTask("BENCH-TRO-05", { quoted: 60, settle: "none", paid: 0 }),
+  buildBatchOwedTask("BENCH-TRO-06", { settle: "complete", paid: 45 }),
+];
+const expectedTotalRemainingOwedReadings: Array<number | undefined> = [
+  0,
+  1000,
+  15000,
+  -2000,
+  undefined,
+  undefined,
+];
+const expectedTotalRemainingOwed = 14000;
+if (
+  totalRemainingOwedBatch.length !== 6 ||
+  totalRemainingOwedBatch.some(
+    (task, i) =>
+      task.state !==
+        (i === 2 || i === 4 ? "PAYOUT_PENDING" : "PAID") ||
+      task.history.length !== (i === 4 ? 7 : 8) ||
+      remainingOwed(task)?.remaining !==
+        expectedTotalRemainingOwedReadings[i],
+  ) ||
+  totalRemainingOwed(totalRemainingOwedBatch) !==
+    expectedTotalRemainingOwed ||
+  totalRemainingOwed(totalRemainingOwedBatch) !==
+    totalRemainingOwedBatch.reduce(
+      (sum, task) => sum + (remainingOwed(task)?.remaining ?? 0),
+      0,
+    )
+) {
+  throw new Error(
+    "benchmark fixture failed: totalRemainingOwed differs from the hand-computed expectation",
+  );
+}
+if (totalRemainingOwed([]) !== 0) {
+  throw new Error(
+    "benchmark fixture failed: totalRemainingOwed of an empty batch is not 0",
   );
 }
 
@@ -17518,6 +17621,26 @@ function benchTotalQuoted(): number {
   }, ITERATIONS);
 }
 
+function benchTotalRemainingOwed(): number {
+  return measure(() => {
+    // One whole-batch call per op, self-checked per iteration
+    // against both the hand-computed total and the per-task
+    // remainingOwed sum, so the identity the helper is defined by
+    // is pinned on every timed pass, not just at fixture load.
+    const total = totalRemainingOwed(totalRemainingOwedBatch);
+    if (
+      total !== expectedTotalRemainingOwed ||
+      total !==
+        totalRemainingOwedBatch.reduce(
+          (sum, task) => sum + (remainingOwed(task)?.remaining ?? 0),
+          0,
+        )
+    ) {
+      throw new Error("benchmark self-check failed: totalRemainingOwed");
+    }
+  }, ITERATIONS);
+}
+
 function benchSummarizeTaskSettlements(): number {
   return measure(() => {
     if (
@@ -19377,6 +19500,7 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "parseTaskSettlementReportCsv (underpaid PAID report)", ops: benchParseTaskSettlementReportCsv() },
   { path: "diffTaskSettlementReport (installment close, 5 fields moved)", ops: benchDiffTaskSettlementReport() },
   { path: "totalQuoted (10 mixed tasks)", ops: benchTotalQuoted() },
+  { path: "totalRemainingOwed (6 mixed tasks)", ops: benchTotalRemainingOwed() },
   { path: "summarizeTaskSettlements (10 mixed tasks)", ops: benchSummarizeTaskSettlements() },
   { path: "diffTaskSettlementsSummaries (10-task summaries, 4 fields moved)", ops: benchDiffTaskSettlementsSummaries() },
   { path: "renderTaskSettlements (10-task summary, 9-line text)", ops: benchRenderTaskSettlements() },
