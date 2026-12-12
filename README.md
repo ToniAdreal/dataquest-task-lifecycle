@@ -510,7 +510,11 @@ a pinned signing time through `verifyPayoutWebhookStrict`
 under injected receiver clocks: fresh (1 minute after signing)
 it verifies, exactly `STRICT_PAYOUT_WEBHOOK_MAX_AGE_MS` after
 signing it still verifies (the max-age boundary is inclusive)
-while 1 ms past that boundary it fails closed, 10 minutes
+while 1 ms past that boundary it fails closed, with the
+payload 30 seconds ahead of the receiver it verifies and
+exactly `STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS` ahead it
+still verifies (the future-skew boundary is inclusive) while
+1 ms further ahead it fails closed, 10 minutes
 after signing it fails closed even
 though the signature alone still verifies, and the same
 payload with `eventId` dropped and re-signed over its own
