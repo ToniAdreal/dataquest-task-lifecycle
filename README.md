@@ -4173,6 +4173,9 @@ budgets — the persistence path where the RBAC policy and
 budgets must come back enforceable), SLA deadline read
 (`getSlaDeadline` over all 14 states), dispatch note
 length guard (`MAX_NOTE_LENGTH` over a fixed 2-case corpus),
+arbitration evidence length guard (`MAX_EVIDENCE_LENGTH` over
+a fixed 2-case corpus), settlement payoutRef length guard
+(`MAX_PAYOUT_REF_LENGTH` over a fixed 2-case corpus),
 SLA deadline write (`setSlaDeadline` / `clearSlaDeadline`
 as a write–overwrite–clear cycle on a fixed OPEN task),
 and single-step transition dispatch (`benchTransition`
@@ -5037,7 +5040,30 @@ the fresh task in DRAFT with 0 history entries —
 cross-checked against the actor/note hardening tests);
 the notes are presented only by length and are never
 printed; one timed pass is one full corpus pass of 2
-dispatch attempts. The
+dispatch attempts. The `MAX_EVIDENCE_LENGTH` and
+`MAX_PAYOUT_REF_LENGTH` paths run the same fixed 2-case
+corpus shape for the two sibling dispatch length guards
+(no network, no randomness, no wall clock): arbitration
+evidence capped at 32768 characters — a fresh task driven
+to DISPUTED (7 entries) per case, exactly-at-limit
+evidence landing APPROVED with 8 entries recorded
+verbatim and 32769 characters rejected with exactly
+`invalid dispatch options: evidence must be at most 32768
+characters, got 32769`, leaving the task in DISPUTED with
+7 entries — and the settlement payoutRef capped at 256
+characters — a fresh task driven to PAYOUT_PENDING
+(7 entries) per case, an exactly-at-limit payoutRef
+settling PAID with 8 entries recorded verbatim and 257
+characters rejected with exactly `invalid dispatch
+options: payoutRef must be at most 256 characters, got
+257`, leaving the task in PAYOUT_PENDING with 7 entries.
+Each row's per-iteration self-check pins both cases to
+the hand-written expectations in the bench comments
+(cross-checked against the demo's length-limit probes);
+the filler strings are presented only by length and are
+never printed; one timed pass of either row is one full
+corpus pass of 2 cases, including both 7-step drives to
+the guarded state. The
 `setSlaDeadline` + `clearSlaDeadline` path runs one full
 write cycle on a shared fixed OPEN task on every iteration
 (no network, no randomness, no wall clock): set the current
@@ -5324,6 +5350,8 @@ See the throughput row below. One real run on 2026-11-16:
 | toJSON + fromJSON policy snapshot round-trip (10 entries, rolePolicy + budgets) | ~7,198 ops/sec (138.92 µs/op) |
 | getSlaDeadline (14 states, 2 set) | ~1,358,182 ops/sec (0.74 µs/op) |
 | MAX_NOTE_LENGTH note guard (2-case corpus) | ~2,972 ops/sec (336.45 µs/op) |
+| MAX_EVIDENCE_LENGTH evidence guard (2-case corpus) | ~2,043 ops/sec (489.47 µs/op) |
+| MAX_PAYOUT_REF_LENGTH payoutRef guard (2-case corpus) | ~2,123 ops/sec (471.01 µs/op) |
 | setSlaDeadline + clearSlaDeadline (OPEN task write cycle) | ~219,180 ops/sec (4.56 µs/op) |
 | benchTransition (single step, snapshot restore) | ~78,253 ops/sec (12.78 µs/op) |
 | history getter (defensive copy, 64 entries) | ~18,182 ops/sec (55.00 µs/op) |
@@ -5374,7 +5402,8 @@ measured on a 2026-12-11 run; the renderTaskSettlementReportCsv /
 parseTaskSettlementReportCsv rows were measured on a 2026-12-11
 run; the verifyPayoutWebhookStrict future-skew guard row was measured
 on a 2026-12-11 run; the totalRemainingOwed row was measured on a
-2026-12-12 run; the rest of the table is the
+2026-12-12 run; the MAX_EVIDENCE_LENGTH / MAX_PAYOUT_REF_LENGTH
+guard rows were measured on a 2026-12-12 run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.

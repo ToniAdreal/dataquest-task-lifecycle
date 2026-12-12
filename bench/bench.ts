@@ -448,7 +448,22 @@
  *      the hand-written expectations, and the notes are
  *      presented only by length, never printed. No network,
  *      no randomness, and no wall clock: every dispatch
- *      timestamp is fixed.
+ *      timestamp is fixed. The same group measures the two
+ *      sibling dispatch length guards in the same 2-case
+ *      shape: `MAX_EVIDENCE_LENGTH` (32768) on arbitration
+ *      evidence — a fresh task driven to DISPUTED (7 entries)
+ *      per case, exactly-at-limit evidence landing APPROVED
+ *      with 8 entries and one character over rejected with
+ *      the task untouched in DISPUTED — and
+ *      `MAX_PAYOUT_REF_LENGTH` (256) on the settlement
+ *      reference — a fresh task driven to PAYOUT_PENDING
+ *      (7 entries) per case, exactly-at-limit payoutRef
+ *      settling PAID with 8 entries and one character over
+ *      rejected with the task untouched in PAYOUT_PENDING.
+ *      One timed pass of either row includes both 7-step
+ *      drives plus the guarded dispatch attempt, and the
+ *      filler strings are presented only by length, never
+ *      printed.
  *
  *  25. SLA deadline write — `setSlaDeadline(deadline)` /
  *      `clearSlaDeadline(state)` over one fixed OPEN task (see
@@ -2007,8 +2022,10 @@ import {
   fromMinorUnits,
   GENESIS_PREV_HASH,
   historyFromNdjson,
+  MAX_EVIDENCE_LENGTH,
   MAX_NOTE_LENGTH,
   MAX_OUTBOX_ERROR_LENGTH,
+  MAX_PAYOUT_REF_LENGTH,
   STRICT_PAYOUT_WEBHOOK_MAX_AGE_MS,
   STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS,
   historyToNdjson,
@@ -15505,6 +15522,195 @@ function checkMaxNoteLength(where: string): void {
 // both corpus cases match their hand-written expectations.
 checkMaxNoteLength("MAX_NOTE_LENGTH fixture");
 
+// Evidence-length guard fixture: the same 2-case corpus shape
+// for the `MAX_EVIDENCE_LENGTH` boundary on arbitration
+// evidence. Hand-written expectations — written out here from
+// `src/taskLifecycle.ts` (the exported constant and the
+// dispatch validation) and cross-checked against the demo's
+// DEMO-128 probe (backlog #1693), never derived by calling
+// dispatch itself:
+//   - `MAX_EVIDENCE_LENGTH` is 32768;
+//   - a task driven to DISPUTED (7 entries: PUBLISH, ACCEPT,
+//     START_CAPTURE, SUBMIT, BEGIN_REVIEW, REJECT, DISPUTE)
+//     whose ARBITRATE_APPROVE carries evidence of exactly
+//     32768 characters lands in APPROVED with 8 history
+//     entries, the last storing the exact evidence;
+//   - the same drive with 32769 characters is rejected with
+//     exactly "invalid dispatch options: evidence must be at
+//     most 32768 characters, got 32769", before anything
+//     mutates: the task stays in DISPUTED with 7 entries.
+// Each case drives a fresh task, so one timed pass includes
+// both 7-step drives; the filler evidence is built once,
+// outside the timed loop, from the hand-pinned limit below —
+// a drift between that pin, the exported constant, and the
+// rejection text fails the bench itself. Evidence is
+// presented only by length: neither filler string is ever
+// printed.
+const EVIDENCE_LIMIT_PINNED: number = 32768;
+const EVIDENCE_EXACT = "v".repeat(EVIDENCE_LIMIT_PINNED);
+const EVIDENCE_OVER = "v".repeat(EVIDENCE_LIMIT_PINNED + 1);
+const EXPECTED_EVIDENCE_REJECTION =
+  "invalid dispatch options: evidence must be at most 32768 characters, got 32769";
+function driveToDisputed(id: string): TaskLifecycle {
+  const task = new TaskLifecycle(id);
+  for (const [event, actor] of [
+    ["PUBLISH", "researcher"],
+    ["ACCEPT", "contributor"],
+    ["START_CAPTURE", "contributor"],
+    ["SUBMIT", "contributor"],
+    ["BEGIN_REVIEW", "reviewer"],
+    ["REJECT", "reviewer"],
+    ["DISPUTE", "contributor"],
+  ] as const) {
+    task.dispatch(event, {
+      actor,
+      at: new Date(BASE_MS).toISOString(),
+    });
+  }
+  return task;
+}
+function checkMaxEvidenceLength(where: string): void {
+  if (
+    MAX_EVIDENCE_LENGTH !== EVIDENCE_LIMIT_PINNED ||
+    EVIDENCE_EXACT.length !== EVIDENCE_LIMIT_PINNED ||
+    EVIDENCE_OVER.length !== EVIDENCE_LIMIT_PINNED + 1
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  const accepted = driveToDisputed("BENCH-EVIDENCE-001");
+  accepted.dispatch("ARBITRATE_APPROVE", {
+    actor: "moderator",
+    evidence: EVIDENCE_EXACT,
+    at: new Date(BASE_MS).toISOString(),
+  });
+  if (
+    accepted.state !== "APPROVED" ||
+    accepted.history.length !== 8 ||
+    accepted.history[7]!.seq !== 8 ||
+    accepted.history[7]!.evidence !== EVIDENCE_EXACT ||
+    accepted.history[7]!.evidence?.length !== EVIDENCE_LIMIT_PINNED
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  const rejected = driveToDisputed("BENCH-EVIDENCE-002");
+  let rejection = "";
+  try {
+    rejected.dispatch("ARBITRATE_APPROVE", {
+      actor: "moderator",
+      evidence: EVIDENCE_OVER,
+      at: new Date(BASE_MS).toISOString(),
+    });
+  } catch (err) {
+    rejection = err instanceof Error ? err.message : String(err);
+  }
+  if (
+    rejection !== EXPECTED_EVIDENCE_REJECTION ||
+    rejected.state !== "DISPUTED" ||
+    rejected.history.length !== 7
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+}
+// One-time exhaustive validation (outside the timed loop):
+// both corpus cases match their hand-written expectations.
+checkMaxEvidenceLength("MAX_EVIDENCE_LENGTH fixture");
+
+// Payout-ref-length guard fixture: the same 2-case corpus
+// shape for the `MAX_PAYOUT_REF_LENGTH` boundary on the
+// settlement reference. Hand-written expectations — written
+// out here from `src/taskLifecycle.ts` (the exported constant
+// and the dispatch validation) and cross-checked against the
+// demo's DEMO-129 probe (backlog #1693), never derived by
+// calling dispatch itself:
+//   - `MAX_PAYOUT_REF_LENGTH` is 256;
+//   - a task driven to PAYOUT_PENDING (7 entries: PUBLISH,
+//     ACCEPT, START_CAPTURE, SUBMIT, BEGIN_REVIEW, APPROVE,
+//     REQUEST_PAYOUT) whose PAYOUT_COMPLETE carries a
+//     payoutRef of exactly 256 characters (payoutAmount 100)
+//     lands in PAID with 8 history entries, the last storing
+//     the exact payoutRef;
+//   - the same drive with 257 characters is rejected with
+//     exactly "invalid dispatch options: payoutRef must be
+//     at most 256 characters, got 257", before anything
+//     mutates: the task stays in PAYOUT_PENDING with 7
+//     entries.
+// Each case drives a fresh task, so one timed pass includes
+// both 7-step drives; the filler refs are built once,
+// outside the timed loop, from the hand-pinned limit below —
+// a drift between that pin, the exported constant, and the
+// rejection text fails the bench itself. Refs are presented
+// only by length: neither filler string is ever printed.
+const PAYOUT_REF_LIMIT_PINNED: number = 256;
+const PAYOUT_REF_EXACT = "r".repeat(PAYOUT_REF_LIMIT_PINNED);
+const PAYOUT_REF_OVER = "r".repeat(PAYOUT_REF_LIMIT_PINNED + 1);
+const EXPECTED_PAYOUT_REF_REJECTION =
+  "invalid dispatch options: payoutRef must be at most 256 characters, got 257";
+function driveToPayoutPending(id: string): TaskLifecycle {
+  const task = new TaskLifecycle(id);
+  for (const [event, actor] of [
+    ["PUBLISH", "researcher"],
+    ["ACCEPT", "contributor"],
+    ["START_CAPTURE", "contributor"],
+    ["SUBMIT", "contributor"],
+    ["BEGIN_REVIEW", "reviewer"],
+    ["APPROVE", "reviewer"],
+    ["REQUEST_PAYOUT", "contributor"],
+  ] as const) {
+    task.dispatch(event, {
+      actor,
+      at: new Date(BASE_MS).toISOString(),
+    });
+  }
+  return task;
+}
+function checkMaxPayoutRefLength(where: string): void {
+  if (
+    MAX_PAYOUT_REF_LENGTH !== PAYOUT_REF_LIMIT_PINNED ||
+    PAYOUT_REF_EXACT.length !== PAYOUT_REF_LIMIT_PINNED ||
+    PAYOUT_REF_OVER.length !== PAYOUT_REF_LIMIT_PINNED + 1
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  const accepted = driveToPayoutPending("BENCH-PAYOUT-REF-001");
+  accepted.dispatch("PAYOUT_COMPLETE", {
+    actor: "system",
+    payoutRef: PAYOUT_REF_EXACT,
+    payoutAmount: 100,
+    at: new Date(BASE_MS).toISOString(),
+  });
+  if (
+    accepted.state !== "PAID" ||
+    accepted.history.length !== 8 ||
+    accepted.history[7]!.seq !== 8 ||
+    accepted.history[7]!.payoutRef !== PAYOUT_REF_EXACT ||
+    accepted.history[7]!.payoutRef?.length !== PAYOUT_REF_LIMIT_PINNED
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+  const rejected = driveToPayoutPending("BENCH-PAYOUT-REF-002");
+  let rejection = "";
+  try {
+    rejected.dispatch("PAYOUT_COMPLETE", {
+      actor: "system",
+      payoutRef: PAYOUT_REF_OVER,
+      payoutAmount: 100,
+      at: new Date(BASE_MS).toISOString(),
+    });
+  } catch (err) {
+    rejection = err instanceof Error ? err.message : String(err);
+  }
+  if (
+    rejection !== EXPECTED_PAYOUT_REF_REJECTION ||
+    rejected.state !== "PAYOUT_PENDING" ||
+    rejected.history.length !== 7
+  ) {
+    throw new Error(`benchmark self-check failed: ${where}`);
+  }
+}
+// One-time exhaustive validation (outside the timed loop):
+// both corpus cases match their hand-written expectations.
+checkMaxPayoutRefLength("MAX_PAYOUT_REF_LENGTH fixture");
+
 // Set/clear SLA deadline fixture: one fixed task in OPEN (PUBLISH
 // at BASE_MS, the same fixed timestamp the other fixtures use),
 // starting with no deadline for any state. Hand-written
@@ -19207,6 +19413,28 @@ function benchMaxNoteLength(): number {
   }, ITERATIONS);
 }
 
+function benchMaxEvidenceLength(): number {
+  return measure(() => {
+    // Fresh tasks per iteration: the accepted dispatch mutates
+    // its task, so no corpus task can be reused across calls.
+    // Per-iteration self-check: the at-limit dispatch appends
+    // exactly one entry and the over-limit dispatch leaves no
+    // trace (see the fixture above).
+    checkMaxEvidenceLength("MAX_EVIDENCE_LENGTH guard");
+  }, ITERATIONS);
+}
+
+function benchMaxPayoutRefLength(): number {
+  return measure(() => {
+    // Fresh tasks per iteration: the accepted dispatch mutates
+    // its task, so no corpus task can be reused across calls.
+    // Per-iteration self-check: the at-limit dispatch appends
+    // exactly one entry and the over-limit dispatch leaves no
+    // trace (see the fixture above).
+    checkMaxPayoutRefLength("MAX_PAYOUT_REF_LENGTH guard");
+  }, ITERATIONS);
+}
+
 function benchSetClearSlaDeadline(): number {
   return measure(() => {
     // Shared fixture task per iteration: the cycle ends with
@@ -19583,6 +19811,8 @@ const results: Array<{ path: string; ops: number }> = [
   { path: "toJSON + fromJSON policy snapshot round-trip (10 entries, rolePolicy + budgets)", ops: benchPolicySnapshotRoundTrip() },
   { path: "getSlaDeadline (14 states, 2 set)", ops: benchGetSlaDeadline() },
   { path: "MAX_NOTE_LENGTH note guard (2-case corpus)", ops: benchMaxNoteLength() },
+  { path: "MAX_EVIDENCE_LENGTH evidence guard (2-case corpus)", ops: benchMaxEvidenceLength() },
+  { path: "MAX_PAYOUT_REF_LENGTH payoutRef guard (2-case corpus)", ops: benchMaxPayoutRefLength() },
   { path: "setSlaDeadline + clearSlaDeadline (OPEN task write cycle)", ops: benchSetClearSlaDeadline() },
   { path: "benchTransition (single step, snapshot restore)", ops: benchTransition() },
   { path: "history getter (defensive copy, 64 entries)", ops: benchHistoryGetter() },
