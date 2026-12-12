@@ -322,6 +322,11 @@ Payout webhook (signed PAYOUT_COMPLETE notification):
   signature:    sha256=<signature>
   verifyPayoutWebhook: ok
 
+Payout webhook payload shape (PayoutWebhookPayload — the signed body):
+  payload JSON: {"at":"<timestamp>","event":"PAYOUT_COMPLETE","eventId":"evt_demo_main_webhook_001","payoutAmount":10098.5,"payoutRef":"xfer-88f2","taskId":"DEMO-001"}
+  field set (canonical key order): at, event, eventId, payoutAmount, payoutRef, taskId (6 fields; quotedAmount omitted — the main task's ACCEPT entry carries no quote)
+  signature coverage: the HMAC-SHA256 signature signs exactly the payload JSON bytes above — every payload field, and nothing else (not the signature itself, not delivery headers); verifyPayoutWebhook(payload JSON, signature, secret): true; the same JSON with payoutAmount 10098.5 -> 10099.5: false (one changed byte breaks it)
+
 Payout webhook, Ed25519 public-key path (signed PAYOUT_COMPLETE notification):
   keyId:       demo-ed25519-key-001 (sent as the X-Key-Id header)
   signature:   ed25519=8XMX2LNr4fk7pH2n…
@@ -1488,7 +1493,7 @@ Batch remaining owed (totalRemainingOwed over six tasks — the payer-side recon
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1248);
+  assert.equal(lines.length, 1253);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -1655,6 +1660,128 @@ test("demo builds the payout webhook from the settled task and verifies it (stru
     "payout webhook section must follow the SLA branch",
   );
   assert.match(text, /verifyPayoutWebhook: ok/);
+});
+
+test("demo shows the PayoutWebhookPayload shape segment: complete signed-body JSON, field set and signature coverage (structured)", async () => {
+  const {
+    webhook,
+    payoutPayload,
+    payoutPayloadJson,
+    payoutPayloadKeys,
+    payoutPayloadJsonVerified,
+    payoutPayloadTamperedJsonVerified,
+    lines,
+  } = await runDemo();
+
+  // The typed payload is the main webhook's payload, with the
+  // hand-pinned field set in canonical (signed) key order and
+  // every value at its JSON type: payoutAmount is a number, the
+  // rest are strings, and quotedAmount is absent because the
+  // main task's ACCEPT entry carries no quote.
+  assert.equal(payoutPayload, webhook.payload);
+  assert.deepEqual(payoutPayloadKeys, [
+    "at",
+    "event",
+    "eventId",
+    "payoutAmount",
+    "payoutRef",
+    "taskId",
+  ]);
+  assert.equal(payoutPayload.event, "PAYOUT_COMPLETE");
+  assert.equal(payoutPayload.taskId, "DEMO-001");
+  assert.equal(payoutPayload.payoutRef, "xfer-88f2");
+  assert.equal(payoutPayload.payoutAmount, 10098.5);
+  assert.equal(typeof payoutPayload.payoutAmount, "number");
+  assert.equal(payoutPayload.quotedAmount, undefined);
+  assert.equal(payoutPayload.at, DEMO_WEBHOOK_NOW);
+  assert.equal(payoutPayload.eventId, DEMO_WEBHOOK_EVENT_ID);
+
+  // The printed JSON is the exact signed body: it round-trips to
+  // the payload, verifies as a raw string body under the demo
+  // secret, and a one-byte tamper of the amount inside the
+  // string breaks verification — the signature covers every
+  // payload field in these bytes.
+  assert.equal(
+    payoutPayloadJson,
+    `{"at":"${DEMO_WEBHOOK_NOW}","event":"PAYOUT_COMPLETE","eventId":"${DEMO_WEBHOOK_EVENT_ID}","payoutAmount":10098.5,"payoutRef":"xfer-88f2","taskId":"DEMO-001"}`,
+  );
+  assert.deepEqual(JSON.parse(payoutPayloadJson), payoutPayload);
+  assert.equal(payoutPayloadJsonVerified, true);
+  assert.equal(payoutPayloadTamperedJsonVerified, false);
+  assert.equal(
+    verifyPayoutWebhook(payoutPayloadJson, webhook.signature, DEMO_WEBHOOK_SECRET),
+    true,
+  );
+  assert.equal(
+    verifyPayoutWebhook(
+      payoutPayloadJson.replace("10098.5", "10099.5"),
+      webhook.signature,
+      DEMO_WEBHOOK_SECRET,
+    ),
+    false,
+  );
+  // The parsed body verifies through the object path too, which
+  // canonicalizes before comparing.
+  assert.equal(
+    verifyPayoutWebhook(
+      JSON.parse(payoutPayloadJson),
+      webhook.signature,
+      DEMO_WEBHOOK_SECRET,
+    ),
+    true,
+  );
+
+  // The segment is printed after the HMAC webhook section and
+  // before the Ed25519 segment, with the printed lines verbatim.
+  const text = lines.join("\n");
+  const segAt = text.indexOf(
+    "Payout webhook payload shape (PayoutWebhookPayload — the signed body):",
+  );
+  assert.ok(
+    segAt > text.indexOf("Payout webhook (signed PAYOUT_COMPLETE notification):"),
+    "payload shape segment must follow the HMAC webhook section",
+  );
+  assert.ok(
+    text.indexOf("Payout webhook, Ed25519 public-key path") > segAt,
+    "Ed25519 segment must follow the payload shape segment",
+  );
+  assert.ok(text.includes(`  payload JSON: ${payoutPayloadJson}`));
+  assert.ok(
+    text.includes(
+      "  field set (canonical key order): at, event, eventId, payoutAmount, payoutRef, taskId (6 fields; quotedAmount omitted — the main task's ACCEPT entry carries no quote)",
+    ),
+  );
+  assert.ok(
+    text.includes(
+      "  signature coverage: the HMAC-SHA256 signature signs exactly the payload JSON bytes above — every payload field, and nothing else (not the signature itself, not delivery headers); verifyPayoutWebhook(payload JSON, signature, secret): true; the same JSON with payoutAmount 10098.5 -> 10099.5: false (one changed byte breaks it)",
+    ),
+  );
+});
+
+test("demo PayoutWebhookPayload shape segment is deterministic: two runs print byte-identical segment lines", async () => {
+  const segment = (ls: string[]) =>
+    ls.slice(
+      ls.indexOf(
+        "Payout webhook payload shape (PayoutWebhookPayload — the signed body):",
+      ) - 1,
+      ls.indexOf(
+        "Payout webhook, Ed25519 public-key path (signed PAYOUT_COMPLETE notification):",
+      ) - 1,
+    );
+  const a = await runDemo();
+  const b = await runDemo();
+  // Blank line + header + payload JSON / field set / coverage
+  // lines; every value is a fixed literal, so no normalization
+  // is needed.
+  assert.equal(segment(a.lines).length, 5);
+  assert.deepEqual(segment(a.lines), segment(b.lines));
+  assert.equal(a.payoutPayloadJson, b.payoutPayloadJson);
+  assert.deepEqual(a.payoutPayloadKeys, b.payoutPayloadKeys);
+  assert.equal(a.payoutPayloadJsonVerified, b.payoutPayloadJsonVerified);
+  assert.equal(
+    a.payoutPayloadTamperedJsonVerified,
+    b.payoutPayloadTamperedJsonVerified,
+  );
 });
 
 test("demo shows the Ed25519 public-key payout webhook segment: keyId travels, public key verifies, tamper and unknown keyId fail closed (structured)", async () => {
@@ -5475,7 +5602,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1248);
+  assert.equal(out.trimEnd().split("\n").length, 1253);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
