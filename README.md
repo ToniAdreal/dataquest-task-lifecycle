@@ -4176,6 +4176,9 @@ length guard (`MAX_NOTE_LENGTH` over a fixed 2-case corpus),
 arbitration evidence length guard (`MAX_EVIDENCE_LENGTH` over
 a fixed 2-case corpus), settlement payoutRef length guard
 (`MAX_PAYOUT_REF_LENGTH` over a fixed 2-case corpus),
+dispatch actor length guard (`MAX_ACTOR_LENGTH` over a fixed
+2-case corpus), dispatch idempotency-key length guard
+(`MAX_IDEMPOTENCY_KEY_LENGTH` over a fixed 2-case corpus),
 SLA deadline write (`setSlaDeadline` / `clearSlaDeadline`
 as a write–overwrite–clear cycle on a fixed OPEN task),
 and single-step transition dispatch (`benchTransition`
@@ -5063,7 +5066,30 @@ the hand-written expectations in the bench comments
 the filler strings are presented only by length and are
 never printed; one timed pass of either row is one full
 corpus pass of 2 cases, including both 7-step drives to
-the guarded state. The
+the guarded state. The `MAX_ACTOR_LENGTH` and
+`MAX_IDEMPOTENCY_KEY_LENGTH` paths run the same fixed
+2-case corpus shape for the two dispatch-option length
+guards every call pays first (no network, no randomness,
+no wall clock): the actor recorded verbatim in the audit
+history capped at 256 characters — a fresh task whose
+PUBLISH carries an exactly-at-limit actor landing OPEN
+with 1 entry storing the exact actor and 257 characters
+rejected with exactly `invalid dispatch options: actor
+must be at most 256 characters, got 257`, leaving the
+task in DRAFT with 0 entries — and the dedupe key checked
+before the dedupe lookup capped at 256 characters — an
+exactly-at-limit idempotencyKey landing OPEN with 1 entry
+(its same-key retry a no-op) and 257 characters rejected
+with exactly `invalid dispatch options: idempotencyKey
+must be at most 256 characters, got 257` on
+re-presentation too, leaving the task in DRAFT with 0
+entries. Each row's per-iteration self-check pins both
+cases to the hand-written expectations in the bench
+comments (cross-checked against the demo's DEMO-097 /
+DEMO-098 length-limit probes); the filler strings are
+presented only by length and are never printed; one timed
+pass of either row is one full corpus pass of 2 dispatch
+attempts on fresh tasks. The
 `setSlaDeadline` + `clearSlaDeadline` path runs one full
 write cycle on a shared fixed OPEN task on every iteration
 (no network, no randomness, no wall clock): set the current
@@ -5352,6 +5378,8 @@ See the throughput row below. One real run on 2026-11-16:
 | MAX_NOTE_LENGTH note guard (2-case corpus) | ~2,972 ops/sec (336.45 µs/op) |
 | MAX_EVIDENCE_LENGTH evidence guard (2-case corpus) | ~2,043 ops/sec (489.47 µs/op) |
 | MAX_PAYOUT_REF_LENGTH payoutRef guard (2-case corpus) | ~2,123 ops/sec (471.01 µs/op) |
+| MAX_ACTOR_LENGTH actor guard (2-case corpus) | ~3,274 ops/sec (305.46 µs/op) |
+| MAX_IDEMPOTENCY_KEY_LENGTH idempotencyKey guard (2-case corpus) | ~1,686 ops/sec (593.25 µs/op) |
 | setSlaDeadline + clearSlaDeadline (OPEN task write cycle) | ~219,180 ops/sec (4.56 µs/op) |
 | benchTransition (single step, snapshot restore) | ~78,253 ops/sec (12.78 µs/op) |
 | history getter (defensive copy, 64 entries) | ~18,182 ops/sec (55.00 µs/op) |
@@ -5403,7 +5431,9 @@ parseTaskSettlementReportCsv rows were measured on a 2026-12-11
 run; the verifyPayoutWebhookStrict future-skew guard row was measured
 on a 2026-12-11 run; the totalRemainingOwed row was measured on a
 2026-12-12 run; the MAX_EVIDENCE_LENGTH / MAX_PAYOUT_REF_LENGTH
-guard rows were measured on a 2026-12-12 run; the rest of the table is the
+guard rows were measured on a 2026-12-12 run; the MAX_ACTOR_LENGTH /
+MAX_IDEMPOTENCY_KEY_LENGTH guard rows were measured on a 2026-12-12
+run; the rest of the table is the
 2026-11-16 run. Machine-local
 measurements for capacity planning, not guaranteed throughput —
 run `npm run bench` on your own hardware.
