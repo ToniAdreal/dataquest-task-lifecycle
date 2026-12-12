@@ -508,7 +508,10 @@ requireEventId tests. — and a payout webhook strict verification
 segment that runs one fixed notification from the main task at
 a pinned signing time through `verifyPayoutWebhookStrict`
 under injected receiver clocks: fresh (1 minute after signing)
-it verifies, 10 minutes after signing it fails closed even
+it verifies, exactly `STRICT_PAYOUT_WEBHOOK_MAX_AGE_MS` after
+signing it still verifies (the max-age boundary is inclusive)
+while 1 ms past that boundary it fails closed, 10 minutes
+after signing it fails closed even
 though the signature alone still verifies, and the same
 payload with `eventId` dropped and re-signed over its own
 bytes fails closed at the fresh clock — the three-gates-on
