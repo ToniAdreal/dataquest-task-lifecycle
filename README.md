@@ -3435,6 +3435,34 @@ Honest caveat: subscriptions are in-memory only — they do not survive
 zero listeners), and the library provides no durable fan-out (queues,
 webhooks, retries). That remains the caller's infrastructure.
 
+## Input length limits
+
+Every caller-supplied string that lands in the append-only audit
+history, a snapshot, or a webhook payload carries a length cap, so no
+single field can permanently inflate every export. All caps are
+exported constants; a value exactly at the cap is accepted, one
+character over is rejected with a named error — never silently
+truncated, because truncating an identifier would change what it
+names. The one exception is `MAX_OUTBOX_ERROR_LENGTH`, a diagnostic
+hint that is truncated with a marker instead of rejected.
+
+| Constant | Limit (chars) | Applies to | Enforced at |
+| --- | ---: | --- | --- |
+| `MAX_TASK_ID_LENGTH` | 256 | task id | `TaskLifecycle` constructor, `TaskLifecycle.fromHistory()`, snapshot parser (`fromJSON()`), settlement-report shape/envelope parsers |
+| `MAX_ACTOR_LENGTH` | 256 | `actor`; quorum `signerId` / `statementContext` | `dispatch()` options, `parseHistory()`, snapshot parser (history entries and idempotency fingerprints), quorum config and `approvalStatement()` |
+| `MAX_NOTE_LENGTH` | 32,768 | `note` | `dispatch()` options, `parseHistory()`, snapshot parser |
+| `MAX_EVIDENCE_LENGTH` | 32,768 | arbitration `evidence` | `dispatch()` options, `parseHistory()`, snapshot parser (history entries and idempotency fingerprints), quorum evidence checks and quorum snapshot parser |
+| `MAX_PAYOUT_REF_LENGTH` | 256 | `payoutRef` | `dispatch()` options, `parseHistory()`, snapshot parser (history entries and idempotency fingerprints), `reconcilePayouts()` ledger rows, settlement-report shape parser |
+| `MAX_IDEMPOTENCY_KEY_LENGTH` | 256 | `idempotencyKey` | `dispatch()` options, constructor seed, snapshot parser (key list and fingerprints), `fromHistory()` via the constructor |
+| `MAX_EVENT_ID_LENGTH` | 256 | payout webhook `eventId` | `buildPayoutWebhook()` `eventId` option, `PayoutEventDedupe` (`checkAndRecord()` / `has()` and snapshot restore), `PayoutWebhookOutbox.recordAttempt()` and outbox snapshot restore |
+| `MAX_OUTBOX_ERROR_LENGTH` | 1,024 | outbox `lastError` | `truncateOutboxError()` at record time — truncates to exactly the cap ending in `…[truncated]`, does not reject |
+
+Read-only lookups that never persist the value (for example
+`tasksByPayoutRef()` / `tasksByFilters()`) deliberately impose no
+cap, and `rolePolicy` actor names are not capped either — a policy
+name is configuration, never written into the audit history, and an
+overlong one simply can never match a legal dispatch actor.
+
 ## FAQ (honest)
 
 - **Is this the real DataQuest platform backend?**
