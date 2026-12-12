@@ -38,7 +38,9 @@ import {
   DEMO_JITTER_TASK_ID,
   DEMO_LIMIT_ACTOR_TASK_ID,
   DEMO_LIMIT_EVENT_ID_NOW,
+  DEMO_LIMIT_EVIDENCE_TASK_ID,
   DEMO_LIMIT_IDEMPOTENCY_TASK_ID,
+  DEMO_LIMIT_PAYOUT_REF_TASK_ID,
   DEMO_OUTBOX_DEAD_EVENT_ID,
   DEMO_OUTBOX_DEAD_LAST_ERROR,
   DEMO_OUTBOX_ENDPOINT,
@@ -128,9 +130,11 @@ import { readmeDiagramInSync } from "../src/diagram.js";
 import {
   MAX_ACTOR_LENGTH,
   MAX_EVENT_ID_LENGTH,
+  MAX_EVIDENCE_LENGTH,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_NOTE_LENGTH,
   MAX_OUTBOX_ERROR_LENGTH,
+  MAX_PAYOUT_REF_LENGTH,
   MAX_TASK_ID_LENGTH,
   PayoutEventDedupe,
   PayoutWebhookOutbox,
@@ -1394,7 +1398,7 @@ Payout webhook outbox retry (retryPayoutWebhookOutbox: the opt-in retry loop ove
   round 1: re-delivery 500 — recorded, attempts 2; round 2: re-delivery 200 — acknowledged; summary attempted 2, acknowledged 1, still pending 0, dead letter 0
   dry run rehearsal on event evt_demo_outbox_004: 1 pending pair, wouldRetry 1 — attempted 0, acknowledged 0, ledger unchanged (pending 1, attempts 1)
 
-Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):
+Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):
   DEMO-097: actor of 257 characters rejected — invalid dispatch options: actor must be at most 256 characters, got 257 (state DRAFT, history 0)
   DEMO-097: actor of exactly 256 characters accepted verbatim — PUBLISH lands, state OPEN, history 1
   buildPayoutWebhook: eventId of 257 characters rejected — cannot build payout webhook: 'eventId' must be at most 256 characters, got 257 for task DEMO-001 (the main task is untouched)
@@ -1403,6 +1407,10 @@ Caller string length limits (dispatch actor, webhook eventId, task id, dispatch 
   constructor: task id of exactly 256 characters accepted verbatim — state DRAFT, history 0
   DEMO-098: idempotencyKey of 257 characters rejected — invalid dispatch options: idempotencyKey must be at most 256 characters, got 257 (state DRAFT, history 0, key unconsumed)
   DEMO-098: idempotencyKey of exactly 256 characters accepted — PUBLISH lands, and the same-key retry is a no-op (state OPEN, history 1)
+  DEMO-128: evidence of 32769 characters rejected — invalid dispatch options: evidence must be at most 32768 characters, got 32769 (state DISPUTED, history 7)
+  DEMO-128: evidence of exactly 32768 characters accepted verbatim — ARBITRATE_APPROVE lands, state APPROVED, history 8
+  DEMO-129: payoutRef of 257 characters rejected — invalid dispatch options: payoutRef must be at most 256 characters, got 257 (state PAYOUT_PENDING, history 7)
+  DEMO-129: payoutRef of exactly 256 characters accepted verbatim — PAYOUT_COMPLETE lands, state PAID, history 8
 
 Exact-payout gate (requireExactPayout: an underpayment is refused at dispatch, and remainingOwed reads the outstanding balance):
   DEMO-111 (constructed with requireExactPayout: true, quoted 6000): PAYOUT_COMPLETE payoutAmount 5900 -> rejected: "payout amount mismatch: PAYOUT_COMPLETE payoutAmount 5900 does not match quotedAmount 6000 from the last ACCEPT entry when requireExactPayout is enabled"; state after rejection: PAYOUT_PENDING, history entries: 7 (nothing was appended — the gate is fail-fast, checked before the audit entry is written)
@@ -1478,7 +1486,7 @@ Batch remaining owed (totalRemainingOwed over six tasks — the payer-side recon
 
 test("demo lines match the pre-refactor golden output, line for line", async () => {
   const { lines } = await runDemo();
-  assert.equal(lines.length, 1242);
+  assert.equal(lines.length, 1246);
   assert.equal(normalize(lines.join("\n")), GOLDEN_DEMO_OUTPUT);
 });
 
@@ -5465,7 +5473,7 @@ test("CLI entry point still runs as a subprocess and prints the same golden outp
     { encoding: "utf8" },
   );
 
-  assert.equal(out.trimEnd().split("\n").length, 1242);
+  assert.equal(out.trimEnd().split("\n").length, 1246);
   assert.equal(normalize(out.trimEnd()), GOLDEN_DEMO_OUTPUT);
   assert.match(out, /Task DEMO-001: DRAFT/);
   assert.match(out, /verifyPayoutWebhook: ok/);
@@ -12301,7 +12309,7 @@ test("demo shows the payout webhook outbox segment in-process: three 500s dead-l
   // and closes the demo.
   assert.ok(
     text.indexOf(
-      "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):",
+      "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):",
     ) >
       text.indexOf(
         `  recovered event ${DEMO_OUTBOX_RECOVERED_EVENT_ID}: 1 failure (pending, attempts 1), then 200 — the success cleared the pair; ledger ends pending 0, dead letter 1`,
@@ -12508,7 +12516,7 @@ test("demo shows the payout webhook outbox redrive segment in-process: dead-lett
   }
   assert.ok(
     text.indexOf(
-      "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):",
+      "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):",
     ) > text.indexOf(header),
     "caller string length-limit segment must follow the payout webhook outbox redrive segment",
   );
@@ -12613,7 +12621,7 @@ test("demo shows the payout webhook outbox retry segment in-process: runner re-d
   assert.ok(
     text.indexOf(header) <
       text.indexOf(
-        "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):",
+        "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):",
       ),
     "payout-webhook-outbox-retry segment must precede the caller-string-length-limits segment",
   );
@@ -12639,7 +12647,7 @@ test("demo shows the payout webhook outbox retry segment in-process: runner re-d
   const retryHeader =
     "Payout webhook outbox retry (retryPayoutWebhookOutbox: the opt-in retry loop over the pending ledger):";
   const limitsHeader =
-    "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):";
+    "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):";
   const segment = (ls: string[]) =>
     ls.slice(ls.indexOf(retryHeader) - 1, ls.indexOf(limitsHeader) - 1);
   const segA = segment(a.lines);
@@ -12745,7 +12753,7 @@ test("demo payout webhook outbox segment is deterministic: two runs print byte-i
   );
 });
 
-test("demo shows the caller string length-limit segment in-process: four 257-character callers rejected verbatim, each 256-character boundary accepted", async () => {
+test("demo shows the caller string length-limit segment in-process: six over-cap callers rejected verbatim, each at-cap boundary accepted", async () => {
   const {
     task,
     limitActorTask,
@@ -12765,6 +12773,14 @@ test("demo shows the caller string length-limit segment in-process: four 257-cha
     limitIdempotencyHistoryLengthAfterReject,
     limitIdempotencyDuplicateReturn,
     limitIdempotencyHistoryLengthAfterDuplicate,
+    limitEvidenceTask,
+    limitEvidenceError,
+    limitEvidenceStateAfterReject,
+    limitEvidenceHistoryLengthAfterReject,
+    limitPayoutRefTask,
+    limitPayoutRefError,
+    limitPayoutRefStateAfterReject,
+    limitPayoutRefHistoryLengthAfterReject,
     lines,
   } = await runDemo();
   const text = lines.join("\n");
@@ -12777,6 +12793,8 @@ test("demo shows the caller string length-limit segment in-process: four 257-cha
   assert.equal(MAX_EVENT_ID_LENGTH, 256);
   assert.equal(MAX_TASK_ID_LENGTH, 256);
   assert.equal(MAX_IDEMPOTENCY_KEY_LENGTH, 256);
+  assert.equal(MAX_EVIDENCE_LENGTH, 32768);
+  assert.equal(MAX_PAYOUT_REF_LENGTH, 256);
 
   // Actor: the 257-character PUBLISH is refused before any
   // history is written; the 256-character one lands verbatim.
@@ -12840,13 +12858,39 @@ test("demo shows the caller string length-limit segment in-process: four 257-cha
   assert.equal(limitIdempotencyTask.state, "OPEN");
   assert.equal(limitIdempotencyTask.history.length, 1);
 
+  // Evidence: DEMO-128's 32769-character ruling evidence is
+  // refused with no residue; exactly 32768 lands verbatim.
+  assert.equal(limitEvidenceTask.id, DEMO_LIMIT_EVIDENCE_TASK_ID);
+  assert.equal(
+    limitEvidenceError,
+    `invalid dispatch options: evidence must be at most ${MAX_EVIDENCE_LENGTH} characters, got ${MAX_EVIDENCE_LENGTH + 1}`,
+  );
+  assert.equal(limitEvidenceStateAfterReject, "DISPUTED");
+  assert.equal(limitEvidenceHistoryLengthAfterReject, 7);
+  assert.equal(limitEvidenceTask.state, "APPROVED");
+  assert.equal(limitEvidenceTask.history.length, 8);
+  assert.equal(limitEvidenceTask.history[7]?.evidence, "v".repeat(32768));
+
+  // PayoutRef: DEMO-129's 257-character settlement ref is
+  // refused with no residue; exactly 256 settles verbatim.
+  assert.equal(limitPayoutRefTask.id, DEMO_LIMIT_PAYOUT_REF_TASK_ID);
+  assert.equal(
+    limitPayoutRefError,
+    `invalid dispatch options: payoutRef must be at most ${MAX_PAYOUT_REF_LENGTH} characters, got ${MAX_PAYOUT_REF_LENGTH + 1}`,
+  );
+  assert.equal(limitPayoutRefStateAfterReject, "PAYOUT_PENDING");
+  assert.equal(limitPayoutRefHistoryLengthAfterReject, 7);
+  assert.equal(limitPayoutRefTask.state, "PAID");
+  assert.equal(limitPayoutRefTask.history.length, 8);
+  assert.equal(limitPayoutRefTask.history[7]?.payoutRef, "r".repeat(256));
+
   // The segment follows the outbox segment (the exact-payout
   // gate segment now closes the demo after it); its printed
   // lines are pinned literals (every value is a
   // fixed task id, cap, or verbatim error, so no
   // normalization is needed).
   const header =
-    "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):";
+    "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):";
   const headerAt = text.indexOf(header);
   assert.ok(
     headerAt >
@@ -12864,12 +12908,16 @@ test("demo shows the caller string length-limit segment in-process: four 257-cha
     "  constructor: task id of exactly 256 characters accepted verbatim — state DRAFT, history 0",
     `  ${DEMO_LIMIT_IDEMPOTENCY_TASK_ID}: idempotencyKey of 257 characters rejected — ${limitIdempotencyError} (state DRAFT, history 0, key unconsumed)`,
     `  ${DEMO_LIMIT_IDEMPOTENCY_TASK_ID}: idempotencyKey of exactly 256 characters accepted — PUBLISH lands, and the same-key retry is a no-op (state OPEN, history 1)`,
+    `  ${DEMO_LIMIT_EVIDENCE_TASK_ID}: evidence of 32769 characters rejected — ${limitEvidenceError} (state DISPUTED, history 7)`,
+    `  ${DEMO_LIMIT_EVIDENCE_TASK_ID}: evidence of exactly 32768 characters accepted verbatim — ARBITRATE_APPROVE lands, state APPROVED, history 8`,
+    `  ${DEMO_LIMIT_PAYOUT_REF_TASK_ID}: payoutRef of 257 characters rejected — ${limitPayoutRefError} (state PAYOUT_PENDING, history 7)`,
+    `  ${DEMO_LIMIT_PAYOUT_REF_TASK_ID}: payoutRef of exactly 256 characters accepted verbatim — PAYOUT_COMPLETE lands, state PAID, history 8`,
   ]) {
     assert.ok(text.includes(line), `missing length-limit line: ${line}`);
   }
   assert.equal(
-    lines[lines.indexOf(header) + 8],
-    `  ${DEMO_LIMIT_IDEMPOTENCY_TASK_ID}: idempotencyKey of exactly 256 characters accepted — PUBLISH lands, and the same-key retry is a no-op (state OPEN, history 1)`,
+    lines[lines.indexOf(header) + 12],
+    `  ${DEMO_LIMIT_PAYOUT_REF_TASK_ID}: payoutRef of exactly 256 characters accepted verbatim — PAYOUT_COMPLETE lands, state PAID, history 8`,
   );
 });
 
@@ -12877,7 +12925,7 @@ test("demo caller string length-limit segment is deterministic: two runs print b
   const segment = (ls: string[]) =>
     ls.slice(
       ls.indexOf(
-        "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):",
+        "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):",
       ),
       // The slice ends before the blank line that opens the
       // exact-payout gate segment that now closes the demo.
@@ -12890,14 +12938,18 @@ test("demo caller string length-limit segment is deterministic: two runs print b
   const segA = segment(a.lines);
   // Header + actor reject + actor boundary + eventId reject
   // + eventId boundary + task-id reject + task-id boundary
-  // + key reject + key boundary lines; every value is a
-  // pinned literal, so no normalization is needed.
-  assert.equal(segA.length, 9);
+  // + key reject + key boundary + evidence reject + evidence
+  // boundary + payoutRef reject + payoutRef boundary lines;
+  // every value is a pinned literal, so no normalization is
+  // needed.
+  assert.equal(segA.length, 13);
   assert.deepEqual(segA, segment(b.lines));
   assert.equal(a.limitActorError, b.limitActorError);
   assert.equal(a.limitEventIdError, b.limitEventIdError);
   assert.equal(a.limitTaskIdError, b.limitTaskIdError);
   assert.equal(a.limitIdempotencyError, b.limitIdempotencyError);
+  assert.equal(a.limitEvidenceError, b.limitEvidenceError);
+  assert.equal(a.limitPayoutRefError, b.limitPayoutRefError);
   assert.equal(
     a.limitEventIdWebhook.signature,
     b.limitEventIdWebhook.signature,
@@ -13329,7 +13381,7 @@ test("demo shows the exact-payout gate segment in-process: an underpayment is re
   assert.ok(
     headerAt >
       text.indexOf(
-        "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):",
+        "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):",
       ),
     "exact-payout gate segment must follow the caller string length-limit segment",
   );

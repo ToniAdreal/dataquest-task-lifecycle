@@ -717,12 +717,14 @@
  * the stub's two calls in order, and the ledger's
  * pending and dead-letter snapshots after each run,
  * the caller string length-limit segment's
- * four guard probes — overlong dispatch actor, webhook
- * `eventId`, task id and dispatch `idempotencyKey`
- * rejections with their verbatim errors and zero-residue
- * states, each paired with its exactly-at-the-cap
- * acceptance (the boundary key's same-key retry still
- * dedupes), the exact-payout gate segment's gate-on task
+ * six guard probes — overlong dispatch actor, webhook
+ * `eventId`, task id, dispatch `idempotencyKey`, dispatch
+ * `payoutRef` and arbitration `evidence` rejections with
+ * their verbatim errors and zero-residue states, each
+ * paired with its exactly-at-the-cap acceptance (the
+ * boundary key's same-key retry still dedupes, the
+ * at-cap evidence ruling lands APPROVED and the at-cap
+ * payoutRef settles PAID), the exact-payout gate segment's gate-on task
  * with its refused underpayment (verbatim mismatch error,
  * state and history untouched), its exact settlement with
  * the `remainingOwed()` balance falling to zero, and its
@@ -830,9 +832,11 @@ import {
   isTerminal,
   MAX_ACTOR_LENGTH,
   MAX_EVENT_ID_LENGTH,
+  MAX_EVIDENCE_LENGTH,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   MAX_NOTE_LENGTH,
   MAX_OUTBOX_ERROR_LENGTH,
+  MAX_PAYOUT_REF_LENGTH,
   MAX_TASK_ID_LENGTH,
   mismatchedPayouts,
   nextSlaDeadline,
@@ -1238,18 +1242,25 @@ export const DEMO_OUTBOX_LONG_ERROR = "E".repeat(1500);
 export const DEMO_OUTBOX_ERROR_MARKER = "…[truncated]";
 
 /**
- * Caller string length-limit segment (backlog #1068) — the
- * guard family the demo closes with: the dispatch actor
- * probe task and the dispatch idempotencyKey probe task,
- * plus the fixed `at` for the boundary webhook `eventId`
+ * Caller string length-limit segment (backlog #1068,
+ * extended #1693) — the guard family the demo closes
+ * with: the dispatch actor probe task, the dispatch
+ * idempotencyKey probe task, the arbitration evidence
+ * probe task (driven to DISPUTED) and the dispatch
+ * payoutRef probe task (driven to PAYOUT_PENDING), plus
+ * the fixed `at` for the boundary webhook `eventId`
  * probe (built over the main task, which is PAID by then).
  * The overlong / exactly-at-the-cap strings themselves are
- * `"a" | "e" | "t" | "k"` repeated to `MAX_*_LENGTH + 1` /
- * `MAX_*_LENGTH` inside the segment — fixed literals, no
- * randomness, no wall clock.
+ * `"a" | "e" | "t" | "k" | "v" | "r"` repeated to
+ * `MAX_*_LENGTH + 1` / `MAX_*_LENGTH` inside the segment —
+ * fixed literals, no randomness, no wall clock. The
+ * evidence cap is 32,768 characters; the other five caps
+ * are 256.
  */
 export const DEMO_LIMIT_ACTOR_TASK_ID = "DEMO-097";
 export const DEMO_LIMIT_IDEMPOTENCY_TASK_ID = "DEMO-098";
+export const DEMO_LIMIT_EVIDENCE_TASK_ID = "DEMO-128";
+export const DEMO_LIMIT_PAYOUT_REF_TASK_ID = "DEMO-129";
 export const DEMO_LIMIT_EVENT_ID_NOW = "2026-03-27T10:00:00.000Z";
 
 /**
@@ -2631,6 +2642,22 @@ export interface DemoResult {
   limitIdempotencyDuplicateReturn: TaskState;
   /** DEMO-098's history length after the duplicate (1). */
   limitIdempotencyHistoryLengthAfterDuplicate: number;
+  /** Task for the length-limit segment's evidence probe (DEMO-128, APPROVED after the at-cap ruling). */
+  limitEvidenceTask: TaskLifecycle;
+  /** Error from DEMO-128's 32769-character evidence ruling ("" if accepted). */
+  limitEvidenceError: string;
+  /** DEMO-128's state right after the rejection (DISPUTED). */
+  limitEvidenceStateAfterReject: TaskState;
+  /** DEMO-128's history length right after the rejection (7). */
+  limitEvidenceHistoryLengthAfterReject: number;
+  /** Task for the length-limit segment's payoutRef probe (DEMO-129, PAID after the at-cap settlement). */
+  limitPayoutRefTask: TaskLifecycle;
+  /** Error from DEMO-129's 257-character payoutRef settlement ("" if accepted). */
+  limitPayoutRefError: string;
+  /** DEMO-129's state right after the rejection (PAYOUT_PENDING). */
+  limitPayoutRefStateAfterReject: TaskState;
+  /** DEMO-129's history length right after the rejection (7). */
+  limitPayoutRefHistoryLengthAfterReject: number;
   /** Task for the exact-payout gate segment (DEMO-111, `requireExactPayout: true`). */
   exactPayoutTask: TaskLifecycle;
   /** Error from DEMO-111's underpaid PAYOUT_COMPLETE ("" if accepted). */
@@ -12226,13 +12253,15 @@ export async function runDemo(): Promise<DemoResult> {
     `  dry run rehearsal on event ${DEMO_OUTBOX_RETRY_DRYRUN_EVENT_ID}: 1 pending pair, wouldRetry 1 — attempted 0, acknowledged 0, ledger unchanged (pending 1, attempts 1)`,
   );
 
-  // Caller string length limits (closing, backlog #1068): the
-  // guard family landed in the library one item at a time
-  // (#1057 dispatch actor, #1060 webhook eventId, #1062 task
-  // id, #1065 dispatch idempotencyKey — each capped at 256
-  // characters, never truncated), but a reader running
-  // `npm run demo` never saw any of them fire. This segment
-  // makes all four visible in one place, each as a rejection
+  // Caller string length limits (closing, backlog #1068,
+  // extended #1693): the guard family landed in the library
+  // one item at a time (#1057 dispatch actor, #1060 webhook
+  // eventId, #1062 task id, #1065 dispatch idempotencyKey,
+  // dispatch payoutRef — each capped at 256 characters — and
+  // arbitration evidence capped at 32,768, never truncated),
+  // but a reader running `npm run demo` never saw the last
+  // two fire. This segment makes all six visible in one
+  // place, each as a rejection
   // plus its exactly-at-the-cap acceptance, with the
   // rejection's verbatim error asserted here and printed,
   // and the zero-residue state asserted beside it:
@@ -12254,7 +12283,19 @@ export async function runDemo(): Promise<DemoResult> {
   //     still reports the length error, not a no-op — and the
   //     same PUBLISH with a 256-character key lands, whose
   //     same-key retry is a no-op (OPEN, history still 1):
-  //     the boundary key still dedupes. Every string is a
+  //     the boundary key still dedupes.
+  //   evidence: DEMO-128 is driven to DISPUTED (7 entries);
+  //     its ARBITRATE_APPROVE with 32,769-character evidence
+  //     is refused (DISPUTED, 7 entries); with exactly
+  //     32,768 characters it lands APPROVED (8 entries) with
+  //     the evidence recorded verbatim (only its length is
+  //     printed).
+  //   payoutRef: DEMO-129 is driven to PAYOUT_PENDING (7
+  //     entries); its PAYOUT_COMPLETE with a 257-character
+  //     payoutRef is refused (PAYOUT_PENDING, 7 entries);
+  //     with exactly 256 characters it settles PAID (8
+  //     entries) with the ref recorded verbatim. Every
+  //     string is a
   //     fixed literal or a repeat of one, every timestamp
   //     fixed; zero network, zero randomness, no wall clock.
   const limitOverlongActor = "a".repeat(MAX_ACTOR_LENGTH + 1);
@@ -12353,6 +12394,82 @@ export async function runDemo(): Promise<DemoResult> {
   );
   const limitIdempotencyHistoryLengthAfterDuplicate =
     limitIdempotencyTask.history.length;
+  const limitOverlongEvidence = "v".repeat(MAX_EVIDENCE_LENGTH + 1);
+  const limitBoundaryEvidence = "v".repeat(MAX_EVIDENCE_LENGTH);
+  const limitEvidenceTask = new TaskLifecycle(DEMO_LIMIT_EVIDENCE_TASK_ID);
+  for (const [event, actor] of [
+    ["PUBLISH", "researcher"],
+    ["ACCEPT", "contributor"],
+    ["START_CAPTURE", "contributor"],
+    ["SUBMIT", "contributor"],
+    ["BEGIN_REVIEW", "reviewer"],
+    ["REJECT", "reviewer"],
+    ["DISPUTE", "contributor"],
+  ] as const) {
+    limitEvidenceTask.dispatch(event, {
+      actor,
+      at: "2026-04-01T09:00:00.000Z",
+    });
+  }
+  let limitEvidenceError = "";
+  try {
+    limitEvidenceTask.dispatch("ARBITRATE_APPROVE", {
+      actor: "moderator",
+      at: "2026-04-01T09:00:00.000Z",
+      evidence: limitOverlongEvidence,
+    });
+  } catch (error) {
+    limitEvidenceError =
+      error instanceof Error ? error.message : String(error);
+  }
+  const limitEvidenceStateAfterReject = limitEvidenceTask.state;
+  const limitEvidenceHistoryLengthAfterReject =
+    limitEvidenceTask.history.length;
+  limitEvidenceTask.dispatch("ARBITRATE_APPROVE", {
+    actor: "moderator",
+    at: "2026-04-01T09:00:00.000Z",
+    evidence: limitBoundaryEvidence,
+  });
+  const limitOverlongPayoutRef = "r".repeat(MAX_PAYOUT_REF_LENGTH + 1);
+  const limitBoundaryPayoutRef = "r".repeat(MAX_PAYOUT_REF_LENGTH);
+  const limitPayoutRefTask = new TaskLifecycle(
+    DEMO_LIMIT_PAYOUT_REF_TASK_ID,
+  );
+  for (const [event, actor] of [
+    ["PUBLISH", "researcher"],
+    ["ACCEPT", "contributor"],
+    ["START_CAPTURE", "contributor"],
+    ["SUBMIT", "contributor"],
+    ["BEGIN_REVIEW", "reviewer"],
+    ["APPROVE", "reviewer"],
+    ["REQUEST_PAYOUT", "contributor"],
+  ] as const) {
+    limitPayoutRefTask.dispatch(event, {
+      actor,
+      at: "2026-04-01T09:00:00.000Z",
+    });
+  }
+  let limitPayoutRefError = "";
+  try {
+    limitPayoutRefTask.dispatch("PAYOUT_COMPLETE", {
+      actor: "system",
+      at: "2026-04-01T09:00:00.000Z",
+      payoutRef: limitOverlongPayoutRef,
+      payoutAmount: 100,
+    });
+  } catch (error) {
+    limitPayoutRefError =
+      error instanceof Error ? error.message : String(error);
+  }
+  const limitPayoutRefStateAfterReject = limitPayoutRefTask.state;
+  const limitPayoutRefHistoryLengthAfterReject =
+    limitPayoutRefTask.history.length;
+  limitPayoutRefTask.dispatch("PAYOUT_COMPLETE", {
+    actor: "system",
+    at: "2026-04-01T09:00:00.000Z",
+    payoutRef: limitBoundaryPayoutRef,
+    payoutAmount: 100,
+  });
   if (
     limitActorError !==
       `invalid dispatch options: actor must be at most ${MAX_ACTOR_LENGTH} characters, got ${MAX_ACTOR_LENGTH + 1}` ||
@@ -12376,15 +12493,29 @@ export async function runDemo(): Promise<DemoResult> {
     limitIdempotencyStateAfterReject !== "DRAFT" ||
     limitIdempotencyHistoryLengthAfterReject !== 0 ||
     limitIdempotencyDuplicateReturn !== "OPEN" ||
-    limitIdempotencyHistoryLengthAfterDuplicate !== 1
+    limitIdempotencyHistoryLengthAfterDuplicate !== 1 ||
+    limitEvidenceError !==
+      `invalid dispatch options: evidence must be at most ${MAX_EVIDENCE_LENGTH} characters, got ${MAX_EVIDENCE_LENGTH + 1}` ||
+    limitEvidenceStateAfterReject !== "DISPUTED" ||
+    limitEvidenceHistoryLengthAfterReject !== 7 ||
+    limitEvidenceTask.state !== "APPROVED" ||
+    limitEvidenceTask.history.length !== 8 ||
+    limitEvidenceTask.history[7]?.evidence !== limitBoundaryEvidence ||
+    limitPayoutRefError !==
+      `invalid dispatch options: payoutRef must be at most ${MAX_PAYOUT_REF_LENGTH} characters, got ${MAX_PAYOUT_REF_LENGTH + 1}` ||
+    limitPayoutRefStateAfterReject !== "PAYOUT_PENDING" ||
+    limitPayoutRefHistoryLengthAfterReject !== 7 ||
+    limitPayoutRefTask.state !== "PAID" ||
+    limitPayoutRefTask.history.length !== 8 ||
+    limitPayoutRefTask.history[7]?.payoutRef !== limitBoundaryPayoutRef
   ) {
     throw new Error(
-      "demo fixture broken: caller string length limits do not have the pinned shape (DEMO-097 257-character actor rejected verbatim with DRAFT / 0 history, 256-character actor lands OPEN / 1 entry; 257-character webhook eventId rejected verbatim and the 256-character one builds and verifies; 257-character task id rejected verbatim and the 256-character one constructs DRAFT; DEMO-098 257-character idempotencyKey rejected verbatim before the dedupe lookup — re-presenting it still reports the length error — and the 256-character key lands with its same-key retry a no-op at OPEN / 1 entry)",
+      "demo fixture broken: caller string length limits do not have the pinned shape (DEMO-097 257-character actor rejected verbatim with DRAFT / 0 history, 256-character actor lands OPEN / 1 entry; 257-character webhook eventId rejected verbatim and the 256-character one builds and verifies; 257-character task id rejected verbatim and the 256-character one constructs DRAFT; DEMO-098 257-character idempotencyKey rejected verbatim before the dedupe lookup — re-presenting it still reports the length error — and the 256-character key lands with its same-key retry a no-op at OPEN / 1 entry; DEMO-128 32769-character evidence rejected verbatim with DISPUTED / 7 history, 32768-character evidence lands APPROVED / 8 entries verbatim; DEMO-129 257-character payoutRef rejected verbatim with PAYOUT_PENDING / 7 history, 256-character payoutRef settles PAID / 8 entries verbatim)",
     );
   }
   lines.push(
     "",
-    "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey — each capped at 256 characters, never truncated):",
+    "Caller string length limits (dispatch actor, webhook eventId, task id, dispatch idempotencyKey, dispatch payoutRef — each capped at 256 characters — and arbitration evidence capped at 32768 characters, never truncated):",
     `  ${DEMO_LIMIT_ACTOR_TASK_ID}: actor of 257 characters rejected — ${limitActorError} (state DRAFT, history 0)`,
     `  ${DEMO_LIMIT_ACTOR_TASK_ID}: actor of exactly 256 characters accepted verbatim — PUBLISH lands, state OPEN, history 1`,
     `  buildPayoutWebhook: eventId of 257 characters rejected — ${limitEventIdError} (the main task is untouched)`,
@@ -12393,6 +12524,10 @@ export async function runDemo(): Promise<DemoResult> {
     "  constructor: task id of exactly 256 characters accepted verbatim — state DRAFT, history 0",
     `  ${DEMO_LIMIT_IDEMPOTENCY_TASK_ID}: idempotencyKey of 257 characters rejected — ${limitIdempotencyError} (state DRAFT, history 0, key unconsumed)`,
     `  ${DEMO_LIMIT_IDEMPOTENCY_TASK_ID}: idempotencyKey of exactly 256 characters accepted — PUBLISH lands, and the same-key retry is a no-op (state OPEN, history 1)`,
+    `  ${DEMO_LIMIT_EVIDENCE_TASK_ID}: evidence of 32769 characters rejected — ${limitEvidenceError} (state DISPUTED, history 7)`,
+    `  ${DEMO_LIMIT_EVIDENCE_TASK_ID}: evidence of exactly 32768 characters accepted verbatim — ARBITRATE_APPROVE lands, state APPROVED, history 8`,
+    `  ${DEMO_LIMIT_PAYOUT_REF_TASK_ID}: payoutRef of 257 characters rejected — ${limitPayoutRefError} (state PAYOUT_PENDING, history 7)`,
+    `  ${DEMO_LIMIT_PAYOUT_REF_TASK_ID}: payoutRef of exactly 256 characters accepted verbatim — PAYOUT_COMPLETE lands, state PAID, history 8`,
   );
 
   // Exact-payout gate segment (closing, backlog #1486): the
@@ -13623,7 +13758,7 @@ export async function runDemo(): Promise<DemoResult> {
     `  totalRemainingOwed(tasks) -> ${batchOwedTotal} minor units (0 + 1000 + 15000 - 2000 + 0 + 0; the overpayment offsets, unobservable balances contribute 0)`,
   );
 
-  return { task, historyChainVerified, tamperedChainVerified, tamperedPayoutAmount, overdueTask, overdueFound, disputeTask, webhook, webhookVerified, ed25519Webhook, ed25519WebhookVerified, ed25519WebhookTamperedVerified, ed25519WebhookWrongKeyIdVerified, dedupeFirst, dedupeRedelivery, dedupeAfterTtl, dedupeProbeHasUnseen, dedupeProbeFirst, dedupeProbeStatsAfterRecord, dedupeProbeHasSeen, dedupeProbeStatsAfterHas, dedupeProbeHasAgain, dedupeProbeHasExpired, batchResults, batchVerified, fanoutResult, fanoutCalls, singleDeliveryEndpoint, singleDeliveryResult, singleDeliveryCalls, singleDeliveryBodyVerifies, onErrorTask, onErrorReports, onErrorProbeTask, dedupeSnapshotSource, dedupeSnapshotFirst, dedupeSnapshotDuplicate, dedupeSnapshot, dedupeSnapshotRestored, dedupeSnapshotStatsAfterRestore, dedupeSnapshotRestoredSeen, dedupeSnapshotRestoredUnseen, dedupeSnapshotTamperedError, dedupeSignedSnapshotSource, dedupeSignedSnapshotFirst, dedupeSignedSnapshotDuplicate, dedupeSignedSnapshot, dedupeSignedSnapshotTamperedError, dedupeSignedSnapshotRestored, dedupeSignedSnapshotStatsAfterRestore, dedupeSignedSnapshotHasSeen, dedupeSignedSnapshotHasUnseen, dedupeSignedSnapshotStatsAfterHas, dedupeSignedSnapshotRestoredSeen, dedupeSignedSnapshotRestoredUnseen, dedupeStatsDedupe, dedupeStatsOutcomes, dedupeStatsSnapshots, dedupeStatsAfterMutation, dedupeClearDedupe, dedupeClearEventId, dedupeClearOutcomes, dedupeClearStatsBefore, dedupeClearStatsAfterClear, dedupeClearStatsAfterReRecord, retryAfterDeliveryEndpoint, retryAfterDeliveryResult, retryAfterDeliveryCalls, retryAfterDeliverySleeps, retryAfterDeliveryBodyVerifies, rotationNewWebhook, rotationOldWebhook, rotationNewUnderRotation, rotationOldUnderRotation, rotationNewUnderOldOnly, rotationUnderUnrelatedList, rotationBothError, abortDeliveryEndpoint, abortPreResult, abortPreFetchCalls, abortWaitResult, abortWaitFetchCalls, abortWaitSleeps, freshnessWebhook, freshnessMaxAgeMs, freshnessMaxFutureSkewMs, freshnessWithinWindow, freshnessAtBoundary, freshnessBeyondWindow, freshnessBeyondWindowSignatureOnly, freshnessFutureBeyondSkew, requireEventIdWebhook, requireEventIdKeyedWithGate, requireEventIdKeyedWithoutGate, requireEventIdKeylessWithGate, requireEventIdKeylessWithoutGate, strictWebhook, strictFresh, strictStale, strictStaleSignatureOnly, strictKeyless, requirePayoutRefTask, requirePayoutRefError, requirePayoutRefStateAfterReject, requirePayoutRefHistoryLengthAfterReject, requirePayoutRefPayoutRef, requirePayoutRefDefaultTask, requirePayoutAmountDefaultTask, requirePayoutAmountTask, requirePayoutAmountError, requirePayoutAmountStateAfterReject, requirePayoutAmountHistoryLengthAfterReject, requirePayoutAmountPayoutAmount, requirePayoutAmountRestoredTask, requirePayoutAmountRestoredError, requireActorDefaultTask, requireActorTask, requireActorError, requireActorStateAfterReject, requireActorHistoryLengthAfterReject, requireActorRestoredTask, requireActorRestoredError, requireActorRestoredStateAfterReject, requireActorRestoredHistoryLengthAfterReject, idempotencyTask, idempotencyPublishKey, idempotencyDuplicateReturn, idempotencyHistoryLengthAfterDuplicate, idempotencyNotificationEvents, idempotencyCrossEventError, idempotencyStaleReturn, idempotencyHistoryLengthAfterRetries, idempotencyRetryTask, idempotencyFailedError, idempotencyRetryKey, auditSecretTask, auditSecretVerified, auditSecretWrongVerified, auditSecretTamperedVerified, auditSecretUnkeyedVerified, rolePolicyTask, rolePolicy: DEMO_ROLE_POLICY, rolePolicyPublishUnauthorizedError, rolePolicyPublishMissingActorError, rolePolicyStateAfterPublishRejects, rolePolicyHistoryLengthAfterPublishRejects, rolePolicyArbitrateUnauthorizedError, rolePolicyArbitrateMissingActorError, rolePolicyStateAfterArbitrateRejects, rolePolicyHistoryLengthAfterArbitrateRejects, rolePolicyDefaultTask, seededIdempotencyTask, seededIdempotencyKeys: DEMO_SEEDED_IDEMPOTENCY_KEYS, seededIdempotencySnapshotKeysAfterSeed, seededIdempotencyNoopReturn, seededIdempotencyStateAfterNoop, seededIdempotencyHistoryLengthAfterNoop, seededIdempotencyNotificationCountAfterNoop, seededIdempotencyNotificationEvents, seededIdempotencySnapshotKeysAfterFreshKeys, seededIdempotencyEmptySeedError, seededIdempotencyDefaultTask, seededIdempotencyDefaultSnapshotKeys, timeoutDeliveryEndpoint, timeoutDeliveryTimeoutMs, timeoutDeliveryResult, timeoutDeliveryFetchCalls, timeoutDeliveryInvalidError, timeoutDeliveryInvalidFetchCalls, timeoutDeliveryLooseResult, timeoutDeliveryLooseFetchCalls, fanoutTimeoutCallTimeoutMs, fanoutTimeoutOverrideMs, fanoutTimeoutResult, fanoutTimeoutHangFetchCalls, fanoutTimeoutFastFetchCalls, fanoutTimeoutInvalidResult, fanoutTimeoutInvalidFetchCalls, fanoutTimeoutPlainResult, fanoutLimitsMaxEndpoints, fanoutLimitsOverallDeadlineMs, fanoutLimitsOverCapError, fanoutLimitsOverCapFetchCalls, fanoutLimitsDeadlineResult, fanoutLimitsDeadlineFetchCalls, fanoutConcurrencyMaxConcurrency, fanoutConcurrencyPeak, fanoutConcurrencyResult, fanoutConcurrencyFetchCalls, fanoutConcurrencyCallOrder, fanoutSerialPeak, fanoutSerialResult, fanoutSerialFetchCalls, fanoutSerialCallOrder, expectedSeqTask, expectedSeqGuardedReturn, expectedSeqConflictTask, expectedSeqConflictError, expectedSeqConflictStateAfter, expectedSeqConflictHistoryLengthAfter, expectedSeqEmptyTask, expectedSeqEmptyReturn, expectedSeqIllegalTask, expectedSeqNegativeError, expectedSeqFractionError, expectedSeqUnguardedTask, expectedSeqUnguardedReturn, settlementGuardTask, settlementGuardConflictError, settlementGuardStateAfterConflict, settlementGuardHistoryLengthAfterConflict, settlementGuardWebhookRefusalError, settlementGuardPaidReturn, settlementGuardKey, settlementGuardWebhook, settlementGuardWebhookVerified, settlementGuardRepeatReturn, settlementGuardHistoryLengthAfterRepeat, patrolTasks, patrolStaleSelected, patrolStaleActionResults, patrolStaleNotifiedIds, patrolStaleConfigError, constructorGuardChecks, constructorGuardTask, historyImmutabilityChecks, retryAfterParsed, unreconciledTask, mismatchedTask, refNoAmountTask, quotedRejectedTask, unreconciledFound, mismatchedFound, settlementCompleteVerdicts, totalPaid, totalQuoted: totalQuotedValue, formatMinorUnitsCases, formatMinorUnitsTotal, minorUnitsConversion: { major: totalPaid, minor: minorUnitsMinor, roundTrip: minorUnitsRoundTrip }, minorUnitsFractionalError, parseMinorUnitsCases, parseMinorUnitsTotal, parseMinorUnitsQuotedTotal, parseMinorUnitsRejected, settlementSummaryBefore, settlementSummaryAfter, settlementSummaryDiff, settlementSummaryCorrectedTask, settlementSummaryRenderedBefore, settlementSummaryRenderedAfter, settlementSummaryCsv, settlementSummaryJson, settlementSummaryCsvRoundTrip, settlementSummaryCsvReRendered, settlementSummaryJsonRoundTrip, settlementSummaryJsonReRendered, settlementSummaryRejectedCsvError, subscriptionTask, subscriptionNotifications, subscriptionMatchesHistory, subscriptionCountAfterUnsubscribe, listenerCountTask, listenerCountTimeline, listenerCountKept, listenerCountDropped, staleDwellTasks, staleFound, staleExpiredFound, approachingTasks, approachingFound, approachingOverdueFound, nextSlaTasks, nextSlaNext, nextSlaTieTasks, nextSlaTieNext, nextTaskNext, actorFilterTasks, actorFilterModerator, actorFilterContributor, actorFilterOpenState, eventFilterTasks, eventFilterDisputed, eventFilterResubmitted, eventFilterExpired, combinedFilterTasks, combinedFilterReviewedRejected, combinedFilterReviewed, payoutRefTasks, payoutRefFound, payoutRefOtherFound, visitBudgetTask, visitBudgetCap: VISIT_BUDGET_CAP, visitBudgetError, visitBudgetStateAfterReject, visitBudgetHistoryLengthAfterReject, visitBudgetDefaultTask, visitBudgetDefaultResubmitRounds, remainingBudgetTask, remainingBudgetInitial, remainingBudgetInRejected, remainingBudgetAfterResubmit, remainingBudgetResubmitError, remainingBudgetStateAfterResubmitReject, remainingBudgetHistoryLengthAfterResubmitReject, remainingBudgetAfterDispute, remainingBudgetDisputeError, remainingBudgetStateAfterDisputeReject, remainingBudgetHistoryLengthAfterDisputeReject, remainingBudgetDefaultTask, remainingBudgetDefaultReadings, budgetUsedTask, budgetUsedInitial, budgetUsedInRejected, budgetUsedAfterResubmit, budgetUsedAfterResubmitRemaining, budgetUsedAfterDispute, budgetUsedDefaultTask, budgetUsedDefaultInitial, budgetUsedDefaultReadings, staleActionTasks, staleActionResults, expireExecutionTasks, expireExecutionFound, expireExecutionResults, expireExecutionEntryRefs, stuckBatchTasks, stuckBatchOverdue, stuckBatchStuck, stuckBatchExpirable, stuckBatchPartitionHolds, ndjsonText, replayedTask, replayDerivedState, stateAtTask, stateAtBeforeFirst, stateAtAtPublish, stateAtBetweenAcceptAndCapture, stateAtAtCapture, stateAtAfterCapture, stateAtFromHistoryAtCapture, stateAtInvalidError, allowedEventsByState, mainTaskAllowedEvents, parsedHistoryEntries, parsedHistoryMatchesMainPrefix, parsedHistoryInvalidRejected, parsedHistoryInvalidError, transitionTableJsonText, transitionTableEdges, stateDiagramText, stateDiagramEdgeCount, readmeDiagramInSync: readmeDiagramInSyncValue, snapshotJsonText, snapshotBytes, restoredTask, snapshotResubmitUsed, payoutMismatchDetail, payoutMismatchSettled, snapshotVersion, snapshotVersionFutureError, snapshotVersionRestoredState, noteLimitTask, noteLengthLimit, noteLimitBoundaryLength, noteLimitOverLength, noteLimitError, noteLimitStateAfter, noteLimitHistoryLengthAfter, overdueStandaloneTask, overdueStandaloneNoDeadlineTask, overdueStandaloneTerminalTask, overdueStandaloneDeadline, overdueStandaloneVerdicts, terminalByState, terminalStates, noOutEdgeStates, slaClearTask, slaClearDeadline, slaClearOtherDeadlines, slaClearOverdueBefore, slaClearOverdueAfterStateClear, slaClearAcceptedAfterStateClear, slaClearOthersAfterStateClear, slaClearAfterAllClear, idempotencyHeaderTask, idempotencyHeaderWebhook, idempotencyHeaderEventId, idempotencyHeaderFirst, idempotencyHeaderRetry, idempotencyHeaderCalls, idempotencyHeaderFirstResult, idempotencyHeaderRetryResult, idempotencyHeaderBodyVerifies, eventIdHeaderTask, eventIdHeaderWebhook, eventIdHeaderEventId, eventIdHeaderFirst, eventIdHeaderRetry, eventIdHeaderIdempotencyFirst, eventIdHeaderIdempotencyRetry, eventIdHeaderCalls, eventIdHeaderFirstResult, eventIdHeaderRetryResult, eventIdHeaderBodyVerifies, jitterTask, jitterWebhook, jitterEventId, jitterResult, jitterSleeps, jitterCalls, exactResult, exactSleeps, exactCalls, hintResult, hintSleeps, hintCalls, jitterBodyVerifies, watchdogReminderTasks, watchdogReminderSelected, watchdogReminderResults, watchdogReminderNotifiedIds, reconcileTasks, reconcileLedger, reconcileMatched, reconcileTaskOnly, reconcileLedgerOnly, reconcileAmountMismatch, reconcileUnreconciled, snapshotDiffTask, snapshotDiff, snapshotDiffIdentical, payoutAgingTasks, payoutAging: payoutAgingResult, outbox, outboxPendingAfterTwo, outboxDeadAfterTwo, outboxPendingAfterThree, outboxDeadAfterThree, outboxDeadWebhook, outboxRecoveredWebhook, outboxRecoveredDelivery, outboxDeadFetchCalls: outboxDeadCalls.length, outboxRecoveredFetchCalls: outboxRecoveredCalls.length, outboxPendingFinal, outboxDeadFinal, outboxRedriveDeadBefore, outboxRedrivePendingAfter, outboxRedriveDeadAfter, outboxRedrivePendingError, outboxRedriveDelivery, outboxRedriveFetchCalls: outboxRedriveCalls.length, outboxPendingAfterRedrive, outboxDeadAfterRedrive, outboxRetryOutbox, outboxRetrySummary, outboxRetryDeliverCalls, outboxRetryPendingAfterLive, outboxRetryDeadAfterLive, outboxRetryDryRunSummary, outboxRetryDryRunPendingAfter, outboxErrorTruncation, limitActorTask, limitActorError, limitActorStateAfterReject, limitActorHistoryLengthAfterReject, limitActorBoundaryState, limitActorBoundaryHistoryLength, limitEventIdError, limitEventIdWebhook, limitEventIdVerified, limitTaskIdError, limitTaskIdBoundaryTask, limitIdempotencyTask, limitIdempotencyError, limitIdempotencyStateAfterReject, limitIdempotencyHistoryLengthAfterReject, limitIdempotencyDuplicateReturn, limitIdempotencyHistoryLengthAfterDuplicate, exactPayoutTask, exactPayoutMismatchError, exactPayoutStateAfterReject, exactPayoutHistoryLengthAfterReject, exactPayoutOwedBefore, exactPayoutOwedAfterReject, exactPayoutOwedAfterExact, exactPayoutComplete, exactPayoutCompleteExact, exactPayoutDefaultTask, exactPayoutDefaultOwed, exactPayoutDefaultComplete, exactPayoutDefaultCompleteExact, partialPayoutTask, partialPayoutOwedBefore, partialPayoutOwedAfterFirst, partialPayoutOwedAfterSecond, partialPayoutCompleteAfterSecond, partialPayoutOwedAfterClose, partialPayoutReport, partialPayoutComplete, partialPayoutCompleteExact, payoutCapTask, payoutCap: DEMO_PAYOUT_CAP, payoutCapBelowAmount: DEMO_PAYOUT_CAP_BELOW, payoutCapRejectTask, payoutCapRejectError, payoutCapStateAfterReject, payoutCapHistoryLengthAfterReject, payoutCapBoundaryAmount: DEMO_PAYOUT_CAP, arbitrationEvidenceTask, arbitrationEvidenceMissingError, arbitrationEvidenceStateAfterReject, arbitrationEvidenceHistoryLengthAfterReject, arbitrationEvidenceRecorded, arbitrationEvidenceOtherEventTask, arbitrationEvidenceOtherEventError, arbitrationEvidenceOtherEventStateAfterReject, arbitrationEvidenceOtherEventHistoryLengthAfterReject, signedQuorumTask, signedQuorumEnvelope, signedQuorumRestored, signedQuorumTamperedError, signedQuorumDiff, arbitrationSplitTask, arbitrationSplitSettlement, reportTransportTask, reportTransportBefore, reportTransportJson, reportTransportParsed, reportTransportReRendered, reportTransportAfter, reportTransportDiff, reportTransportBatch, reportTransportNdjson, reportTransportImported, reportTransportReExported, restoreQuorumSnapshot, restoreQuorumRestored, restoreQuorumReadings, restoreQuorumMismatchError, reportCsvTask, reportCsvReport, reportCsvText, reportCsvParsed, reportCsvReRendered, batchOwedTasks, batchOwedReadings, batchOwedTotal, lines };
+  return { task, historyChainVerified, tamperedChainVerified, tamperedPayoutAmount, overdueTask, overdueFound, disputeTask, webhook, webhookVerified, ed25519Webhook, ed25519WebhookVerified, ed25519WebhookTamperedVerified, ed25519WebhookWrongKeyIdVerified, dedupeFirst, dedupeRedelivery, dedupeAfterTtl, dedupeProbeHasUnseen, dedupeProbeFirst, dedupeProbeStatsAfterRecord, dedupeProbeHasSeen, dedupeProbeStatsAfterHas, dedupeProbeHasAgain, dedupeProbeHasExpired, batchResults, batchVerified, fanoutResult, fanoutCalls, singleDeliveryEndpoint, singleDeliveryResult, singleDeliveryCalls, singleDeliveryBodyVerifies, onErrorTask, onErrorReports, onErrorProbeTask, dedupeSnapshotSource, dedupeSnapshotFirst, dedupeSnapshotDuplicate, dedupeSnapshot, dedupeSnapshotRestored, dedupeSnapshotStatsAfterRestore, dedupeSnapshotRestoredSeen, dedupeSnapshotRestoredUnseen, dedupeSnapshotTamperedError, dedupeSignedSnapshotSource, dedupeSignedSnapshotFirst, dedupeSignedSnapshotDuplicate, dedupeSignedSnapshot, dedupeSignedSnapshotTamperedError, dedupeSignedSnapshotRestored, dedupeSignedSnapshotStatsAfterRestore, dedupeSignedSnapshotHasSeen, dedupeSignedSnapshotHasUnseen, dedupeSignedSnapshotStatsAfterHas, dedupeSignedSnapshotRestoredSeen, dedupeSignedSnapshotRestoredUnseen, dedupeStatsDedupe, dedupeStatsOutcomes, dedupeStatsSnapshots, dedupeStatsAfterMutation, dedupeClearDedupe, dedupeClearEventId, dedupeClearOutcomes, dedupeClearStatsBefore, dedupeClearStatsAfterClear, dedupeClearStatsAfterReRecord, retryAfterDeliveryEndpoint, retryAfterDeliveryResult, retryAfterDeliveryCalls, retryAfterDeliverySleeps, retryAfterDeliveryBodyVerifies, rotationNewWebhook, rotationOldWebhook, rotationNewUnderRotation, rotationOldUnderRotation, rotationNewUnderOldOnly, rotationUnderUnrelatedList, rotationBothError, abortDeliveryEndpoint, abortPreResult, abortPreFetchCalls, abortWaitResult, abortWaitFetchCalls, abortWaitSleeps, freshnessWebhook, freshnessMaxAgeMs, freshnessMaxFutureSkewMs, freshnessWithinWindow, freshnessAtBoundary, freshnessBeyondWindow, freshnessBeyondWindowSignatureOnly, freshnessFutureBeyondSkew, requireEventIdWebhook, requireEventIdKeyedWithGate, requireEventIdKeyedWithoutGate, requireEventIdKeylessWithGate, requireEventIdKeylessWithoutGate, strictWebhook, strictFresh, strictStale, strictStaleSignatureOnly, strictKeyless, requirePayoutRefTask, requirePayoutRefError, requirePayoutRefStateAfterReject, requirePayoutRefHistoryLengthAfterReject, requirePayoutRefPayoutRef, requirePayoutRefDefaultTask, requirePayoutAmountDefaultTask, requirePayoutAmountTask, requirePayoutAmountError, requirePayoutAmountStateAfterReject, requirePayoutAmountHistoryLengthAfterReject, requirePayoutAmountPayoutAmount, requirePayoutAmountRestoredTask, requirePayoutAmountRestoredError, requireActorDefaultTask, requireActorTask, requireActorError, requireActorStateAfterReject, requireActorHistoryLengthAfterReject, requireActorRestoredTask, requireActorRestoredError, requireActorRestoredStateAfterReject, requireActorRestoredHistoryLengthAfterReject, idempotencyTask, idempotencyPublishKey, idempotencyDuplicateReturn, idempotencyHistoryLengthAfterDuplicate, idempotencyNotificationEvents, idempotencyCrossEventError, idempotencyStaleReturn, idempotencyHistoryLengthAfterRetries, idempotencyRetryTask, idempotencyFailedError, idempotencyRetryKey, auditSecretTask, auditSecretVerified, auditSecretWrongVerified, auditSecretTamperedVerified, auditSecretUnkeyedVerified, rolePolicyTask, rolePolicy: DEMO_ROLE_POLICY, rolePolicyPublishUnauthorizedError, rolePolicyPublishMissingActorError, rolePolicyStateAfterPublishRejects, rolePolicyHistoryLengthAfterPublishRejects, rolePolicyArbitrateUnauthorizedError, rolePolicyArbitrateMissingActorError, rolePolicyStateAfterArbitrateRejects, rolePolicyHistoryLengthAfterArbitrateRejects, rolePolicyDefaultTask, seededIdempotencyTask, seededIdempotencyKeys: DEMO_SEEDED_IDEMPOTENCY_KEYS, seededIdempotencySnapshotKeysAfterSeed, seededIdempotencyNoopReturn, seededIdempotencyStateAfterNoop, seededIdempotencyHistoryLengthAfterNoop, seededIdempotencyNotificationCountAfterNoop, seededIdempotencyNotificationEvents, seededIdempotencySnapshotKeysAfterFreshKeys, seededIdempotencyEmptySeedError, seededIdempotencyDefaultTask, seededIdempotencyDefaultSnapshotKeys, timeoutDeliveryEndpoint, timeoutDeliveryTimeoutMs, timeoutDeliveryResult, timeoutDeliveryFetchCalls, timeoutDeliveryInvalidError, timeoutDeliveryInvalidFetchCalls, timeoutDeliveryLooseResult, timeoutDeliveryLooseFetchCalls, fanoutTimeoutCallTimeoutMs, fanoutTimeoutOverrideMs, fanoutTimeoutResult, fanoutTimeoutHangFetchCalls, fanoutTimeoutFastFetchCalls, fanoutTimeoutInvalidResult, fanoutTimeoutInvalidFetchCalls, fanoutTimeoutPlainResult, fanoutLimitsMaxEndpoints, fanoutLimitsOverallDeadlineMs, fanoutLimitsOverCapError, fanoutLimitsOverCapFetchCalls, fanoutLimitsDeadlineResult, fanoutLimitsDeadlineFetchCalls, fanoutConcurrencyMaxConcurrency, fanoutConcurrencyPeak, fanoutConcurrencyResult, fanoutConcurrencyFetchCalls, fanoutConcurrencyCallOrder, fanoutSerialPeak, fanoutSerialResult, fanoutSerialFetchCalls, fanoutSerialCallOrder, expectedSeqTask, expectedSeqGuardedReturn, expectedSeqConflictTask, expectedSeqConflictError, expectedSeqConflictStateAfter, expectedSeqConflictHistoryLengthAfter, expectedSeqEmptyTask, expectedSeqEmptyReturn, expectedSeqIllegalTask, expectedSeqNegativeError, expectedSeqFractionError, expectedSeqUnguardedTask, expectedSeqUnguardedReturn, settlementGuardTask, settlementGuardConflictError, settlementGuardStateAfterConflict, settlementGuardHistoryLengthAfterConflict, settlementGuardWebhookRefusalError, settlementGuardPaidReturn, settlementGuardKey, settlementGuardWebhook, settlementGuardWebhookVerified, settlementGuardRepeatReturn, settlementGuardHistoryLengthAfterRepeat, patrolTasks, patrolStaleSelected, patrolStaleActionResults, patrolStaleNotifiedIds, patrolStaleConfigError, constructorGuardChecks, constructorGuardTask, historyImmutabilityChecks, retryAfterParsed, unreconciledTask, mismatchedTask, refNoAmountTask, quotedRejectedTask, unreconciledFound, mismatchedFound, settlementCompleteVerdicts, totalPaid, totalQuoted: totalQuotedValue, formatMinorUnitsCases, formatMinorUnitsTotal, minorUnitsConversion: { major: totalPaid, minor: minorUnitsMinor, roundTrip: minorUnitsRoundTrip }, minorUnitsFractionalError, parseMinorUnitsCases, parseMinorUnitsTotal, parseMinorUnitsQuotedTotal, parseMinorUnitsRejected, settlementSummaryBefore, settlementSummaryAfter, settlementSummaryDiff, settlementSummaryCorrectedTask, settlementSummaryRenderedBefore, settlementSummaryRenderedAfter, settlementSummaryCsv, settlementSummaryJson, settlementSummaryCsvRoundTrip, settlementSummaryCsvReRendered, settlementSummaryJsonRoundTrip, settlementSummaryJsonReRendered, settlementSummaryRejectedCsvError, subscriptionTask, subscriptionNotifications, subscriptionMatchesHistory, subscriptionCountAfterUnsubscribe, listenerCountTask, listenerCountTimeline, listenerCountKept, listenerCountDropped, staleDwellTasks, staleFound, staleExpiredFound, approachingTasks, approachingFound, approachingOverdueFound, nextSlaTasks, nextSlaNext, nextSlaTieTasks, nextSlaTieNext, nextTaskNext, actorFilterTasks, actorFilterModerator, actorFilterContributor, actorFilterOpenState, eventFilterTasks, eventFilterDisputed, eventFilterResubmitted, eventFilterExpired, combinedFilterTasks, combinedFilterReviewedRejected, combinedFilterReviewed, payoutRefTasks, payoutRefFound, payoutRefOtherFound, visitBudgetTask, visitBudgetCap: VISIT_BUDGET_CAP, visitBudgetError, visitBudgetStateAfterReject, visitBudgetHistoryLengthAfterReject, visitBudgetDefaultTask, visitBudgetDefaultResubmitRounds, remainingBudgetTask, remainingBudgetInitial, remainingBudgetInRejected, remainingBudgetAfterResubmit, remainingBudgetResubmitError, remainingBudgetStateAfterResubmitReject, remainingBudgetHistoryLengthAfterResubmitReject, remainingBudgetAfterDispute, remainingBudgetDisputeError, remainingBudgetStateAfterDisputeReject, remainingBudgetHistoryLengthAfterDisputeReject, remainingBudgetDefaultTask, remainingBudgetDefaultReadings, budgetUsedTask, budgetUsedInitial, budgetUsedInRejected, budgetUsedAfterResubmit, budgetUsedAfterResubmitRemaining, budgetUsedAfterDispute, budgetUsedDefaultTask, budgetUsedDefaultInitial, budgetUsedDefaultReadings, staleActionTasks, staleActionResults, expireExecutionTasks, expireExecutionFound, expireExecutionResults, expireExecutionEntryRefs, stuckBatchTasks, stuckBatchOverdue, stuckBatchStuck, stuckBatchExpirable, stuckBatchPartitionHolds, ndjsonText, replayedTask, replayDerivedState, stateAtTask, stateAtBeforeFirst, stateAtAtPublish, stateAtBetweenAcceptAndCapture, stateAtAtCapture, stateAtAfterCapture, stateAtFromHistoryAtCapture, stateAtInvalidError, allowedEventsByState, mainTaskAllowedEvents, parsedHistoryEntries, parsedHistoryMatchesMainPrefix, parsedHistoryInvalidRejected, parsedHistoryInvalidError, transitionTableJsonText, transitionTableEdges, stateDiagramText, stateDiagramEdgeCount, readmeDiagramInSync: readmeDiagramInSyncValue, snapshotJsonText, snapshotBytes, restoredTask, snapshotResubmitUsed, payoutMismatchDetail, payoutMismatchSettled, snapshotVersion, snapshotVersionFutureError, snapshotVersionRestoredState, noteLimitTask, noteLengthLimit, noteLimitBoundaryLength, noteLimitOverLength, noteLimitError, noteLimitStateAfter, noteLimitHistoryLengthAfter, overdueStandaloneTask, overdueStandaloneNoDeadlineTask, overdueStandaloneTerminalTask, overdueStandaloneDeadline, overdueStandaloneVerdicts, terminalByState, terminalStates, noOutEdgeStates, slaClearTask, slaClearDeadline, slaClearOtherDeadlines, slaClearOverdueBefore, slaClearOverdueAfterStateClear, slaClearAcceptedAfterStateClear, slaClearOthersAfterStateClear, slaClearAfterAllClear, idempotencyHeaderTask, idempotencyHeaderWebhook, idempotencyHeaderEventId, idempotencyHeaderFirst, idempotencyHeaderRetry, idempotencyHeaderCalls, idempotencyHeaderFirstResult, idempotencyHeaderRetryResult, idempotencyHeaderBodyVerifies, eventIdHeaderTask, eventIdHeaderWebhook, eventIdHeaderEventId, eventIdHeaderFirst, eventIdHeaderRetry, eventIdHeaderIdempotencyFirst, eventIdHeaderIdempotencyRetry, eventIdHeaderCalls, eventIdHeaderFirstResult, eventIdHeaderRetryResult, eventIdHeaderBodyVerifies, jitterTask, jitterWebhook, jitterEventId, jitterResult, jitterSleeps, jitterCalls, exactResult, exactSleeps, exactCalls, hintResult, hintSleeps, hintCalls, jitterBodyVerifies, watchdogReminderTasks, watchdogReminderSelected, watchdogReminderResults, watchdogReminderNotifiedIds, reconcileTasks, reconcileLedger, reconcileMatched, reconcileTaskOnly, reconcileLedgerOnly, reconcileAmountMismatch, reconcileUnreconciled, snapshotDiffTask, snapshotDiff, snapshotDiffIdentical, payoutAgingTasks, payoutAging: payoutAgingResult, outbox, outboxPendingAfterTwo, outboxDeadAfterTwo, outboxPendingAfterThree, outboxDeadAfterThree, outboxDeadWebhook, outboxRecoveredWebhook, outboxRecoveredDelivery, outboxDeadFetchCalls: outboxDeadCalls.length, outboxRecoveredFetchCalls: outboxRecoveredCalls.length, outboxPendingFinal, outboxDeadFinal, outboxRedriveDeadBefore, outboxRedrivePendingAfter, outboxRedriveDeadAfter, outboxRedrivePendingError, outboxRedriveDelivery, outboxRedriveFetchCalls: outboxRedriveCalls.length, outboxPendingAfterRedrive, outboxDeadAfterRedrive, outboxRetryOutbox, outboxRetrySummary, outboxRetryDeliverCalls, outboxRetryPendingAfterLive, outboxRetryDeadAfterLive, outboxRetryDryRunSummary, outboxRetryDryRunPendingAfter, outboxErrorTruncation, limitActorTask, limitActorError, limitActorStateAfterReject, limitActorHistoryLengthAfterReject, limitActorBoundaryState, limitActorBoundaryHistoryLength, limitEventIdError, limitEventIdWebhook, limitEventIdVerified, limitTaskIdError, limitTaskIdBoundaryTask, limitIdempotencyTask, limitIdempotencyError, limitIdempotencyStateAfterReject, limitIdempotencyHistoryLengthAfterReject, limitIdempotencyDuplicateReturn, limitIdempotencyHistoryLengthAfterDuplicate, limitEvidenceTask, limitEvidenceError, limitEvidenceStateAfterReject, limitEvidenceHistoryLengthAfterReject, limitPayoutRefTask, limitPayoutRefError, limitPayoutRefStateAfterReject, limitPayoutRefHistoryLengthAfterReject, exactPayoutTask, exactPayoutMismatchError, exactPayoutStateAfterReject, exactPayoutHistoryLengthAfterReject, exactPayoutOwedBefore, exactPayoutOwedAfterReject, exactPayoutOwedAfterExact, exactPayoutComplete, exactPayoutCompleteExact, exactPayoutDefaultTask, exactPayoutDefaultOwed, exactPayoutDefaultComplete, exactPayoutDefaultCompleteExact, partialPayoutTask, partialPayoutOwedBefore, partialPayoutOwedAfterFirst, partialPayoutOwedAfterSecond, partialPayoutCompleteAfterSecond, partialPayoutOwedAfterClose, partialPayoutReport, partialPayoutComplete, partialPayoutCompleteExact, payoutCapTask, payoutCap: DEMO_PAYOUT_CAP, payoutCapBelowAmount: DEMO_PAYOUT_CAP_BELOW, payoutCapRejectTask, payoutCapRejectError, payoutCapStateAfterReject, payoutCapHistoryLengthAfterReject, payoutCapBoundaryAmount: DEMO_PAYOUT_CAP, arbitrationEvidenceTask, arbitrationEvidenceMissingError, arbitrationEvidenceStateAfterReject, arbitrationEvidenceHistoryLengthAfterReject, arbitrationEvidenceRecorded, arbitrationEvidenceOtherEventTask, arbitrationEvidenceOtherEventError, arbitrationEvidenceOtherEventStateAfterReject, arbitrationEvidenceOtherEventHistoryLengthAfterReject, signedQuorumTask, signedQuorumEnvelope, signedQuorumRestored, signedQuorumTamperedError, signedQuorumDiff, arbitrationSplitTask, arbitrationSplitSettlement, reportTransportTask, reportTransportBefore, reportTransportJson, reportTransportParsed, reportTransportReRendered, reportTransportAfter, reportTransportDiff, reportTransportBatch, reportTransportNdjson, reportTransportImported, reportTransportReExported, restoreQuorumSnapshot, restoreQuorumRestored, restoreQuorumReadings, restoreQuorumMismatchError, reportCsvTask, reportCsvReport, reportCsvText, reportCsvParsed, reportCsvReRendered, batchOwedTasks, batchOwedReadings, batchOwedTotal, lines };
 }
 
 async function main(): Promise<void> {
