@@ -2816,6 +2816,72 @@ deadline that fires while endpoints are still queued reports those
 endpoints as deadline failures with 0 attempts and no request made;
 results stay in endpoint order either way.
 
+#### Batch result types
+
+The two exported batch result types in `src/settlementWebhook.ts`
+(re-exported from the package entry) are what a TypeScript caller
+branches on after a batch build or a fan-out. They are not
+interchangeable: the batch build returns one discriminated outcome
+per input task, while the fan-out returns one aggregate whose
+per-endpoint outcomes are reported, never thrown individually.
+
+`BuildPayoutWebhooksResult` is one task's outcome in the array
+`buildPayoutWebhooks` returns. It is a discriminated union — exactly
+one of `webhook` / `error` is set:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `taskId` | `string` | Always | The input task's `id`, joining this result back to its task. An entry that is not an object with a string `id` (for example a `null` task) reports `"unknown"` here and still gets its own failed result rather than failing the whole batch. |
+| `webhook` | `PayoutWebhook` | Only on the success branch | The signed webhook for this task: `{ payload, signature }`, plus `keyId` on the Ed25519 path only. On this branch `error` is `undefined` (absent). |
+| `error` | `string` | Only on the failure branch | The caught single-build error's message (`err.message`, or `String(err)` for a non-`Error` throw): a non-`PAID` task, a `requirePayoutRef` gate refusal, a factory return that is non-string, empty, or over the 256-character cap, or a duplicate already-issued `eventId` (`duplicate eventId "…" in batch: …`, never signed). On this branch `webhook` is `undefined` (absent). |
+
+The returned array has one entry per input, in input order, so
+`results[i]` corresponds to `tasks[i]`; branch on
+`result.webhook !== undefined` for success (equivalently
+`result.error !== undefined` for failure). A per-task failure never
+blocks later tasks, and a failed build never claims its `eventId`, so
+a later task may legitimately reuse that factory value. Call-level
+configuration errors instead throw before any task is attempted and
+produce no array at all: a non-array `tasks`, an invalid or empty
+secret (or a secret together with a `signingKey`), an invalid shared
+`now`, a non-function `eventIdFactory` — and a repeated `taskId`,
+which aborts the whole batch before anything is built.
+
+`DeliverWebhookResult` is one endpoint's outcome inside a fan-out
+(it is also the direct return of a single `deliverPayoutWebhook`
+call, where caller configuration errors throw instead of being
+reported per endpoint):
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `ok` | `boolean` | Always | `true` exactly when this endpoint returned a 2xx within its retry budget. Delivery outcomes are reported, never thrown. |
+| `attempts` | `number` | Always | Total HTTP attempts actually made for this endpoint, including the initial one. `0` when the endpoint failed before any request: a malformed endpoint entry, an empty or invalid endpoint secret, an invalid URL, an unsupported protocol, a plaintext-`http:` refusal, an invalid per-endpoint override, a pre-aborted signal — or, under `maxConcurrency`, an endpoint still queued when the overall deadline fired. |
+| `status` | `number` | Only when a response was received | The HTTP status of the last attempt, when a response was received: the successful 2xx on `ok: true`; on `ok: false`, the last failed response's status when one arrived (an exhausted 429/5xx, or a non-retried 3xx/4xx). Absent (genuinely `undefined`) when no response arrived: a network failure, a timeout, an abort before any response, and every `attempts: 0` pre-flight failure. |
+| `error` | `string` | Only when `ok` is `false` | Human-readable last failure cause. A deadline-stopped endpoint reports `payout webhook delivery timed out: overall deadline of <ms>ms exceeded` instead of the plain abort text; endpoints that failed on their own merits keep their own error text. Absent on success. |
+| `deadlineExceeded` | `boolean` | Only when the deadline stopped this endpoint | `true` only when an `overallDeadlineMs` budget was set and its timer fired before this delivery settled. Absent (`undefined`) in every other case, including a call with no deadline at all and a delivery that completed before its deadline — the flag marks "the deadline stopped this delivery", never "a deadline was configured". |
+
+Unlike escrow's per-endpoint result, this type carries no `url`
+field: a fan-out result joins back to its input endpoint by position
+alone (`results[i]` is `endpoints[i]`'s outcome).
+
+`DeliverPayoutWebhookToManyResult` is the fan-out aggregate:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `results` | `DeliverWebhookResult[]` | Always | One result per input endpoint, with `results[i]` always corresponding to `endpoints[i]`: input order is preserved even though deliveries run concurrently or through the bounded `maxConcurrency` pool. |
+| `delivered` | `number` | Always | How many endpoints reported `ok: true`. |
+| `failed` | `number` | Always | How many endpoints reported `ok: false`. |
+| `deadlineExceeded` | `boolean` | Always | `true` only when an `overallDeadlineMs` budget was set and its timer fired before every endpoint had settled. `false` in every other case, including a call with no deadline at all and a call where every endpoint settled before the timer fired. Endpoints that already completed keep their results either way. Note the asymmetry with the per-endpoint flag: the aggregate field is a plain `boolean` that is always present, while each `DeliverWebhookResult.deadlineExceeded` is optional and only ever `true`. |
+
+The aggregate invariant is `delivered + failed === results.length`
+(and therefore `=== endpoints.length`). Call-level configuration
+errors still throw before any request and produce no aggregate
+result at all — an empty or non-array `endpoints` list, invalid
+global delivery options, an invalid shared `now`/`eventId`, a
+non-`PAID` task, or an invalid or exceeded `maxEndpoints` /
+`maxConcurrency` cap; only per-endpoint failures are reported as
+results.
+
 Honest limits: the payload carries only what the audit history records —
 `payoutRef`/`payoutAmount` are omitted when the entry lacks them (a `PAID`
 task with no ref still builds; a missing reference is unevidenced, not a
