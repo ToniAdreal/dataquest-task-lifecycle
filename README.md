@@ -637,6 +637,55 @@ stateDiagram-v2
     DISPUTED --> SPLIT_SETTLED : ARBITRATE_SPLIT
 ```
 
+### Core types
+
+The three exported core types in `src/taskLifecycle.ts` (re-exported from
+the package entry) are the vocabulary every other API speaks. TypeScript
+callers should not need to read the source to learn their shapes:
+
+| Type | Shape | Notes |
+| --- | --- | --- |
+| `TaskState` | String union: `"DRAFT" \| "OPEN" \| "ACCEPTED" \| "CAPTURING" \| "SUBMITTED" \| "IN_REVIEW" \| "APPROVED" \| "PAYOUT_PENDING" \| "PAID" \| "REJECTED" \| "DISPUTED" \| "SPLIT_SETTLED" \| "ABANDONED" \| "EXPIRED"` | The task's lifecycle position. `PAID`, `SPLIT_SETTLED`, `ABANDONED`, and `EXPIRED` are terminal (no outgoing edges; see `isTerminal(state)`). A new task starts at `DRAFT`. One self-loop exists: `PARTIAL_PAYOUT` from `PAYOUT_PENDING` (one installment out, the task stays open for the next). |
+| `TaskLifecycleOptions` | Object interface, every field optional (field table below) | Constructor configuration: `new TaskLifecycle(id, options?)`. Unknown keys fail closed (`invalid option: unknown field "<name>"`), so a typo'd budget or gate can never silently parse as "off". The same options re-attach on `fromJSON()` / `fromHistory()` restores. |
+| `DispatchOptions` | Object interface, every field optional (field table below) | Per-dispatch payload: `dispatch(event, options?)`. Unknown keys fail closed (`invalid dispatch options: unknown option "<key>"`) before any field is read, so a typo'd key can never silently drop a guard it was meant to set. |
+
+`TaskLifecycleOptions` fields, in declaration order. Every field is
+optional; an invalid value throws `invalid option: …` at construction:
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `maxResubmits` | `number` | `Infinity` (unlimited) | Cap on `RESUBMIT` dispatches — a retry budget. Must be a non-negative integer or `Infinity`. The used count is derived from the history, so it survives snapshot round-trips; only a finite budget is stored in the snapshot envelope. |
+| `maxDisputes` | `number` | `Infinity` (unlimited) | Cap on `DISPUTE` appeal rounds, under the same rules as `maxResubmits`. |
+| `maxVisitsByState` | `Partial<Record<TaskState, number>>` | Omitted (check disabled) | Per-state visit budget: caps how many times the task may ENTER each listed state (the initial state counts as one visit, plus one per history entry landing in it). Each budget must be a positive integer; states absent from the map are unlimited. |
+| `rolePolicy` | `RolePolicy` (`Partial<Record<TaskEvent, string[]>>`) | Omitted (check disabled) | Event-level RBAC: an event listed here requires a dispatch `actor` exactly matching one of its names; unlisted events are unrestricted. A caller-supplied allowlist, not identity verification. |
+| `requirePayoutRef` | `boolean` | `false` | When `true`, `PAYOUT_COMPLETE` without a `payoutRef` throws `payout reference required: …` and appends nothing. Written into the snapshot envelope only when enabled. |
+| `requirePayoutAmount` | `boolean` | `false` | When `true`, `PAYOUT_COMPLETE` without a `payoutAmount` throws `payout amount required: …`. Presence only — a present amount still passes the usual amount validation, and `0` is a legal amount. |
+| `requireExactPayout` | `boolean` | `false` | When `true`, a `PAYOUT_COMPLETE` whose settled amount differs from the last `ACCEPT` quote throws `payout amount mismatch: …`, compared in integer minor units. With installments the compared amount is cumulative, and an installment that would overshoot the quote is refused. No quote on record means nothing to compare, so the dispatch passes. |
+| `maxPayoutAmount` | `number` | Unset (uncapped) | Cap on the settled amount a `PAYOUT_COMPLETE` may carry; exactly at the cap passes, and installments count cumulatively so splitting cannot smuggle past it. Must be a positive finite number with at most 2 decimal places. Constrains only the settled amount, never the quote. |
+| `requireActor` | `boolean` | `false` | When `true`, every dispatch without an `actor` throws `actor required: …`. Complements `rolePolicy`: the policy constrains the events it lists, this gate constrains all of them. |
+| `requireArbitrationEvidence` | `boolean` | `false` | When `true`, `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` / `ARBITRATE_SPLIT` without an `evidence` reference throw `arbitration evidence required: …`. Pure instance configuration: never written into the snapshot, so a restored task must re-enable it explicitly. |
+| `idempotencyKeys` | `string[]` | Omitted (none seeded) | Already-consumed dispatch idempotency keys to seed the task with — the re-attachment path for `fromHistory()`, whose audit log cannot carry the key set. Each key must be a non-empty string of at most `MAX_IDEMPOTENCY_KEY_LENGTH` (256) characters; duplicates are deduped. Seeded keys keep the legacy any-event no-op. |
+| `idempotencyKeyFingerprints` | `Record<string, IdempotencyFingerprint>` | Omitted | The fingerprint each seeded key was consumed with (`{ event, actor?, payoutRef?, payoutAmount?, quotedAmount?, evidence?, splitCents? }`), preserving the key-to-dispatch binding across a history-only rebuild. Every record key must already be present in `idempotencyKeys`; a fingerprint for a never-consumed key is rejected, fail-closed. |
+| `auditSecret` | `AuditSecret` (`string \| Buffer`) | `undefined` (unkeyed chain) | Upgrades the audit-history hash chain from plain SHA-256 to HMAC-SHA256. Must be non-empty when set. Never written into the snapshot, so a restored keyed task must be given it again. |
+| `slaDeadlines` | `Partial<Record<TaskState, Date \| string>>` | Omitted (no deadlines) | Per-state advisory SLA deadlines attached at construction, stored canonical-ISO exactly like `setSlaDeadline`. Unlike `auditSecret` they ARE written into the `toJSON()` snapshot, so a snapshot restore recovers them without this option; a history-only rebuild needs them passed here. Deadlines never move the task — expiry still requires an explicit `EXPIRE` dispatch. |
+
+`DispatchOptions` fields, in declaration order. Every field is optional;
+an invalid value throws `invalid dispatch options: …` up front, before
+anything mutates:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `actor` | `string` | Who performed the dispatch (a role name, a username, `system`), at most `MAX_ACTOR_LENGTH` (256) characters, recorded on the audit entry. Required when the task has `requireActor` on, or when `rolePolicy` lists the event (then it must match a listed name). |
+| `note` | `string` | Human-readable annotation recorded on the entry, at most `MAX_NOTE_LENGTH` (32,768) characters. An annotation, not payment identity: excluded from the idempotency fingerprint. |
+| `at` | `string` | Canonical ISO-8601 timestamp for the entry; must not be earlier than the previous entry's `at`. Defaults to the current time. Exists for deterministic audit tests; excluded from the idempotency fingerprint, so a legitimate retry may carry a fresh timestamp. |
+| `payoutRef` | `string` | External payment reference (payout batch id, transfer id) for settlement reconciliation, at most `MAX_PAYOUT_REF_LENGTH` (256) characters. Conventionally attached to `REQUEST_PAYOUT` / `PAYOUT_COMPLETE` entries. |
+| `payoutAmount` | `number` | Actual settled amount recorded on the entry. Must be a finite number ≥ 0 with at most 2 decimal places (exactly representable in integer minor units). On `PARTIAL_PAYOUT` it is mandatory and must be greater than 0; the settlement readers sum every installment plus the final `PAYOUT_COMPLETE` amount as the cumulative settled amount. |
+| `quotedAmount` | `number` | Quoted (owed) amount recorded on the entry, under the same validation as `payoutAmount`. Conventionally attached to `ACCEPT`, the moment the price is agreed. |
+| `evidence` | `string` | Reference to the evidence behind an arbitration decision. Accepted only on `ARBITRATE_APPROVE` / `ARBITRATE_REJECT` / `ARBITRATE_SPLIT` — any other event carrying it throws. Must be a non-empty string of at most `MAX_EVIDENCE_LENGTH` (32,768) characters. |
+| `splitCents` | `ArbitrationSplitCents` (`{ workerCents: number, refundCents: number }`) | Arbitrated split of the still-payable quote, in whole integer cents. Accepted only on `ARBITRATE_SPLIT`, and required there. Both shares must be safe non-negative integers summing exactly to the last `ACCEPT` quote, compared in `BigInt`; either share may be zero. The object is copied on dispatch. |
+| `idempotencyKey` | `string` | Exactly-once dedupe key: a non-empty string of at most `MAX_IDEMPOTENCY_KEY_LENGTH` (256) characters. The dedupe check runs after option validation but before the transition, RBAC, and budget checks, and the key is recorded only when the dispatch actually succeeds — a failed dispatch consumes nothing, so fixing the call and retrying with the same key works. |
+| `expectedSeq` | `number` | Optimistic-concurrency guard: the history length (last entry's `seq`; `0` when empty) the caller expects. Checked before every other dispatch validation, including the idempotency dedupe; a mismatch throws `dispatch conflict: expected seq <n> but task is at seq <m>` and changes nothing. Must be a non-negative integer. A single-process guard — cross-process writers still need compare-and-swap in the durable store. |
+
 - `transition(state, event)` is a pure function; invalid transitions throw.
 - `TaskLifecycle` wraps it with an append-only history: each entry has
   (seq, event, from → to, ISO timestamp), optional (actor, note,
