@@ -2043,6 +2043,51 @@ annotation, not settlement data; `seq` / `from` / `to` / `prevHash` /
 ledger has no dataquest counterpart to derive from — the history
 records no per-party inflow/outflow — so none is invented here.
 
+The build and verify option surfaces, collected in one place (each
+row checked against `src/settlementWebhook.ts`):
+
+`BuildPayoutWebhookOptions` — `buildPayoutWebhook(task, secret, opts?)`:
+
+| Option | Default | Semantics |
+| --- | --- | --- |
+| `now` | real clock | payload `at` timestamp (`Date \| string`); inject a fixed value for deterministic signatures |
+| `eventId` | deterministic settlement-evidence derivation (`payout-<taskId>-<completionSeq>-<hash-prefix>`, `crypto.randomUUID()` only when the task has no `PAYOUT_COMPLETE` entry) | payload `eventId`; must be non-empty and at most `MAX_EVENT_ID_LENGTH` (256) characters — longer throws, never truncated |
+| `requirePayoutRef` | `false` | when `true`, a `PAID` task whose `PAYOUT_COMPLETE` entry carries no `payoutRef` fails to build; a missing `payoutAmount` never blocks, and a task with no `PAYOUT_COMPLETE` entry fails the gate the same way |
+| `signingKey` | absent (HMAC path, positional `secret` required) | `{ keyId, privateKey }` Ed25519 signing: signature `ed25519=<base64>`, built webhook carries `keyId`; mutually exclusive with the positional secret (both together throw) |
+
+`BuildPayoutWebhooksOptions` — `buildPayoutWebhooks(tasks, secret, opts?)`:
+
+| Option | Default | Semantics |
+| --- | --- | --- |
+| `now` | real clock at call time | one shared payload `at` for the whole batch, resolved once per call; an invalid value is a call-level error that throws for the whole batch |
+| `eventIdFactory` | per-task deterministic derivation | called once per task, in input order; a non-function value throws for the whole batch, while a factory return that is non-string, empty, or over the 256-character cap fails only that task |
+| `requirePayoutRef` | `false` | per-task pass-through of the single-build gate: a gated task records its `{ taskId, error }` and never blocks the rest |
+| `signingKey` | absent (HMAC path) | signs every webhook in the batch under the one Ed25519 key; the positional `secret` must then be `undefined` |
+
+`VerifyPayoutWebhookOptions` — `verifyPayoutWebhook(body, signature, secret, opts?)`
+(the `Strict` column is `verifyPayoutWebhookStrict`, which switches
+the three freshness/identity gates on by default):
+
+| Option | Default | Strict | Semantics |
+| --- | --- | --- | --- |
+| `secrets` | — (positional `secret`, or an Ed25519 shape) | same | rotation list: any one matching secret authenticates, all-mismatch fails closed as `false`; must be a non-empty array of non-empty secrets; mutually exclusive with the positional `secret`, but composes with `publicKey` or `keyResolver` + `keyId` as a dual-credential migration window |
+| `maxAgeMs` | unset (signature-only) | `STRICT_PAYOUT_WEBHOOK_MAX_AGE_MS` (300000) | payloads older than this window return `false` after the signature matches; finite non-negative, boundary inclusive (`now - at > maxAgeMs` fails); future timestamps are not bounded by this field |
+| `maxFutureSkewMs` | unset (future timestamps pass) | `STRICT_PAYOUT_WEBHOOK_MAX_FUTURE_SKEW_MS` (60000) | payloads further in the future than this window return `false` after the signature matches; finite non-negative, boundary inclusive (`at - now > maxFutureSkewMs` fails) |
+| `requireEventId` | `false` | `true` | when `true`, a verified payload whose `eventId` is missing, non-string, or empty returns `false`; an unparseable string body fails the same way, never throws |
+| `now` | real clock | same | "now" for the freshness checks (`Date \| string`); an invalid timestamp throws |
+| `publicKey` | — | same | single Ed25519 public `KeyObject`; a non-KeyObject or non-Ed25519-public value throws; mutually exclusive with the positional `secret` and with `keyResolver` |
+| `keyResolver` | — | same | `(keyId) => KeyObject \| undefined` per-`keyId` lookup: an unknown id or a bad return value fails closed as `false`, never throws; a non-function value throws |
+| `keyId` | — | same | the observed `X-Key-Id` value: meaningful with `keyResolver`, or with `publicKey` + `expectedKeyId` as the observed binding value; present otherwise (or not a non-empty string) throws; absent with a resolver returns `false` |
+| `expectedKeyId` | — | same | pins the one accepted Ed25519 `keyId`: after the signature matches, `keyId` must equal it or verification returns `false` (missing `keyId` fails closed too); the HMAC path is untouched; must be a non-empty string |
+
+Strict's defaults are overridable per field, with one anti-downgrade
+guard: explicitly disabling a freshness window (`maxAgeMs: undefined`
+or `maxFutureSkewMs: undefined`) together with `requireEventId: false`
+throws instead of quietly stripping two of the three gates. On both
+the single-build and verify entry points an unknown option key throws
+a configuration error naming the key before any work, so a typo'd
+gate never silently falls back to its default.
+
 For a batch of tasks — a reconciliation run that owes one signed
 notification per settled task — `buildPayoutWebhooks(tasks, secret, opts?)`
 builds them all without a hand-written try/catch loop:
