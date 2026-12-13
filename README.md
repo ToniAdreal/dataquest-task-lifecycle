@@ -766,6 +766,33 @@ never dispatches — so a scheduler uses it to pick the next wake-up
 time and still expires through `expireOverdueTasks()` when that time
 arrives; an invalid `now` fails fast.
 
+#### Scheduler result type
+
+`nextSlaDeadline` returns `NextSlaDeadline | undefined`. The result
+type has exactly two fields:
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `task` | `TaskLifecycle` | The winning task — the same object from the input array, not a copy, so the caller can act on it directly (for example, pass it to `expireOverdueTasks()` when the deadline arrives). |
+| `deadline` | `string` | The canonical ISO deadline attached to `task`'s current state, exactly as `getSlaDeadline(task.state)` stores it. There is no `state` field: the state is implicitly `task.state` at scan time (contrast `NextTaskDeadline` below, which names the state because it may differ from the task's current one). |
+
+`undefined` means no task qualifies: the input was empty, no
+non-terminal task carries a deadline on its current state, or every
+such deadline is at or before `now`. The three exclusions are the
+point of the helper — a deadline set for a state the task has already
+left does not count, a terminal task's deadline does not count, and
+an already-overdue deadline does not count (a deadline exactly at
+`now` is overdue). Ties keep input order: when two tasks share the
+earliest deadline, the first in the input array wins. The division of
+labor across the watchdog family is: `expiredTasks()` answers "past
+deadline", `tasksApproachingDeadline()` answers "inside a warning
+window", and `nextSlaDeadline()` answers "when do I wake up next".
+Fail-fast guards: a non-array batch or a non-`TaskLifecycle` entry
+throws `invalid nextSlaDeadline: …` naming the offending index,
+before the `now` check; an invalid `now` (not a Date, or an invalid
+Date) throws `invalid now: expected a valid Date` instead of
+silently returning `undefined`.
+
 The whole-map counterpart is `nextTaskDeadline(tasks, now)` — it
 returns the single earliest SLA deadline anywhere in any task's
 per-state SLA map, as `{ task, state, deadline }`, or `undefined`
