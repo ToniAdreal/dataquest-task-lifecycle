@@ -4256,6 +4256,75 @@ evidence reference instead: `evidence` is recorded verbatim on the
 the `requireArbitrationEvidence` gate covers the split ruling the
 same way it covers approve/reject.
 
+#### Split settlement cents types
+
+The helper's input/result pair is exported from the entry point.
+`ArbitrationSplitSettlementInputsCents` is the caller-supplied
+division request — the quoted gross and the arbitrated worker share,
+both already in whole cents:
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `grossCents` | `number` | The quoted gross in whole integer cents. Required; must be a non-negative safe integer (`Number.isSafeInteger`). |
+| `workerCents` | `number` | The arbitrated worker share in whole integer cents. Required; must be a non-negative safe integer and must not exceed `grossCents`. |
+
+`ArbitrationSplitSettlementCents` is the computed division, always
+returned with all four fields in this order:
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `grossCents` | `number` | The input gross, echoed verbatim. |
+| `workerCents` | `number` | The input worker share, echoed verbatim — the worker leg is paid in full. |
+| `refundCents` | `number` | `grossCents - workerCents`: the refund leg absorbs the entire remainder. |
+| `balanced` | `boolean` | The conservation verdict, `workerCents + refundCents === grossCents`. It is `true` on every returned result — an unbalanced division cannot be constructed, because every input that would break conservation throws instead of returning `false`. |
+
+Reading rules:
+
+- **No rounding, no percentages, no fee.** The inputs are already
+  whole cents, so `refundCents` is an exact integer subtraction —
+  there is no rounding residue to apportion and no
+  largest-remainder rule. The helper never derives a share from a
+  percentage, and it carries no fee fields (the escrow port's
+  platform-fee leg is vacuous here, since this repo charges no fee).
+- **Guard order is shape, unknown fields, values, then the
+  over-gross check.** A non-object input (including `null` and
+  arrays) throws `invalid settleArbitrationSplitCents: inputs must
+  be an object { grossCents, workerCents }, got …`; an unknown own
+  field — a stray `feeCents`, say — is rejected by name rather than
+  ignored, before any value is read; `grossCents` is then gated
+  before `workerCents` (each must be a non-negative safe integer,
+  so fractional, negative, `NaN`, infinite, unsafe-magnitude, and
+  string values all throw with the offending value rendered in the
+  message), and only then is `workerCents > grossCents` rejected.
+  A missing field reports as that field's value error (`got
+  undefined`), not as a bare `TypeError`. One honest wart: a
+  `BigInt` or circular-object field value is rejected by the gate,
+  but rendering it into the message throws a bare `TypeError` from
+  `JSON.stringify` instead of the named error.
+- **Boundaries settle cleanly.** A zero worker share is a full
+  refund; a worker share equal to the gross refunds nothing; a zero
+  gross settles as `0 / 0 / 0`. `-0` passes the non-negative gate
+  and echoes back as `-0`.
+- **Pure and fresh.** The call reads no task, quorum, or quote,
+  never mutates its input (a frozen input object works), and
+  returns a new result object on every call.
+- **The dispatch side is the enforcement.** This helper is
+  arithmetic only: it cannot know whether `grossCents` matches any
+  task's quote. The ruling itself takes `ArbitrationSplitCents`
+  (`{ workerCents, refundCents }`, both caller-supplied) and
+  sum-checks the pair in `BigInt` against the last `ACCEPT` quote
+  converted with `toMinorUnits`. The intended flow is
+  `grossCents = toMinorUnits(quoted)`, choose `workerCents`, let
+  the helper derive `refundCents`, then dispatch
+  `{ workerCents, refundCents }` as `splitCents` — a
+  wrong-but-consistent gross settles arithmetically here and is
+  caught only by that dispatch sum check.
+
+Worked example: `settleArbitrationSplitCents({ grossCents: 10630,
+workerCents: 7441 })` returns `{ grossCents: 10630, workerCents:
+7441, refundCents: 3189, balanced: true }` — the 70/30 split of a
+$106.30 quote used throughout this section.
+
 ## Dispatch subscriptions
 
 `dispatch()` has an in-process notification seam — the starting point
