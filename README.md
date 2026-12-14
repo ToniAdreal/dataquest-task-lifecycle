@@ -1440,6 +1440,63 @@ const { under7Days, days7To30, over30Days, unknown } = payoutAging(
 // over30Days first: [{ id, ageDays }], unknown last (no age to sort by)
 ```
 
+The aging result types (`src/taskLifecycle.ts`, re-exported from the
+package entry) are three small plain-data shapes. Every unreconciled
+task in the batch lands in exactly one of the four buckets, and a
+reconciled task or a non-`PAID` task lands in none, so the four
+bucket lengths sum to the batch's unreconciled count:
+
+`PayoutAgingResult` (the return of `payoutAging(tasks, now?)`; all
+four fields always present, each bucket in input order, never sorted
+by age):
+
+| Field | Type | Bucket rule |
+| --- | --- | --- |
+| `under7Days` | `PayoutAgingEntry[]` | `0 <= ageDays < 7` |
+| `days7To30` | `PayoutAgingEntry[]` | `7 <= ageDays < 30` |
+| `over30Days` | `PayoutAgingEntry[]` | `ageDays >= 30` (exactly 30 included, despite the name) |
+| `unknown` | `UnknownPayoutAgingEntry[]` | No usable completion timestamp (below) |
+
+`PayoutAgingEntry` (one aged payout; exactly these two fields, both
+always present, and no state, amount, or task reference — join back
+to the batch by `id` for those):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | `string` | The unreconciled `PAID` task's id. |
+| `ageDays` | `number` | Whole days from the last `PAYOUT_COMPLETE` entry's `at` to `now`: the exact age floored to days (6 days 23 hours is 6), never negative — a completion timestamp after `now` (clock skew, not a real age) counts as 0. |
+
+`UnknownPayoutAgingEntry` has a single field, `id: string`, and
+deliberately no `ageDays`: a task with no `PAYOUT_COMPLETE` entry
+has no age to report, so the type refuses to fabricate one (no `0`,
+no `null` placeholder), and a TypeScript caller cannot read an age
+off an unknown entry without handling that bucket separately. Both
+routes into `unknown` — no completion entry, or a completion entry
+whose timestamp does not parse — are defensive: the validated
+construction paths (`dispatch` / `fromJSON` / `fromHistory`)
+guarantee a `PAID` task carries a canonical-timestamped completion
+entry, so in practice only a shape-valid stand-in reaches `unknown`.
+The entry carries no reason field either, so the two routes are
+indistinguishable from the result alone; inspect the task's history
+when the distinction matters.
+
+Three reading rules complete the contract. The age origin is the
+last `PAYOUT_COMPLETE` entry only: a `PARTIAL_PAYOUT` installment, a
+`REQUEST_PAYOUT` reference, or any earlier entry does not re-age the
+payout — money that completed 40 days ago still ages from its
+completion, however recent its installments were. Only the
+unreconciled population ages: a reconciled `PAID` task (reference
+and settled amount both recorded) and every non-`PAID` task —
+including `SPLIT_SETTLED`, which never enters the population —
+appear in no bucket. And the guards fail fast in a fixed order:
+`now` is validated first (an invalid `Date` throws
+`invalid now: expected a valid Date`), then the batch (a non-array
+batch or a non-task entry throws the inherited
+`invalid unreconciledPayouts: …`), so a bad clock is never masked by
+a bad batch; an empty batch is not an error and returns four empty
+buckets. Each call returns fresh arrays of fresh entry objects, so
+mutating a result cannot affect the tasks or a later call.
+
 The reverse lookup uses the same rule. `tasksByPayoutRef()` returns
 every task whose `PAYOUT_COMPLETE` entry carries the given reference,
 in input order — the batch answer to "which tasks did this transfer
