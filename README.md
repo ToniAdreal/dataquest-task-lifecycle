@@ -1610,6 +1610,86 @@ tasks or ledger value; a plain object shaped like a task (a defensive
 stand-in with no completion entry at all) still reconciles and lands
 in `unreconciled`. Pure, like the other screens.
 
+The reconcile result types (`src/taskLifecycle.ts`, re-exported
+from the package entry) are three plain-data shapes. The ledger side
+of a pairing is a `LedgerPayout`: a required `payoutRef: string`
+plus an optional `payoutAmount?: number` in the same major-unit,
+at-most-2-decimal convention as the `PAYOUT_COMPLETE` entry (extra
+fields on a caller-supplied row are ignored, never compared). The
+optional amount matters below: a row that recorded none can pair,
+but it can never disagree. Every `PAID` task lands in exactly one
+of `matched`, `taskOnly`, `amountMismatch`, or `unreconciled`, and
+every ledger row either pairs with at least one task or lands in
+`ledgerOnly`, so the four task-group lengths always sum to the
+batch's `PAID` count — a non-`PAID` task lands in no group at all:
+
+`ReconcilePayoutsResult` (the return of
+`reconcilePayouts(tasks, ledger)`; all five fields always present,
+each group in input order — the task groups in `tasks` order,
+`ledgerOnly` in `ledger` order — and holding the caller's own task
+and ledger objects, never copies):
+
+| Field | Type | Group rule |
+| --- | --- | --- |
+| `matched` | `TaskLifecycle[]` | Paired by `payoutRef` with a ledger row, and either the row recorded no amount (a reference-only match) or the amounts agree in integer minor units — the task's own amount for a lone reference, the group's summed amount for a shared one. |
+| `taskOnly` | `TaskLifecycle[]` | Settlement-complete (reference and settled amount both recorded) but no ledger row carries its `payoutRef`: a settlement the ledger never paid. |
+| `ledgerOnly` | `LedgerPayout[]` | No pairing task carries the row's `payoutRef`: a ledger payment no task accounts for. A row whose reference appears only on an `unreconciled` or non-`PAID` task lands here too — only tasks that reach pairing claim a reference. |
+| `amountMismatch` | `ReconcileAmountMismatch[]` | Paired by `payoutRef`, the ledger row recorded an amount, and the amounts disagree in integer minor units (on the group basis for a shared reference — see below). |
+| `unreconciled` | `TaskLifecycle[]` | `PAID` but not settlement-complete: the last `PAYOUT_COMPLETE` entry carries no `payoutRef` or no `payoutAmount` (or there is no completion entry at all, defensive only) — the same population `unreconciledPayouts()` returns. Enters no pairing. |
+
+`ReconcileAmountMismatch` (one paired disagreement on money; the
+entry object is built per call, while `task` and `ledger` are the
+caller's own objects):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `task` | `TaskLifecycle` | The task whose settled amount disagrees with the ledger. |
+| `ledger` | `LedgerPayout` | The ledger row carrying the same `payoutRef`. |
+| `taskAmount` | `number` | The settled amount from the task's last `PAYOUT_COMPLETE` entry. Never `undefined`: a task with no recorded amount never pairs. The completion entry only — `PARTIAL_PAYOUT` installments are not added in (contrast `PayoutMismatch` below). |
+| `ledgerAmount` | `number` | The amount recorded on the ledger row. Never `undefined`: a row with no recorded amount is a reference-only match, not a disagreement. |
+| `groupAmount` | `number` (optional) | The summed settled amount, in major units, of every task sharing this reference that reached pairing (summed in integer minor units). Present only when more than one pairing task shares the reference, and the comparison that produced this mismatch was `groupAmount` against `ledgerAmount`, not `taskAmount` against `ledgerAmount`: a ledger row records one transfer, so a shared transfer is checked as a batch total. Absent on a single-task mismatch, where the compared amount is the task's own. Every task in a mismatched group gets its own entry, each carrying the same `groupAmount` alongside its own `taskAmount`. |
+
+`PayoutMismatch` is the single-task companion on a different axis:
+the return of `payoutMismatch(task)`, comparing what one `PAID`
+task was quoted against what actually settled. The object exists
+only when there is a mismatch to report — `payoutMismatch()` returns
+`undefined` when the task is not `PAID`, when either amount was
+never recorded, or when the two amounts round to the same minor-unit
+amount:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `quoted` | `number` | The quoted (owed) amount: `quotedAmount` on the last `ACCEPT` entry. |
+| `paid` | `number` | The actually settled amount: the cumulative total — every `PARTIAL_PAYOUT` installment plus the `PAYOUT_COMPLETE` amount — when installments exist; the completion entry's amount verbatim otherwise, so a legacy sub-cent entry still reports its recorded value (quoted 100.005, paid 100.004 reports `paid: 100.004`). |
+| `delta` | `number` | `paid - quoted` in integer minor units, divided back to major units: negative means underpaid, positive overpaid. Always an exact multiple of 0.01, and never 0 in a returned object — a pair that rounds to the same cent returns `undefined` instead of a delta-0 mismatch. The delta is the authoritative comparison even when the verbatim `paid` carries sub-cent residue (100.005 / 100.004 reports `delta: -0.01`). |
+
+Three reading rules complete the contract. The two mismatch types
+answer different questions and neither verdict implies the other:
+`ReconcileAmountMismatch` is task against external ledger (it needs
+a reference pairing), `PayoutMismatch` is task against its own
+quote (no ledger, no reference needed) — a task can match its
+ledger row to the cent and still be underpaid against its quote,
+or settle its quote exactly and still disagree with the ledger.
+Their amount bases differ too: reconciliation reads the completion
+entry only, while `payoutMismatch()` reads the cumulative settled
+total, so a task that settled a 100 quote as a 40 installment plus
+a 60 completion reports no `PayoutMismatch`, yet reconciles against
+a ledger row of 60 (its `taskAmount`) and mismatches a row of 100.
+The group basis counts pairing tasks only: a group member that
+recorded no amount lands in `unreconciled`, contributes nothing to
+the sum, and does not turn its sibling into a group — the sibling
+pairs on the single-task basis with no `groupAmount`. And a missing
+amount is asymmetric by side: a ledger row with no recorded amount
+pairs on the reference alone and lands in `matched`, which asserts
+the pairing, not that any amount was verified, while a task with no
+recorded amount (an amount of 0 still counts as recorded) or no
+reference never pairs at all and lands in `unreconciled`, leaving
+its would-be ledger row in `ledgerOnly`. Validation runs before any
+pairing, so a malformed or duplicated input throws instead of
+returning a partial result; an empty task batch against an empty
+ledger returns five empty groups, and each call returns fresh
+arrays and fresh mismatch entries.
+
 ### Payout amounts
 
 A `payoutRef` answers "was there a transfer id"; finance reconciliation
