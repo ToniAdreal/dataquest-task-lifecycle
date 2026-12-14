@@ -1078,14 +1078,16 @@ timestamps are canonical ISO-8601 and non-decreasing. SLA deadline strings
 are normalized exactly like `setSlaDeadline` does. Malformed or
 inconsistent input throws a specific `invalid snapshot: …` error instead
 of producing a task with a broken audit trail. See
-`test/serialization.test.ts` for the full checklist. The three
+`test/serialization.test.ts` for the full checklist. The four
 payout/actor gates (`requirePayoutRef`, `requirePayoutAmount`,
-`requireActor`) travel in the snapshot too, but only when enabled — a
-gate-off task's snapshot keeps its legacy shape, a legacy snapshot
-without a gate field restores with that gate off, and an explicit
-`fromJSON(snapshot, { requirePayoutRef: false })` overrides the stored
-value in either direction; `diffTaskSnapshots` reports a gate flip as
-`payoutRefGateChanged` / `payoutAmountGateChanged` / `actorGateChanged`.
+`requireExactPayout`, `requireActor`) travel in the snapshot too, but
+only when enabled — a gate-off task's snapshot keeps its legacy shape,
+a legacy snapshot without a gate field restores with that gate off,
+and an explicit `fromJSON(snapshot, { requirePayoutRef: false })`
+overrides the stored value in either direction; `diffTaskSnapshots`
+reports a gate flip as `payoutRefGateChanged` /
+`payoutAmountGateChanged` / `exactPayoutGateChanged` /
+`actorGateChanged` (see "Snapshot diff types" below).
 
 Snapshots carry a schema version: `toJSON()` always writes `v: 1` (the
 exported `SNAPSHOT_VERSION` constant), and `fromJSON()` checks it before
@@ -1141,28 +1143,191 @@ an envelope without `expiresAt` never expires.
 
 To answer "what moved since the last snapshot I stored" without
 hand-written field compares, `diffTaskSnapshots(before, after)`
-returns only the keys that actually changed: `stateChanged`,
-`quoteChanged` (the quoted amount from the last `ACCEPT` entry,
-`undefined` when none is recorded — in live use only ever absent
-to present, since the machine permits a single `ACCEPT` and there
-is no re-price path),
-`payoutChanged` (the settled `PAYOUT_COMPLETE` amount, `undefined`
-when none is recorded), `historyAppended` (the appended entries with
-their seq range), `slaChanged` (the full before/after deadline
-maps), and `idempotencyKeysChanged` (a plain boolean, true when the
-consumed idempotency-key set moved — compared order-insensitively,
-and a snapshot without the field counts as the empty set, so a key
-consumed or dropped between two stored snapshots is visible in the
-diff). Two equal snapshots diff to `{}`. History is append-only: a
-rewritten, truncated, or seq-breaking later history throws instead of
-being reported as progress, and snapshots of different tasks throw.
-Both inputs are shape-checked first (field whitelist, known state
-and event, well-shaped history entries, budgets, policy, keys, and
-gates), so a malformed snapshot fails with `invalid snapshot diff: …`
-instead of being read as a phantom change; the comparison itself is
-pure and still does not re-validate transitions, from/to continuity,
-or the hash chain. See `test/diffTaskSnapshots.test.ts` and
-`test/taskSnapshotDiffShape.test.ts`.
+returns only the keys that actually changed. Two equal snapshots diff
+to `{}`. History is append-only: a rewritten, truncated, or
+seq-breaking later history throws instead of being reported as
+progress, and snapshots of different tasks throw. Both inputs are
+shape-checked first (field whitelist, known state and event,
+well-shaped history entries, budgets, policy, keys, and gates), so a
+malformed snapshot fails with `invalid snapshot diff: …` instead of
+being read as a phantom change; the comparison itself is pure and
+still does not re-validate transitions, from/to continuity, or the
+hash chain. See `test/diffTaskSnapshots.test.ts` and
+`test/taskSnapshotDiffShape.test.ts`. The full field tables for this
+diff and its two audit siblings — the quorum snapshot diff and the
+settlements summary diff — follow.
+
+### Snapshot diff types
+
+Three stored artifacts answer the audit question "what moved since
+the last one I stored?" through a structured diff: task snapshots via
+`diffTaskSnapshots(a, b)` (`src/taskLifecycle.ts`), quorum snapshots
+via `diffQuorumSnapshots(a, b)` (`src/quorum.ts`), and batch
+settlements summaries via `diffTaskSettlementsSummaries(a, b)`
+(`src/settlementSummary.ts`). Their shapes are documented together
+here so a change-review caller does not have to read the source to
+interpret a result. The shared reading rule is that **an absent key
+means "unchanged"** — with one deliberate exception on the quorum
+side, called out below.
+
+`TaskSnapshotDiff` fields, in declaration order. Every field is
+optional, and two identical snapshots diff to the empty object `{}`:
+
+| Field | Type | Present when | Meaning |
+| --- | --- | --- | --- |
+| `stateChanged` | `{ from: TaskState, to: TaskState }` | The live `state` moved | The task's lifecycle position before and after. |
+| `payoutChanged` | `{ from: number \| undefined, to: number \| undefined }` | The settled payout amount moved | The `payoutAmount` on the last `PAYOUT_COMPLETE` entry, verbatim. `undefined` means no settled amount is recorded (no such entry, or the entry carries no amount), so "settled for 0" and "nothing settled" stay distinguishable. `PARTIAL_PAYOUT` installments do not move this dimension — with installments the reported figure is the closing entry's amount, not the cumulative settled total (that is the settlement report's `paid`). |
+| `quoteChanged` | `{ from: number \| undefined, to: number \| undefined }` | The quoted (owed) amount moved | The `quotedAmount` on the last `ACCEPT` entry. `undefined` means no quote is recorded, and a quoted 0 is distinct from no quote. In live use this only ever reports absent to present — the quote lands on the single `ACCEPT` entry and there is no re-price path. |
+| `historyAppended` | `{ fromSeq: number, toSeq: number, entries: TaskHistoryEntry[] }` | `b`'s history is longer than `a`'s | The appended tail: `fromSeq` is the first appended entry's `seq`, `toSeq` the last, and `entries` holds detached copies of those entries in log order. |
+| `slaChanged` | `{ from: Partial<Record<TaskState, string>>, to: Partial<Record<TaskState, string>> }` | The advisory SLA deadline map moved | Compared as a whole, key order aside. Setting, changing, or clearing any deadline reports the full before/after maps, not a per-state delta — and setting a deadline is a change even though it appends no history entry. An absent field compares as the empty map. The reported maps are detached copies. |
+| `idempotencyKeysChanged` | `boolean` | The consumed idempotency-key set or its fingerprint bindings moved | Always `true` when present (never `false`). The set is compared order-insensitively with duplicates collapsed, and a snapshot without the field — legacy, or no key consumed yet — compares as the empty set. The per-key fingerprint record is folded into this same boolean (unlike the sibling escrow repo, which reports it separately): a binding gained, lost, or changed reports here even when the key set itself is identical, because it changes which retries the restored task will accept. |
+| `payoutRefGateChanged` | `{ from: boolean, to: boolean }` | The `requirePayoutRef` gate flipped | Reported as plain booleans. An absent field and an explicit `false` are the same gate-off state, so only a true off→on or on→off flip is a change. |
+| `payoutAmountGateChanged` | `{ from: boolean, to: boolean }` | The `requirePayoutAmount` gate flipped | Same flip-only reporting as `payoutRefGateChanged`. |
+| `exactPayoutGateChanged` | `{ from: boolean, to: boolean }` | The `requireExactPayout` gate flipped | Same flip-only reporting as `payoutRefGateChanged`. |
+| `actorGateChanged` | `{ from: boolean, to: boolean }` | The `requireActor` gate flipped | Same flip-only reporting as `payoutRefGateChanged`. |
+
+Reading rules for `diffTaskSnapshots`:
+
+- Only the dimensions above are compared. The snapshot version `v`
+  and the configuration fields (`maxResubmits`, `maxDisputes`,
+  `maxVisitsByState`, `maxPayoutAmount`, `rolePolicy`) are
+  deliberately not reported: the version is schema metadata and the
+  rest is task configuration, not task state. The idempotency keys
+  and the four gates are the exceptions — the key set grows with
+  every keyed dispatch, and a flipped gate changes which dispatches
+  the restored task will accept, so both are audit-relevant state.
+- History is append-only, so `b`'s history must be an extension of
+  `a`'s — the same entries in the same order (compared by canonical
+  JSON, so key order alone is not a rewrite), then zero or more new
+  ones whose `seq` continues without gaps. A shorter `b` or a
+  rewritten entry throws
+  `snapshot diff failed: history of task … diverged at entry N …`,
+  and an appended entry breaking seq continuity throws the same way
+  at that entry's seq — a rewritten audit entry is tampering (or a
+  restore from a different lineage), not progress. Snapshots of
+  different tasks throw `cannot diff snapshots of different tasks …`.
+- Both inputs are shape-checked first (tagged
+  `invalid snapshot diff`), so a non-snapshot fails here rather than
+  diffing as "no change". This is a comparison, not a validation:
+  transition legality, from/to continuity, timestamp order, seq
+  numbering inside `a` itself, history/state consistency, and the
+  hash chain are not re-checked — run untrusted input through
+  `TaskLifecycle.fromJSON()` (or `verifyHistoryChain`) first.
+- The call is pure: neither snapshot is mutated, and
+  `historyAppended.entries` and the `slaChanged` maps are detached
+  copies.
+
+`QuorumSnapshotDiff` fields, in declaration order:
+
+| Field | Type | Present when | Meaning |
+| --- | --- | --- | --- |
+| `thresholdChanged` | `{ from: number, to: number }` | The approval threshold moved | For example a 2-of-5 quorum re-chartered to 3-of-5. |
+| `signersChanged` | `{ from: string[], to: string[] }` | The signer set moved | Compared as a set: `signers` is config order, not meaning, so a pure reordering is not a change. `from` / `to` each keep their own snapshot's order. |
+| `maxApprovalAgeMsChanged` | `{ from: number \| undefined, to: number \| undefined }` | The approval expiry window moved | Absent means "no window", so setting or clearing the window (`undefined` → a number, or the reverse) is a change, not a no-op. |
+| `approvalsAdded` | `ApprovalLogEntry[]` | At least one approval is in `b` but not in `a` | Detached copies of the new entries, in snapshot order. Present only when non-empty. |
+| `approvalsRemoved` | `ApprovalLogEntry[]` | At least one approval is in `a` but not in `b` | Detached copies of the vanished entries (for example a revoke), in snapshot order. Present only when non-empty. |
+| `approvalsModified` | `ApprovalLogEntry[]` | An entry kept its identity but its content moved | The `b` version of each such entry. In practice this is the in-place `verified` upgrade — `approveSigned()` on a still-counting approval flips its flag, keeping the same timestamp and evidence, without appending a new entry. Reporting it as an add plus a remove would double-count one vote's proof arriving late. Present only when non-empty. |
+| `approvalsChanged` | `boolean` | Always | The master switch: `true` when any approval was added, removed, or modified. A caller can branch on this one field without probing the three lists. |
+
+Reading rules for `diffQuorumSnapshots`:
+
+- `approvalsChanged` is the one deliberate departure from the
+  absent-means-unchanged rule: it is always present, so two identical
+  quorum snapshots diff to `{ approvalsChanged: false }`, not to
+  `{}`. Every other key follows the shared rule.
+- An approval's identity is its signer id plus its timestamp
+  (`signerId` + `at`); its content is the whole entry (`evidence` /
+  `verified`). That makes the three approval cases fall out exactly
+  once each: a fresh approval is one added entry; a revoke removes
+  the signer's entries; an expired signer's re-approval appends a
+  fresh entry while the old one stays in the trail, so it is one
+  added entry, not an add-plus-remove pair; and a same-identity
+  content move is one modified entry, never an add-plus-remove pair.
+  This port's unsigned restore keeps `verified: true` flags exactly
+  as recorded, so a restore never manufactures a modified entry by
+  dropping a flag.
+- Only `threshold`, the `signers` set, `maxApprovalAgeMs`, and the
+  approval set are compared; `v` is not reported. The two snapshots
+  may legitimately have been taken under different configurations —
+  that is the point of diffing them.
+- Both inputs are validated through the same strict shape bar
+  `restoreQuorum` applies (minus the config match), so a malformed
+  snapshot throws `invalid quorum snapshot: …` instead of being
+  silently compared. This is a comparison, not a lineage check: a
+  quorum log legitimately shrinks on revoke, so no append-only
+  invariant is enforced the way the task diff enforces one.
+- The call is pure: neither snapshot is mutated, and the returned
+  entries are detached copies.
+
+`TaskSettlementsSummaryDiff` fields, in declaration order. Every
+field is optional, and two identical summaries diff to `{}`. Each
+entry is a `{ from, to }` pair of the underlying summary figure —
+a count pair for the count fields, an integer minor-unit pair for
+the money fields:
+
+| Field | Type | Present when | Meaning |
+| --- | --- | --- | --- |
+| `tasksChanged` | `{ from: number, to: number }` | The batch task count moved | Tasks of every state in the batch, before and after. |
+| `paidChanged` | `{ from: number, to: number }` | The `PAID` task count moved | How many tasks in the batch have settled. |
+| `quotedTotalChanged` | `{ from: number, to: number }` | The quoted total moved | Sum of the last `ACCEPT` quotes across `PAID` tasks, in integer minor units. |
+| `paidTotalChanged` | `{ from: number, to: number }` | The paid total moved | Sum of the recorded settled amounts across `PAID` tasks, in integer minor units. |
+| `gapChanged` | `{ from: number, to: number }` | The net gap moved | `quotedTotal - paidTotal`, in minor units; negative means the batch settled more than it was quoted. Reported separately from the two totals: a re-run that moves both totals by the same amount leaves the gap untouched and reports no `gapChanged`, while a move in the gap alone is still visible. |
+| `mismatchedChanged` | `{ from: number, to: number }` | The mismatched count moved | `PAID` tasks whose settled amount differs from their quote. |
+| `unquotedPaidChanged` | `{ from: number, to: number }` | The unquoted-paid count moved | `PAID` tasks with no recorded quote on their last `ACCEPT` entry (or no `ACCEPT` entry at all). |
+| `unquotedPaidTotalChanged` | `{ from: number, to: number }` | The unquoted-paid total moved | The settled amount of the `unquotedPaid` tasks, in minor units — the part of `paidTotal` the gap cannot attribute to a quote. |
+
+Reading rules for `diffTaskSettlementsSummaries`:
+
+- Every comparison is an exact integer comparison — all eight
+  summary fields are integer minor units or counts, so there is no
+  float tolerance to disagree about and a sub-cent noise entry can
+  never appear. Count and money companions report independently:
+  `unquotedPaidTotal` can move while `unquotedPaid` stands still,
+  and only the moved pair appears.
+- The shape check still runs — both inputs must be summaries at all
+  (all eight fields present, no unknown fields, every field a
+  non-negative safe integer except `gap`) — so `{}` against `{}`
+  throws `invalid task settlements summary diff: …` instead of
+  reporting a false "no change". Consistency is deliberately not
+  checked: neither summary's `gap` identity nor its cross-field
+  figures are re-verified, so a gap-only move reports as a plain
+  `gapChanged`.
+- There is no identity guard. A summary carries no batch id, so
+  diffing summaries of two different batches is the caller's
+  responsibility — the diff answers "what moved", never "are these
+  the same batch".
+- The call is pure: neither summary is mutated, and the diff is a
+  fresh object.
+
+Worked example — one dispatch on the task side, one fresh vote on
+the quorum side, one re-run on the summary side:
+
+```ts
+const before = task.toJSON();
+task.dispatch("PUBLISH", { actor: "researcher" });
+diffTaskSnapshots(before, task.toJSON());
+// { stateChanged: { from: "DRAFT", to: "OPEN" },
+//   historyAppended: { fromSeq: 1, toSeq: 1, entries: [/* seq 1 */] } }
+
+diffTaskSnapshots(before, before); // {} — identical snapshots
+
+const qBefore = quorum.snapshot();
+quorum.approve("mod-3");
+diffQuorumSnapshots(qBefore, quorum.snapshot());
+// { approvalsAdded: [{ signerId: "mod-3", at: "…" }],
+//   approvalsChanged: true }
+
+diffQuorumSnapshots(qBefore, qBefore); // { approvalsChanged: false }
+
+diffTaskSettlementsSummaries(
+  { tasks: 6, paid: 3, quotedTotal: 650000, paidTotal: 1634900,
+    gap: -984900, mismatched: 1, unquotedPaid: 1, unquotedPaidTotal: 1009850 },
+  { tasks: 6, paid: 3, quotedTotal: 650000, paidTotal: 1635000,
+    gap: -985000, mismatched: 1, unquotedPaid: 1, unquotedPaidTotal: 1009850 },
+);
+// { paidTotalChanged: { from: 1634900, to: 1635000 },
+//   gapChanged: { from: -984900, to: -985000 } }
+```
 
 ### Hash-chained audit history
 
@@ -2201,7 +2366,9 @@ two different batches is the caller's responsibility. Both inputs
 must still be summaries at all — a missing or unknown field, or a
 non-integer field, throws
 `invalid task settlements summary diff: …` instead of diffing as
-no change or a phantom move (backlog #1276).
+no change or a phantom move (backlog #1276). The full
+`TaskSettlementsSummaryDiff` field table is collected under
+"Snapshot diff types" in the Persistence section.
 
 ### Payout webhooks
 
@@ -3814,7 +3981,9 @@ succeeds, and an envelope without an expiry never expires. The unsigned `snapsho
 `diffQuorumSnapshots(a, b)` compares two snapshots field by field — threshold, signer set,
 expiry window, and the approval set — reporting added / removed / modified approvals (an
 in-place `verified` upgrade is one modification) plus an `approvalsChanged` master switch, for
-the governance-audit question of what moved since the last stored snapshot.
+the governance-audit question of what moved since the last stored snapshot. The full
+`QuorumSnapshotDiff` field table is collected under "Snapshot diff types" in the Persistence
+section.
 
 Honest caveat: approvals are caller-trust claims by default —
 `approve()` records that a signer id approved, with no cryptography
