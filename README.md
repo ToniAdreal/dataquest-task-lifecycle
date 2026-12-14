@@ -3041,6 +3041,119 @@ deadline that fires while endpoints are still queued reports those
 endpoints as deadline failures with 0 attempts and no request made;
 results stay in endpoint order either way.
 
+#### Outbox types
+
+The four exported outbox types in `src/settlementWebhook.ts`
+(re-exported from the package entry) are the failure ledger's data
+contract: the accumulated per-pair record, its point-in-time counts,
+and the retry runner's aggregate outcome. The input side is
+deliberately a different shape — `recordAttempt()` takes a
+`PayoutWebhookOutboxAttempt` describing one outcome (including an
+informational HTTP `status`, which is validated as a finite integer
+but not stored, and an `at` that defaults to the outbox clock,
+including when passed explicitly as `undefined`) and folds it into
+the accumulated entry below.
+
+`PayoutWebhookOutboxEntry` is one tracked `(endpoint, eventId)`
+pair's accumulated failure record, as returned by `pending()` and
+`deadLetter()`:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `endpoint` | `string` | Always | The destination URL half of the pair key, exactly as recorded (a non-empty string, validated at record time). One endpoint's failures never count toward another endpoint's pair, even when a fan-out shares one `eventId` across endpoints. |
+| `eventId` | `string` | Always | The payout event half of the pair key (non-empty, at most `MAX_EVENT_ID_LENGTH` — 256 — characters; an overlong id is rejected at record time, never truncated, because truncation would change the key). |
+| `attempts` | `number` | Always | Consecutive failures recorded for this pair since its last success, capped at the outbox's `maxAttempts`: the pair is pending while `attempts < maxAttempts` and dead-lettered once `attempts` reaches the cap, and later failures refresh `lastError`/`lastAt` without pushing the count past it. `0` occurs only for a pair redriven from the dead letter that has not failed again yet in its new round; its next failure counts from `1`. |
+| `lastError` | `string` | Only when the most recent recorded failure supplied one | The failure reason handed to `recordAttempt()`, truncated at record time to `MAX_OUTBOX_ERROR_LENGTH` (1024) characters: a truncated value ends with `…[truncated]` and is exactly the cap long, while a value at or under the cap is stored verbatim. A later failure recorded without an `error` clears the field — it is absent, never a stale earlier message — and a redriven entry carries none, because the old error belonged to the exhausted round. |
+| `lastAt` | `number` | Always | Milliseconds since the epoch of the most recent recorded failure (the attempt's `at`, or the outbox clock when none was supplied). A redriven pair carries its redrive time here instead, until it fails again. |
+
+Both list readers return fresh copies in first-recorded order —
+mutating a returned entry does not affect the ledger — and a success
+(`recordAttempt()` with `ok: true`, or `acknowledge()`) removes the
+pair entirely, so it appears in neither list and a later failure
+starts a new entry at `attempts: 1`.
+
+`PayoutWebhookOutboxStats` is the point-in-time observability
+snapshot returned by `stats()` — the same populations as the two
+lists, counted without materializing them:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `size` | `number` | Always | Tracked `(endpoint, eventId)` pairs — the same number as the `size` getter, and always `pending + deadLettered`. |
+| `pending` | `number` | Always | Pairs that have failed but not yet exhausted their retries (`attempts < maxAttempts`) — the same population as `pending()`, so `stats().pending === pending().length` at the same instant. |
+| `deadLettered` | `number` | Always | Pairs that have exhausted their retries (`attempts >= maxAttempts`, which given the cap means `attempts === maxAttempts`) — the same population as `deadLetter()`, the pairs that need a human. |
+| `totalAttempts` | `number` | Always | The sum of `attempts` over every tracked pair, dead-lettered pairs included at their capped value — a pair that failed three times contributes `3`, not `1`. It is a cumulative failure count, not a delivery count: a pair stops contributing the moment it is delivered and cleared. |
+
+`stats()` is a pure read returning a fresh object: it records and
+drops nothing, and an empty ledger reports four zeros.
+
+The persisted form wraps these entries without adding fields of
+their own: `exportSnapshot()` returns exactly `{ v: 1, entries }`
+(the literal `1` is the only snapshot version that exists, and
+`restore()` rejects any other value, including a missing `v`), with
+one entry per tracked pair in first-recorded order. The snapshot
+carries no configuration and no derived counts: the
+pending/dead-lettered boundary is re-derived at restore from each
+entry's `attempts` against the *restoring* outbox's `maxAttempts`,
+so the same snapshot restored under a stricter cap can read a pair
+as dead-lettered that was pending when exported, and vice versa.
+The unsigned snapshot is trusted configuration, as described above:
+use the signed envelope when the persisted file is not fully
+trusted.
+
+`PayoutWebhookOutboxRetrySummary` is the aggregate outcome of
+`retryPayoutWebhookOutbox(outbox, deliverOne, opts?)`:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `attempted` | `number` | Always | `deliverOne` calls made during the run, including calls that threw or resolved to a non-boolean (each is recorded as a failed attempt — a thrown error with its message, a non-boolean with the named `deliverOne must resolve to a boolean` error — and the run continues). Across multiple rounds the same pair can be attempted again, so this can exceed the pending count the run started with; a pair that dead-letters mid-run is not revisited by a later round. `0` on a dry run, which never calls `deliverOne`. |
+| `acknowledged` | `number` | Always | Pairs cleared by a successful re-delivery during the run. `0` on a dry run. |
+| `stillPending` | `number` | Always | `outbox.pending().length` when the run ended — pairs that still have retries left, including pairs the run never reached because it aborted. |
+| `deadLettered` | `number` | Always | `outbox.deadLetter().length` when the run ended. This counts every dead-lettered pair in the ledger at that moment: pairs that exhausted their retries during the run and pairs that were already dead-lettered before it started (which are never attempted). |
+| `aborted` | `boolean` | Always | `true` only when the run stopped early because the caller's `signal` aborted at a round boundary. Attempts already made keep their results either way. |
+| `wouldRetry` | `PayoutWebhookOutboxRetryDryRunEntry[]` | Dry runs only | The pairs a dry run would have retried, in `pending()` order. Absent on every live run — a live summary never carries the field — and an already-aborted dry run reports an empty list, because the abort stops the run before any pair is selected. |
+
+For a run over a ledger nothing else mutates, the counts close:
+`acknowledged + stillPending + deadLettered` equals the number of
+pairs the ledger tracked when the run started, because every tracked
+pair ends the run either cleared, still pending, or dead-lettered.
+Note the two easily confused names: an entry's `attempts` is that
+pair's capped consecutive-failure count, while the summary's
+`attempted` is the run's uncapped count of `deliverOne` calls; and
+`deadLettered` means the same population in `stats()` and in the
+summary, read at different moments — whenever `stats()` is called,
+versus when the run ended.
+
+`PayoutWebhookOutboxRetryDryRunEntry` is one pair a dry run would
+have retried:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `endpoint` | `string` | Always | The endpoint the pair would have been re-delivered to. |
+| `eventId` | `string` | Always | The event the pair would have been re-delivered for. |
+| `wouldRetry` | `true` | Always | The literal `true`: this pair is in the pending selection the dry run made. It answers only "would be attempted", never "would succeed" — the dry run never calls `deliverOne`, so a pair whose delivery would fail is still listed. Dead-lettered pairs are never listed. |
+
+Each dry-run entry is a fresh object, and a dry run changes nothing
+in the ledger — no delivery, no recording, no sleep, and not even a
+reading of the runner clock — so rehearsing and then running the
+live retry still delivers every pair:
+
+```ts
+const s = outbox.stats();
+if (s.deadLettered > 0) {
+  // Page a human with the exhausted pairs: outbox.deadLetter()
+}
+const preview = await retryPayoutWebhookOutbox(outbox, deliverOne, { dryRun: true });
+// preview: { attempted: 0, acknowledged: 0, stillPending, deadLettered, aborted: false,
+//            wouldRetry: [{ endpoint, eventId, wouldRetry: true }, ...] }
+```
+
+Honest limit: these types describe an in-memory ledger and an
+in-process runner. The outbox never retries on its own, the runner
+persists nothing, and a process that dies loses the ledger unless it
+exported a snapshot first — retries across restarts or processes must
+be built over shared storage, with these shapes as the per-pair
+record to store.
+
 #### Batch result types
 
 The two exported batch result types in `src/settlementWebhook.ts`
