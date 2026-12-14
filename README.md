@@ -2127,6 +2127,100 @@ shape-checks both reports first, but it does not re-check that
 either report's `remaining` equals `quoted - paid` — the
 arithmetic stays the builders' / parsers' job.
 
+#### Report diff types
+
+The report diff type (`src/settlementSummary.ts`, re-exported from
+the package entry) is one plain-data shape built on one rule:
+absent means unchanged. Every field of `TaskSettlementReportDiff`
+is optional, so two identical reports diff to `{}` and a field
+present in the diff always carries a real move — there is no
+`changed: false` placeholder to filter out. The `taskId` itself is
+never reported: it is the identity the two reports must share, and
+reports of different tasks throw instead of diffing. Every money
+figure on a report is already an integer in minor units, so every
+comparison is exact — unlike escrow's report diff, which compares
+raw floats at integer-cent precision, there is no tolerance to
+disagree about here. The one nested value, `mismatch`, compares by
+its three carried figures (`quoted` / `paid` / `delta`): a mismatch
+whose delta moved by a cent reports, while a mismatch rebuilt with
+identical figures does not.
+
+`TaskSettlementReportDiff` fields, in declaration order. Each
+present field is a `{ from, to }` pair holding the `a` value and
+the `b` value:
+
+| Field | Type | Present when | Meaning |
+| --- | --- | --- | --- |
+| `stateChanged` | `{ from: TaskState, to: TaskState }` | The lifecycle state moved | The task's position before and after — for example `PAYOUT_PENDING` → `PAID` when the closing `PAYOUT_COMPLETE` lands. |
+| `quotedChanged` | `{ from: number \| undefined, to: number \| undefined }` | The quoted (owed) amount moved | The last `ACCEPT` quote in integer minor units. `undefined` means no quote is recorded, so a quote that appeared (or vanished) is a move, and a quoted 0 is distinct from no quote. |
+| `paidChanged` | `{ from: number \| undefined, to: number \| undefined }` | The settled amount moved | Every `PARTIAL_PAYOUT` installment plus the `PAYOUT_COMPLETE` amount, in integer minor units. `undefined` means nothing settled is recorded; a settled 0 still counts as recorded and is distinct from `undefined`. |
+| `remainingChanged` | `{ from: number \| undefined, to: number \| undefined }` | The outstanding balance moved | `quoted - paid` in integer minor units, positive still owed, zero settled exactly, negative overpaid. Present only when both amounts were recorded, so it appears exactly when the second side lands; it is reported separately from `quotedChanged` / `paidChanged` — both sides moving by the same amount leaves the balance untouched and reports no `remainingChanged`. |
+| `payoutRefChanged` | `{ from: string \| undefined, to: string \| undefined }` | The payout reference moved | The external payment reference from the last `PAYOUT_COMPLETE` entry — which transfer settled the task. A re-settlement against a new transfer is a change even when every figure agrees. A reference on `REQUEST_PAYOUT` alone never appears on a built report. |
+| `mismatchChanged` | `{ from: PayoutMismatch \| undefined, to: PayoutMismatch \| undefined }` | The discrepancy appeared, vanished, or any of its three figures moved | The quote-vs-settled discrepancy exactly as `payoutMismatch()` reports it — on a built report, present only when the task is `PAID`, both amounts were recorded, and they differ in integer minor units, so settling exactly as quoted reports `to: undefined`. The carried figures are major-unit numbers (`quoted` / `paid` verbatim, including a legacy sub-cent `100.004`; `delta` an exact multiple of 0.01), compared exactly on all three. Both sides are detached copies. |
+| `completeChanged` | `{ from: boolean, to: boolean }` | The settlement-complete verdict flipped | `isSettlementComplete()`'s default presence-only verdict: `PAID` and the last `PAYOUT_COMPLETE` entry carries both a `payoutRef` and a `payoutAmount`. An under- or overpayment is still "complete", so a money move alone never flips it — the closing entry, or its reference arriving, does. |
+
+Reading rules for `diffTaskSettlementReport`:
+
+- Presence itself is a move on the five optional dimensions
+  (`quoted`, `paid`, `remaining`, `payoutRef`, `mismatch`):
+  `undefined` → a value and a value → `undefined` both report,
+  even when the figures that stayed put agree. `state` and
+  `complete` are always present on a report, so they report plain
+  value moves and flips.
+- The derived dimensions report on their own entries, never folded
+  into `quotedChanged` / `paidChanged`: an installment landing
+  moves `paidChanged` and `remainingChanged` together while
+  `completeChanged` stays absent (the task is still
+  `PAYOUT_PENDING` until the closing `PAYOUT_COMPLETE`), and a
+  `payoutRef` arriving on the completion entry reports
+  `payoutRefChanged` and `completeChanged` together.
+- Both inputs are shape-checked before any field compare, so a
+  non-report throws instead of diffing as "no change" or as a
+  phantom move: a non-object throws
+  `invalid task settlement report diff: both reports must be objects`,
+  and a record-shaped but malformed report throws
+  `invalid task settlement report diff: …` naming the fault (an
+  unknown field; a missing `taskId` / `state` / `complete`; a
+  `taskId` that is empty or over `MAX_TASK_ID_LENGTH` (256)
+  characters; a `state` that is not a `TaskState`; a
+  `quoted` / `paid` that is not a non-negative safe integer or a
+  `remaining` that is not a safe integer when present; a
+  `payoutRef` that is empty or over `MAX_PAYOUT_REF_LENGTH` (256)
+  characters when present; a `mismatch` that is not exactly
+  `{ quoted, paid, delta }` with finite numbers; a `complete` that
+  is not a boolean). Reports of different tasks throw
+  `task settlement report diff failed: cannot diff reports of different tasks ("<a>" vs "<b>")`.
+- This is a comparison, not a validation: it does not re-check that
+  either report's `remaining` equals `quoted - paid`, that its
+  `mismatch` is present exactly when a `PAID` task's amounts differ
+  (or that its `delta` arithmetic holds), or that its figures match
+  any audit history — a well-shaped but arithmetically wrong pair
+  still diffs field by field. Run a report through
+  `buildTaskSettlementReport` (or its history through
+  `verifyHistoryChain`) when the input itself is untrusted; the
+  JSON / CSV / NDJSON transports recompute the arithmetic at their
+  boundaries.
+- The call is pure: neither report is mutated, and every object the
+  diff carries — the `mismatch` copies — is detached from the
+  inputs.
+
+```ts
+import { diffTaskSettlementReport } from "dataquest-task-lifecycle";
+
+const before = { taskId: "T-1", state: "PAYOUT_PENDING",
+  quoted: 10000, paid: 7000, remaining: 3000, complete: false };
+const after = { taskId: "T-1", state: "PAYOUT_PENDING",
+  quoted: 10000, paid: 10000, remaining: 0, complete: false };
+diffTaskSettlementReport(before, after);
+// { paidChanged: { from: 7000, to: 10000 },
+//   remainingChanged: { from: 3000, to: 0 } }
+// (The quote did not move; the second installment closed the
+// balance. `complete` did not move either — the task is still
+// `PAYOUT_PENDING` until the closing `PAYOUT_COMPLETE`.)
+
+diffTaskSettlementReport(before, before); // {} — identical reports
+```
+
 `payoutMismatch()` returns `undefined` — no mismatch to report — when
 the task is not `PAID`, when either amount was never recorded (the
 library cannot compare what it cannot observe), or when the two
@@ -2319,6 +2413,109 @@ time before any CSV parsing and a correctly-signed but
 arithmetically wrong CSV still reports the arithmetic error. The
 two forms never accept each other, and the secret is never written
 into the text.
+
+#### Summary CSV types
+
+The summary CSV type (`src/settlementSummary.ts`, re-exported from
+the package entry) is an alias, not a subset:
+`TaskSettlementsSummaryCsv` is the whole `TaskSettlementsSummary`,
+nothing less. Unlike escrow's `SettlementReportCsv`, which drops
+its report's deposit breakdown, settlement parameters, and audit
+window, this CSV carries all eight summary fields, so a parsed
+value is the full summary and re-renders byte-identically; no
+field is ever invented on import. The single-report sibling
+`TaskSettlementReportCsv` makes the same whole-value choice for
+one task's report (ten columns, the nested `mismatch` flattened);
+the two aliases differ in what they carry — a batch position
+versus one task's position — never in how much of it they carry.
+
+`TaskSettlementsSummaryCsv` columns, in canonical order — the
+declaration order of `TaskSettlementsSummary`, which is also the
+JSON rendering's key order. The header row is exactly
+`tasks,paid,quotedTotal,paidTotal,gap,mismatched,unquotedPaid,unquotedPaidTotal`,
+followed by exactly one data row:
+
+| Column | Summary field | Cell form | Meaning |
+| --- | --- | --- | --- |
+| 1 | `tasks` | Canonical integer, non-negative | Number of tasks in the batch, of every state. Only `PAID` tasks contribute to any money figure or count below. |
+| 2 | `paid` | Canonical integer, non-negative | Number of `PAID` tasks in the batch. Never exceeds `tasks` in a well-formed document. |
+| 3 | `quotedTotal` | Canonical integer, non-negative | Sum of the last `ACCEPT` quotes across `PAID` tasks, in integer minor units. A `PAID` task with no recorded quote contributes 0 here and is counted in `unquotedPaid` instead. |
+| 4 | `paidTotal` | Canonical integer, non-negative | Sum of the recorded settled amounts across `PAID` tasks, in integer minor units. |
+| 5 | `gap` | Canonical integer, may be negative | `quotedTotal - paidTotal` in minor units: the batch's net owed-minus-settled gap. Negative means the batch settled more than it was quoted. The only column that may carry a minus sign. |
+| 6 | `mismatched` | Canonical integer, non-negative | Number of `PAID` tasks whose settled amount differs from their quote — the `payoutMismatch` population. Never exceeds `paid`. |
+| 7 | `unquotedPaid` | Canonical integer, non-negative | Number of `PAID` tasks with no recorded quote on their last `ACCEPT` entry (or no `ACCEPT` entry at all). Never exceeds `paid`. |
+| 8 | `unquotedPaidTotal` | Canonical integer, non-negative | Settled amount of the `unquotedPaid` tasks, in minor units — the part of `paidTotal` the gap cannot attribute to a quote. Never exceeds `paidTotal`. With it, `gap + unquotedPaidTotal` is the negated sum of the per-task `payoutMismatch` deltas. |
+
+Reading rules for `renderTaskSettlementsCsv` /
+`parseTaskSettlementsCsv`:
+
+- Every cell is a canonical integer spelling — `0`, a positive
+  integer with no leading zeros, or a negative integer with no
+  leading zeros. `5.0`, `1e3`, `007`, `-0`, `+5`, and ` 5` are all
+  rejected (`cannot parse task settlements CSV: <field> must be a
+  canonical integer, …`), so a parsed summary re-renders
+  byte-identically instead of silently normalizing the spelling a
+  caller wrote. Every value must also be a safe integer
+  (`Number.MAX_SAFE_INTEGER` bound): past it, `Number` would
+  round-trip to a different figure and break the
+  `parse(render(s)) === s` identity both directions promise.
+  Integers contain no comma, quote, or line break, so no cell ever
+  needs quoting in practice; the renderer still runs every value
+  through the RFC 4180 escaper, and the parser accepts RFC 4180
+  quoted fields, a UTF-8 BOM, CRLF/CR endings, and trailing blank
+  lines as transport artifacts.
+- Both directions enforce the same shape plus self-consistency,
+  failing closed with the direction's prefix
+  (`cannot render task settlements summary as CSV: …` on export,
+  `cannot parse task settlements CSV: …` on import): exactly the
+  eight fields (a missing or unknown field is rejected), every
+  field a safe integer, every field non-negative except `gap`,
+  `gap === quotedTotal - paidTotal`, and the four cross-field
+  consistencies a real `summarizeTaskSettlements` output always
+  satisfies (`paid <= tasks`, `mismatched <= paid`,
+  `unquotedPaid <= paid`, `unquotedPaidTotal <= paidTotal`). The
+  document must hold exactly two records — header plus one data
+  row; a blank record anywhere but the trailing line-ending noise
+  changes the record count and fails. This is structural
+  validation only: importing a summary does not re-verify the
+  audit histories it claims to summarize — a hand-built row with
+  internally consistent fields parses, just as it would render.
+- The keyed form adds no column: with `{ auditSecret }`, a
+  `#mac:v1:<hex>` trailer line follows the data row, the
+  HMAC-SHA256 digest over the domain-separated input
+  `task-settlements-summary-csv:v1\n` followed by the plain CSV
+  text exactly as rendered (header and data row joined by `\n`,
+  no trailing newline) — a tag distinct from the single-report
+  CSV's `task-settlement-report-csv:v1`, so trailers never
+  cross-verify. The trailer is checked before any CSV parsing
+  (transport noise normalized away first, the MAC compared in
+  constant time), and only then do the structural and arithmetic
+  checks above run, so a correctly-signed but arithmetically
+  wrong CSV still reports the arithmetic error. The two forms
+  never accept each other: a keyed document parsed without a
+  secret fails the record count (the trailer is a third record),
+  and a plain document parsed with a secret fails the trailer
+  check. The secret is a non-empty string or `Buffer` (the same
+  `AuditChainOptions` shape the hash-chain functions take), never
+  written into the text; an empty or mistyped secret is a
+  configuration error on both sides. The MAC authenticates the
+  CSV text; it does not re-verify the audit histories.
+- Both calls are pure: the summary is only read on render, the
+  input string only read on parse, and a parse returns a fresh
+  object — a second parse of the same text yields an independent
+  copy.
+
+```ts
+import {
+  parseTaskSettlementsCsv,
+  renderTaskSettlementsCsv,
+} from "dataquest-task-lifecycle";
+
+renderTaskSettlementsCsv(summary);
+// => "tasks,paid,quotedTotal,paidTotal,gap,mismatched,unquotedPaid,unquotedPaidTotal\n6,3,650000,1634900,-984900,1,1,1009850"
+parseTaskSettlementsCsv(renderTaskSettlementsCsv(summary));
+// => the same summary — all eight fields, nothing invented
+```
 
 The same summary also has a plain-text form for a log line or a
 terminal paste: `renderTaskSettlements(summary)` prints a title
