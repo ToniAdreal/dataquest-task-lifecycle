@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2778 tests, all local
+npm test   # 2795 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -4811,6 +4811,59 @@ too — no error hook can ever break dispatch or starve peers.
 Invalid options (non-object `opts`, non-function `onError`) fail fast
 with a clear `invalid subscribe: …` error.
 
+#### Callback shape (`TaskEventListener`)
+
+The listener type is `(event, from, to, entry) => void` — exactly
+four arguments, pinned by `test/taskEventListener.test.ts`:
+
+| Argument | Type | Reading |
+| --- | --- | --- |
+| `event` | `TaskEvent` | The dispatched event. |
+| `from` | `TaskState` | The state before the dispatch. |
+| `to` | `TaskState` | The state after it (already `task.state` when the listener runs — notification is after the append). |
+| `entry` | `TaskHistoryEntry` | The exact appended audit entry, as one frozen, detached object shared by every listener in the round (`entry === entry` across listeners, `entry !== task.history.at(-1)`, JSON-equal to it). Keys in order: `seq`, `event`, `from`, `to`, `at`, `prevHash`, then the optional payload fields the dispatch carried (`actor`, `note`, `quotedAmount`, …), then `hash`. The first entry's `prevHash` is `GENESIS_PREV_HASH`; each later `prevHash` is the previous entry's `hash`. |
+
+Shape rules the pins lock in:
+
+- **Synchronous contract.** The return value is ignored and an
+  `async` listener is not awaited: `dispatch()` returns before the
+  listener's post-`await` continuation runs, and a late rejection
+  is unhandled rather than routed to `onError`.
+- **`onError` context.** The hook receives `(err, context)` where
+  `err` is the exact thrown value (a non-`Error` throw arrives
+  verbatim) and `context` is exactly `{ event, from, to }` — no
+  `entry`, no task handle. A throwing `onError` is swallowed the
+  same way.
+- **Options.** `SubscribeOptions` has the single optional field
+  `onError`. `{}` and a runtime `{ onError: undefined }` both
+  subscribe plainly; unknown keys are ignored, so a misspelled
+  `onerror` silently subscribes without a hook. Validation is
+  fail-fast with named errors (`invalid subscribe: listener must
+  be a function, got …`, `… options must be an object, got …`,
+  `… onError must be a function, got …`) and a failed subscribe
+  registers nothing.
+- **Identity unsubscribe.** Registering the same function twice is
+  two registrations (called twice per dispatch, `listenerCount`
+  counts both). Each unsubscribe call removes the first remaining
+  registration of that function — so with a duplicated function,
+  calling one handle twice removes both — and an unsubscribe with
+  nothing left to remove is a no-op.
+- **Snapshot rounds.** Each notification iterates a snapshot of
+  the listener list: subscribing during a round takes effect from
+  the next dispatch, and unsubscribing a peer mid-round does not
+  stop the peer running in the current round.
+- **Reentrancy.** A listener may dispatch: the nested dispatch's
+  whole notification round completes before the outer round moves
+  to its next listener.
+- **Silence cases.** A failed dispatch and an idempotent replay
+  (same `idempotencyKey`, no append) notify nobody.
+- **Shallow freeze (honest limit).** The delivered entry is a
+  shallow copy: its nested `splitCents` object on an
+  `ARBITRATE_SPLIT` entry is the history entry's own object and is
+  not itself frozen. Treat the whole entry as read-only; rewriting
+  `entry.splitCents` would rewrite the live audit entry (and
+  `verifyHistoryChain` would then report the break).
+
 Honest caveat: subscriptions are in-memory only — they do not survive
 `toJSON()`/`fromJSON()`/`fromHistory()` (rehydrated tasks start with
 zero listeners), and the library provides no durable fan-out (queues,
@@ -4980,7 +5033,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2778 tests covering the happy path, reject→resubmit
+`npm test` runs 2795 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
