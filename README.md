@@ -928,6 +928,84 @@ entry. Illegal options throw
 `invalid expireOverdueTasks options: …` fail-fast, before any
 screening.
 
+`ExpireOverdueTasksOptions` (`src/taskLifecycle.ts`, re-exported
+from the package entry) is that optional fourth argument —
+`expireOverdueTasks(tasks, now, at, opts)`. It has exactly one
+field, and an omitted `opts`, an empty object, `{ dryRun: undefined }`,
+and `{ dryRun: false }` all behave identically (the live run):
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `dryRun` | `boolean` | `false` | Rehearse instead of expiring. With `true`, the executor screens the same overdue set in the same batch order but dispatches nothing: no state change, no history append, no subscription notification. Each result carries `wouldExpire` — true exactly when the live run would have expired that task (an `EXPIRE` edge is legal from its current state, the resolved audit timestamp is not earlier than its last history entry, and the `system` actor passes its `rolePolicy` when the policy lists `EXPIRE`) — and, when false, either the same-wording `error` the live run would have reported or `unexpirable: true` when the task's state has no `EXPIRE` edge. `expired` is false throughout a dry run and `entry` is never present. A non-boolean `dryRun` throws `invalid expireOverdueTasks options: dryRun must be a boolean, got …` (the value rendered with `JSON.stringify`, so a `BigInt` or circular `dryRun` value surfaces as that serializer's bare `TypeError` instead of the named error — pass a real boolean). |
+
+Unknown `opts` keys are ignored — this options type has no
+unknown-key gate — so a misspelled key such as `dryrun` silently
+runs live; check the spelling against the table. The audit-timestamp
+pin is deliberately **not** a field of this type: it is the
+executor's positional third argument, `at` (a `Date` normalized
+with `toISOString()`, or a canonical ISO-8601 string; omitted, the
+pin stays the screening `now`). That is the one structural
+difference from the sibling escrow executor, whose
+`ExpireOverdueEscrowsOptions` carries both `dryRun` and `at` in a
+single third argument; the pin semantics themselves — the #552
+rule, the no-backward-clock per-task failure, fail-fast validation
+in a dry run too — are the same on both sides. An `at` key placed
+inside this `opts` object is just another ignored unknown key: the
+batch still stamps the screening `now`.
+
+Four reading rules complete the contract. Validation runs in a
+fixed order and any throw leaves every task untouched: the `opts`
+shape first (a `null`, array, or non-object `opts` throws
+`invalid expireOverdueTasks options: opts must be an object`, then
+the `dryRun` boolean check), then the `at` pin (`invalid at: …`),
+then screening — the batch guard (`invalid expiredTasks: …` for a
+non-array batch or a non-`TaskLifecycle` entry) before the clock
+check (`invalid now: expected a valid Date`, which fires even for
+an empty batch). The escrow counterpart validates its clock before
+its pin; here a bad pin is reported before a bad batch, and a bad
+batch before a bad clock. The result shapes are disjoint by mode:
+a dry-run result always carries `wouldExpire` and never `entry`,
+while a live result never carries `wouldExpire` — it reports
+`{ task, expired: true, entry }` on success, `{ task, expired:
+false, unexpirable: true }` for a task whose state has no `EXPIRE`
+edge, and `{ task, expired: false, error }` for an attempted
+expiry that failed. The dry run predicts in a fixed check order —
+audit clock first, then edge legality, then the `system` actor's
+RBAC standing — which agrees with the live outcome on whether the
+task expires, with one reporting divergence worth knowing: a
+backdated pin on an unexpirable task (say an overdue REJECTED task
+whose last entry postdates the pin) predicts `wouldExpire: false`
+with the clock `error`, because the predictor's clock check runs
+first, while the live run reports the same task as
+`unexpirable: true` with no error, because its failure path
+classifies by edge presence. Both leave the task untouched and
+agree it will not expire; they differ only in which reason is
+reported, so a rehearsal that flags a clock error on a stuck task
+is telling you to fix the pin before the next live run, not that
+the live run would have failed differently. And a dry run
+leaves no residue: the same batch can immediately be expired for
+real, and an empty batch (or one with nothing overdue) returns
+`[]` in both modes.
+
+```ts
+import { expireOverdueTasks, TaskLifecycle } from "./src/index.js";
+import type { ExpireOverdueTasksOptions } from "./src/index.js";
+
+const tasks: TaskLifecycle[] = loadTasks(); // your store
+const now = new Date("2026-06-01T00:00:00.000Z"); // pin the screening clock
+
+// Rehearse first: same selection, nothing dispatched.
+const rehearsalOpts: ExpireOverdueTasksOptions = { dryRun: true };
+const rehearsal = expireOverdueTasks(tasks, now, undefined, rehearsalOpts);
+// rehearsal: [{ task, expired: false, wouldExpire: true }, …]
+const stuck = rehearsal.filter((r) => r.unexpirable); // route to a human
+
+// Then expire for real; every EXPIRE entry is stamped with `now`
+// (or with the positional `at` pin, when one is given).
+const outcomes = expireOverdueTasks(tasks, now);
+const expired = outcomes.filter((r) => r.expired).length;
+```
+
 Every successful EXPIRE dispatch is signed with the `system` actor —
 the same attribution `actOnStaleTasks` uses for its default ABANDON
 action — so a watchdog-driven expiry stays distinguishable from a
@@ -2098,6 +2176,76 @@ a negative one) and `undefined` when either amount was never
 recorded — unlike `payoutMismatch()`, an exact settlement is still
 a result, not `undefined`, because a zero balance is information
 a caller displays.
+
+`IsSettlementCompleteOptions` (`src/taskLifecycle.ts`, re-exported
+from the package entry) is the predicate's optional second
+argument — `isSettlementComplete(task, opts)`. It has exactly one
+field, and an omitted `opts`, an empty object, `{ exact: undefined }`,
+and `{ exact: false }` all behave identically (the presence-only
+verdict):
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `exact` | `boolean` | `false` | Ask for exactness, not just evidence. With `true`, the task is complete only when the cumulative settled amount — every `PARTIAL_PAYOUT` installment plus the final `PAYOUT_COMPLETE` amount — equals the quote on the last `ACCEPT` entry, compared in integer minor units. A task whose last `ACCEPT` carries no quote can never be exactly complete (there is nothing to compare against), so it reports `false` even though the default call reports `true`; an under- or overpayment likewise reports `false` here while staying "complete" under the default. A non-boolean `exact` throws `invalid isSettlementComplete: exact must be a boolean, got …` (the value rendered with `String(...)`, so a `BigInt` renders as its digits rather than surfacing a serializer error). |
+
+Unknown `opts` keys are ignored — this options type has no
+unknown-key gate — so a misspelled key such as `exactt` silently
+keeps the presence-only verdict; check the spelling against the
+table. The field name and the two error wordings are shared with
+the sibling escrow predicate's `IsSettlementCompleteOptions`, but
+the question `exact` asks differs by domain: escrow's exact mode
+asks whether the settlement conserves the deposit to the cent
+(nothing still locked, the settlement report balanced), while
+this one asks whether what settled equals what was quoted. Neither
+verdict implies the other.
+
+Four reading rules complete the contract. Validation runs in a
+fixed order: the task shape first (a non-object task, or one
+missing a string `id`, a string `state`, or an array `history`,
+throws `invalid isSettlementComplete: task must be a
+TaskLifecycle` — a shape check, not `instanceof`, so a shape-valid
+stand-in still reads), then the `opts` shape (a `null`, array, or
+non-object `opts` throws `invalid isSettlementComplete: opts must
+be an object`, then the `exact` boolean check), then the state
+verdict — a non-`PAID` task, `SPLIT_SETTLED` included, returns
+`false` without its history ever being scanned. Only a `PAID`
+task's entries are walked, and a non-object entry throws
+`invalid isSettlementComplete: entry[N]: …` naming the offending
+index. The presence gate runs before the exact comparison and is
+literal: the last `PAYOUT_COMPLETE` entry must carry a
+`payoutRef` and a `payoutAmount` that are not `undefined` — an
+amount of 0 counts as recorded, and the predicate does not
+re-validate the reference's shape (the dispatch and snapshot
+gates own that) — so installments alone, however exactly they
+cover the quote, never make a task complete without a completion
+entry carrying both fields, and a `PAID` task with no completion
+entry at all is `false` in both modes. The exact comparison reads
+the quote off the **last** `ACCEPT` entry: a later `ACCEPT`
+carrying no quote replaces an earlier quote with "no quote", not
+with the earlier figure. Amounts convert through `toMinorUnits`,
+so a legacy sub-cent amount rounds to the nearest cent per entry
+before summing, and a non-finite or overflowing legacy amount
+throws `minor units conversion overflowed: …` under `exact: true`
+— the default verdict never converts anything, so the same task
+still reads presence-complete. The predicate is pure in both
+modes, and the batch readers keep the default population:
+`unreconciledPayouts()`, `reconcilePayouts()`, and
+`buildTaskSettlementReport()`'s `complete` field all call it
+without options, so asking for exactness here never moves a task
+into or out of those reports.
+
+```ts
+import { isSettlementComplete, TaskLifecycle } from "./src/index.js";
+import type { IsSettlementCompleteOptions } from "./src/index.js";
+
+// Settled 90 against a 100 quote, reference recorded.
+isSettlementComplete(paidTask); // => true  (evidence present)
+const exactOpts: IsSettlementCompleteOptions = { exact: true };
+isSettlementComplete(paidTask, exactOpts); // => false (10 short)
+
+// Settled as a 40 installment plus a 60 completion against 100.
+isSettlementComplete(installmentTask, exactOpts); // => true (cumulative)
+```
 
 All three readers in one call is `buildTaskSettlementReport(task)`:
 it returns `{ taskId, state, quoted?, paid?, remaining?, payoutRef?,
