@@ -1245,7 +1245,12 @@ into the envelope, covered by the MAC, and `restoreSignedSnapshot`
 rejects an expired envelope (`now > Date.parse(expiresAt)`) before
 any snapshot parsing — restoring at exactly `expiresAt` still
 succeeds — with the restore clock injectable through `opts.now`;
-an envelope without `expiresAt` never expires.
+an envelope without `expiresAt` never expires. The task-side
+options type is `TaskLifecycleExportSignedSnapshotOptions` — the
+twin of the payout stores' `SignedSnapshotExportOptions` (same
+three fields and rules, its own resolver; the boundary is spelled
+out under "Signing key and signed snapshot types" in the payout
+webhooks section).
 
 To answer "what moved since the last snapshot I stored" without
 hand-written field compares, `diffTaskSnapshots(before, after)`
@@ -3056,7 +3061,9 @@ UTC `expiresAt` into the envelope, covered by the MAC, and
 (`now > Date.parse(expiresAt)`) before any snapshot parsing —
 restoring at exactly `expiresAt` still succeeds — with the restore
 clock injectable through `opts.now`; an envelope without `expiresAt`
-never expires. The MAC is integrity
+never expires (the full `SignedSnapshotExportOptions` contract,
+shared with the outbox below, is collected under "Signing key and
+signed snapshot types"). The MAC is integrity
 protection only, not encryption: the eventIds inside are wire-visible
 values, so keep the secret where the snapshot writer keeps its other
 signing-side secrets. This mirrors the sibling escrow
@@ -3349,7 +3356,10 @@ into the envelope, covered by the MAC, and `restoreSignedSnapshot`
 rejects an expired envelope (`now > Date.parse(expiresAt)`) before
 any snapshot parsing — restoring at exactly `expiresAt` still
 succeeds — with the restore clock injectable through `opts.now`;
-an envelope without `expiresAt` never expires. The MAC is integrity protection only,
+an envelope without `expiresAt` never expires (the full
+`SignedSnapshotExportOptions` contract, shared with the dedupe
+above, is collected under "Signing key and signed snapshot
+types" below). The MAC is integrity protection only,
 not encryption: the endpoints and eventIds inside are wire-visible
 values, so keep the secret where the snapshot writer keeps its other
 signing-side secrets. Same envelope shape and canonical form as the
@@ -3689,6 +3699,185 @@ global delivery options, an invalid shared `now`/`eventId`, a
 non-`PAID` task, or an invalid or exceeded `maxEndpoints` /
 `maxConcurrency` cap; only per-endpoint failures are reported as
 results.
+
+#### Signing key and signed snapshot types
+
+The two key-management types in `src/settlementWebhook.ts`
+(re-exported from the package entry) are the shapes an integrator
+assembles by hand most often: `PayoutWebhookSigningKey`, the
+sender's Ed25519 signing identity, and
+`SignedSnapshotExportOptions`, the expiry options for the
+`PayoutEventDedupe` / `PayoutWebhookOutbox` signed envelopes. Neither
+type is ever serialized as-is: the signing key resolves to a
+signature plus a `keyId` string, and the export options resolve to
+one `expiresAt` string in the envelope, or to its absence.
+
+`PayoutWebhookSigningKey` is passed as
+`BuildPayoutWebhookOptions.signingKey` (single build) or
+`BuildPayoutWebhooksOptions.signingKey` (batch build, where the one
+key signs every webhook in the batch and each built webhook carries
+the same `keyId`). It has exactly two fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `keyId` | `string` | Key identifier. Must be a non-empty string; that is the only check — no length cap is enforced (a 500-character id builds) and a whitespace-only id passes. The value travels with the webhook: it is the built webhook's `keyId` field and the `X-Key-Id` header `deliverPayoutWebhook` sends, so the receiver can resolve the right public key before verifying. |
+| `privateKey` | `KeyObject` | The Ed25519 private key (`type: "private"`, `asymmetricKeyType: "ed25519"`). A public key, an RSA/EC key, or a non-`KeyObject` value is rejected up front (below), so an RSA key can never sign under an `ed25519=` prefix. The private key itself is never copied into the payload, the webhook, or its JSON form — only the `keyId` travels, and the matching public key (or `keyId` → public-key mapping) reaches receivers out of band. |
+
+Exactly one credential signs a build. With `signingKey` present, the
+positional `secret` must be `undefined` — any other secret value,
+an empty string included, throws `cannot build payout webhook: pass
+either 'secret' or 'signingKey', not both` (the batch build throws
+the same rule with the plural `cannot build payout webhooks: …`
+prefix, once for the whole batch). With `signingKey` absent or
+explicitly `undefined`, the HMAC path runs and the secret is
+required: passing neither throws `cannot build payout webhook: a
+signing secret is required (pass 'secret' or 'signingKey')` (the
+batch build surfaces the secret guard's wording instead:
+`cannot build payout webhook: signing secret must be a string or
+Buffer`). Signing is `crypto.sign(null, canonicalBytes, privateKey)`
+over exactly the bytes the HMAC path signs, rendered as
+`ed25519=<base64>` (the raw 64-byte signature): the payload is
+scheme-independent (the same `now`/`eventId` produce the identical
+payload object on either path), the signature is deterministic, and
+the returned webhook is exactly `{ payload, signature, keyId }`
+where the HMAC path returns `{ payload, signature }` with no
+`keyId` key. Delivery adds the `X-Key-Id` header only on the
+Ed25519 path. The sender side takes one key per build call — there
+is no signing-key list — so rotation means building new webhooks
+under the new key while receivers keep resolving both ids (the
+receiver shapes are `publicKey`, `keyResolver` + `keyId`, and the
+`expectedKeyId` pin in the verify table above: a resolver that
+returns `undefined`, returns a non-Ed25519-public value, or throws
+fails closed as `false`, while a malformed `publicKey` option
+throws as caller configuration).
+
+Three reading rules complete the signing-key contract. The shape
+guard runs in a fixed order and names the offending field:
+`signingKey must be an object` (a `null`, array, or non-object
+value), then `signingKey.keyId must be a non-empty string`, then
+`signingKey.privateKey must be a KeyObject`, then `signingKey.privateKey
+must be an Ed25519 private key` — all under the `cannot build payout
+webhook: ` prefix, so a bad `keyId` is reported even when the
+`privateKey` is also bad. Extra fields inside the `signingKey`
+object are ignored (the key object has no unknown-field gate, so
+`{ keyId, privateKey, label: "x" }` builds), but the options object
+around it is gated: a typo'd `signingkey` option throws `cannot
+build payout webhook: unknown option "signingkey"`, and a misspelled
+field inside the key (`keyID`) fails as the missing `keyId` it is.
+And validation order decides which error a doubly-wrong call sees:
+the single build checks the `task`/`opts` shapes, then unknown
+option keys, then the `PAID` state, then credential selection and
+the key guard, then `now` and the remaining fields — so a non-`PAID`
+task with a bad key reports the state, an unknown option beats the
+state check, and a bad key beats a bad `now`. The batch build
+validates the key once, up front — after the `tasks` array and
+`opts` shape checks, before `eventIdFactory`, `now`, the
+duplicate-`taskId` scan, and any per-task work — so a bad key throws
+for the whole batch with no results array, while per-task failures
+(a non-`PAID` task, a gate refusal) stay isolated once the key has
+passed.
+
+`SignedSnapshotExportOptions` is the optional second argument of
+`PayoutEventDedupe.exportSignedSnapshot(secret, opts?)` and
+`PayoutWebhookOutbox.exportSignedSnapshot(secret, opts?)`. Both
+classes share one resolver; every error below is prefixed with the
+owning class's label (`PayoutEventDedupe: …` /
+`PayoutWebhookOutbox: …`). All three fields are optional, and an
+omitted `opts`, an empty object, and `{ expiresAt: undefined,
+maxAgeMs: undefined, now: undefined }` all behave identically —
+no expiry:
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `expiresAt` | `string` | unset (no expiry) | Absolute expiry, written verbatim into the envelope. Must already be a canonical ISO-8601 UTC timestamp under the round-trip rule (`new Date(Date.parse(s)).toISOString() === s`, so milliseconds and a `Z` suffix are required — a date-only string, a no-milliseconds string, and an offset form such as `+09:00` are all rejected with `exportSignedSnapshot option expiresAt must be a canonical ISO-8601 UTC timestamp string`). Mutually exclusive with `maxAgeMs`. A past timestamp is accepted: the envelope exports already expired and every restore then rejects it. |
+| `maxAgeMs` | `number` | unset (no expiry) | Relative expiry: the envelope's `expiresAt` becomes `new Date((now ?? Date.now()) + maxAgeMs).toISOString()`. Must be a positive finite number (`exportSignedSnapshot option maxAgeMs must be a positive finite number` otherwise). Fractions are accepted but sub-millisecond parts are lost in `Date` resolution (`0.5` against an integer `now` resolves to that same millisecond), and an absurd value that overflows the `Date` range surfaces as a bare `RangeError: Invalid time value` rather than a named configuration error. Mutually exclusive with `expiresAt`. |
+| `now` | `number` | `Date.now()` | Clock override, milliseconds since the epoch, used only to resolve `maxAgeMs`. Must be a finite number (a negative value is accepted); supplying it without `maxAgeMs` throws `exportSignedSnapshot option now is only used with maxAgeMs`, because there is nothing for it to compute. Inject a fixed value for deterministic tests. |
+
+Resolution runs in a fixed order, and the secret is validated
+before any of it (an empty or mistyped secret throws its
+`signed snapshot secret must …` error even when the options are
+also wrong): the options must be an object (`exportSignedSnapshot
+options must be an object` for a `null`, array, or non-object
+value), then the combination check (`… must not combine expiresAt
+and maxAgeMs`, reported before either value's own validity), then
+`now`-without-`maxAgeMs`, then `now` finiteness, then the
+`expiresAt` canonical check, then `maxAgeMs` positivity. Unknown
+option keys are ignored — this options type has no unknown-key
+gate, unlike the webhook build/verify options — so a misspelled
+`maxAge` silently exports a non-expiring envelope; check the
+spelling against the table. When neither expiry field resolves,
+the envelope is exactly `{ v: 1, snapshot, mac }`, the same shape
+envelopes had before expiry existed, and it never expires. When
+one resolves, the envelope is `{ v: 1, snapshot, expiresAt, mac }`
+and the MAC covers the canonical JSON of `{ expiresAt, snapshot }`,
+so the expiry cannot be extended without the secret.
+
+On the restore side the checks mirror that order: a malformed
+envelope `expiresAt` fails the canonical check before the MAC is
+compared (`invalid signed snapshot envelope: expiresAt must be a
+canonical ISO-8601 UTC timestamp string`), a tampered-but-canonical
+`expiresAt` fails as a MAC mismatch (never reported as an expiry),
+and only a MAC-valid envelope reaches the expiry check — expired
+exactly when `now > Date.parse(expiresAt)`, so restoring at
+`expiresAt` itself succeeds and one millisecond later throws
+`signed snapshot envelope expired at <expiresAt>`, before any
+snapshot parsing and with no store produced. The restore clock is
+the restore options' `now` function (`opts.now`, default
+`Date.now`); passing a number instead of a function throws
+`restore option now must be a function`. Envelope expiry is not
+entry expiry: a non-expiring envelope restored far in the future
+still restores, but its `PayoutEventDedupe` entries past their TTL
+are dropped exactly as on any restore.
+
+One boundary to keep straight: `TaskLifecycle.exportSignedSnapshot`
+does not take this type. It takes its own twin,
+`TaskLifecycleExportSignedSnapshotOptions` (the Persistence
+section), with the same three fields and rules but its own resolver
+— its errors carry the `TaskLifecycle: ` prefix, which is how you
+can tell which resolver a failure came from. `SignedSnapshotExportOptions`
+covers only the two payout-side stores above.
+
+```ts
+import { generateKeyPairSync } from "node:crypto";
+import {
+  buildPayoutWebhook,
+  verifyPayoutWebhook,
+  PayoutEventDedupe,
+} from "dataquest-task-lifecycle";
+import type {
+  PayoutWebhookSigningKey,
+  SignedSnapshotExportOptions,
+} from "dataquest-task-lifecycle";
+
+// Sender: one Ed25519 identity. Publish publicKey (or the
+// keyId -> publicKey mapping) to receivers out of band.
+const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+const signingKey: PayoutWebhookSigningKey = { keyId: "key-2026-12", privateKey };
+const webhook = buildPayoutWebhook(paidTask, undefined, { signingKey });
+// webhook: { payload, signature: "ed25519=<base64>", keyId: "key-2026-12" }
+// delivery sends X-Key-Id: key-2026-12 alongside the signature.
+
+// Receiver: resolve by the observed X-Key-Id value (a missing
+// header omits keyId, and the resolver path then fails closed).
+const observedKeyId = req.headers["x-key-id"];
+const ok = verifyPayoutWebhook(rawBody, signature, undefined, {
+  keyResolver: (keyId) => keysById.get(keyId),
+  ...(typeof observedKeyId === "string" ? { keyId: observedKeyId } : {}),
+});
+
+// Persisted dedupe state with a one-day envelope life:
+const exportOpts: SignedSnapshotExportOptions = { maxAgeMs: 24 * 3600_000 };
+const envelope = dedupe.exportSignedSnapshot(secret, exportOpts);
+// envelope: { v: 1, snapshot, expiresAt: "<now + 24h>", mac }
+const restored = PayoutEventDedupe.restoreSignedSnapshot(envelope, secret);
+```
+
+Honest limit: these types move key material and expiry decisions
+into the caller's hands, not into the library's custody. The
+library never stores the private key or the snapshot secret, cannot
+tell a well-kept key from a leaked one, and trusts the restore
+clock it is given — an envelope is only as unexpired as the clock
+that checks it.
 
 Honest limits: the payload carries only what the audit history records —
 `payoutRef`/`payoutAmount` are omitted when the entry lacks them (a `PAID`
