@@ -1026,6 +1026,112 @@ illegal options throw `invalid actOnStaleTasks options: …` before any
 screening. This mirrors the sibling escrow `actOnStaleEscrows`
 dry-run port — same trailing `opts`, same `wouldAct` semantics.
 
+The stale-action types (`src/taskLifecycle.ts`, re-exported from the
+package entry) are the callback contract of that executor. The action
+type is `StaleTaskAction = (task: TaskLifecycle) => void`: the executor
+calls it once per selected task, in batch order, with exactly one
+argument — there is no context argument (unlike the escrow counterpart's
+`{ at }` context; here the timestamp pin is the executor's own positional
+`at`, below).
+
+`StaleTaskAction` has one parameter and no meaningful return:
+
+| Part | Type | Meaning |
+| --- | --- | --- |
+| `task` parameter | `TaskLifecycle` | The stale task itself — the same object as in the batch, not a copy — in its current state, with its history readable as usual. Only selected tasks are ever passed: non-stale and terminal tasks produce no call and no result entry. |
+| Return value | `void` | Ignored. The contract is synchronous (below): the executor reads the outcome off the task's history growth as soon as the call returns, so a returned value — including a promise — changes nothing about the result. |
+| Omitted action | `undefined` | Not part of the type, but the executor's other form: passing `undefined` selects the default action, `task.dispatch("ABANDON", { actor: "system", at: <pin> })`. `ABANDON` edges exist only on ACCEPTED and CAPTURING, so the default fails per task on a stale SUBMITTED, IN_REVIEW or OPEN task. Anything else that is not a function — `null` included — throws `invalid action: expected a function (task) => void` before any task is touched. |
+
+The pin the default action stamps is the executor's positional `at`
+argument (`actOnStaleTasks(tasks, action, maxAgeByState, now, at,
+opts)`) — deliberately not a field of `ActOnStaleTasksOptions`, where
+the escrow counterpart keeps its pin. A `Date` is normalized with
+`toISOString()`; a string must already be canonical ISO-8601 under the
+round-trip rule (`new Date(Date.parse(at)).toISOString() === at`, so
+milliseconds and a `Z` suffix are required — a date-only string, a
+no-milliseconds string, and an offset form such as `+09:00` are all
+rejected). Omitted, the pin stays the screening `now` rendered with
+`toISOString()` — the same pin string on every entry in the batch, never
+a fresh wall-clock read per dispatch — so a patrol screened at a fixed
+`now` stamps that instant even when the run happens later; an explicit
+pin wins when one is passed. The pin never affects screening: selection
+is decided by `now` and the per-state budgets alone, so a future pin
+does not make a fresh task stale, and a pin earlier than a task's last
+history entry still selects the task and then lands as that task's
+per-task failure (`invalid dispatch options: at … is earlier than the
+previous entry's at …`) while the batch continues. A custom action
+manages its own timestamps — the executor cannot stamp a dispatch it
+does not make — so the pin is ignored when one is passed and a dispatch
+the action makes with its own `at` is recorded as-is; the pin is still
+validated fail-fast either way, so a bad pin is never silently accepted.
+
+`ActOnStaleTasksOptions` is the optional sixth argument. It has exactly
+one field, and an omitted `opts`, an empty object, `{ dryRun: undefined }`,
+and `{ dryRun: false }` all behave identically:
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `dryRun` | `boolean` | `false` | Rehearse instead of acting. With `true`, the executor screens the same stale set in the same batch order but calls the action for none of them: no dispatch, no history append, no subscription notification. Each result is exactly `{ task, acted: false, wouldAct: true }` — `error` and `entry` are never present on a dry-run result. `wouldAct` answers only "this task is in the stale selection", never "the action would succeed": a stale SUBMITTED task rehearses as `wouldAct: true` even for the default ABANDON action that the live run then reports as failed, because SUBMITTED has no `ABANDON` edge. A non-boolean `dryRun` throws `invalid actOnStaleTasks options: dryRun must be a boolean, got …` (the value rendered with `JSON.stringify`, so a `BigInt` or circular `dryRun` value surfaces as that serializer's bare `TypeError` instead of the named error — pass a real boolean). |
+
+Unknown `opts` keys are ignored — this options type has no unknown-key
+gate — so a misspelled key such as `dryrun` silently runs live; check
+the spelling against the table.
+
+Four reading rules complete the contract. Validation runs in a fixed
+order and any throw leaves every task untouched: the `opts` shape first
+(a `null`, array, or non-object `opts` throws `invalid actOnStaleTasks
+options: opts must be an object`), then the action, then the `at` pin
+(`invalid at: …`), then screening — the batch, `maxAgeByState`, and
+`now` checks of `staleTasks()`, in that order, with screening failures
+reported under the `invalid staleTasks: …` / `invalid maxAgeByState: …`
+wordings and an invalid `now` as `invalid now: expected a valid Date`,
+never a bare `RangeError`. The action contract is synchronous: the
+executor does not await a returned promise, so an `async` action is
+reported `acted: true` immediately, a dispatch it performs after an
+`await` is not captured in the result's `entry`, and a later rejection
+surfaces as an unhandled rejection rather than being caught into
+`error` — keep the action synchronous. A successful result carries
+`entry` exactly when the action grew the task's history — a frozen,
+detached copy of the appended audit entry, deep-equal to the task's last
+history entry — so the default ABANDON dispatch and a dispatching custom
+action report one, while a notify-only action's successes are exactly
+`{ task, acted: true }`. And a throwing action is isolated per task: its
+result is exactly `{ task, acted: false, error }` with `error` set to
+the caught `Error`'s message (a non-`Error` throw is stringified), the
+batch continues, and an action that dispatched and then threw keeps its
+dispatch (there is no rollback) while its result still leaves `entry`
+absent. An empty batch, or a batch with no stale tasks, returns `[]`
+and calls nothing.
+
+```ts
+import { actOnStaleTasks, TaskLifecycle } from "./src/index.js";
+import type { StaleTaskAction } from "./src/index.js";
+
+const allTasks: TaskLifecycle[] = loadTasks(); // your store
+const budgets = {
+  ACCEPTED: 7 * 24 * 3600_000, // a week
+  SUBMITTED: 7 * 24 * 3600_000, // a week
+};
+const now = new Date("2026-10-06T12:00:00.000Z"); // pin the screening clock
+
+// Rehearse first: same selection, nothing called.
+const rehearsal = actOnStaleTasks(allTasks, undefined, budgets, now, undefined, {
+  dryRun: true,
+});
+// rehearsal: [{ task, acted: false, wouldAct: true }, …]
+
+// Then act for real with the default ABANDON action; every ABANDON
+// entry is stamped with `now` (or with the `at` pin, when one is given).
+const results = actOnStaleTasks(allTasks, undefined, budgets, now);
+const abandoned = results.filter((r) => r.acted).length;
+const blocked = results.filter((r) => !r.acted); // e.g. SUBMITTED: no ABANDON edge
+
+// Or a notify-only StaleTaskAction that pages instead of transitioning:
+// its successes carry no `entry`, because nothing was appended.
+const pageStale: StaleTaskAction = (task) => pageOnCall(task.id);
+actOnStaleTasks(allTasks, pageStale, budgets, now);
+```
+
 Why the executor exists instead of a hand-written loop: `ABANDON` is
 **not** a legal event from every non-terminal state — the transition
 table only has `ABANDON` edges on ACCEPTED and CAPTURING. A stale
