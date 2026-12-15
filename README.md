@@ -3550,7 +3550,11 @@ revisited. `maxRounds` (default 1) bounds the loop; `backoffMs`
 in-flight re-deliveries the same way `deliverPayoutWebhookToMany`
 bounds its fan-out; `signal` aborts at round boundaries with
 already-made attempts kept. A `deliverOne` that throws is recorded
-as a failed attempt with its message, never a runner crash. Pass
+as a failed attempt with its message, never a runner crash — and a
+`deliverOne` that resolves to a non-boolean is recorded the same way,
+with a named error, because truthiness is never read as acceptance
+(see the `PayoutWebhookOutboxDeliverOne` contract under "Outbox
+types" below). Pass
 `dryRun: true` to rehearse instead of retrying: the runner takes
 one pass over `outbox.pending()` and reports each pair as
 `{ endpoint, eventId, wouldRetry: true }` on the summary's
@@ -3671,10 +3675,11 @@ results stay in endpoint order either way.
 
 #### Outbox types
 
-The four exported outbox types in `src/settlementWebhook.ts`
+The exported outbox types in `src/settlementWebhook.ts`
 (re-exported from the package entry) are the failure ledger's data
 contract: the accumulated per-pair record, its point-in-time counts,
-and the retry runner's aggregate outcome. The input side is
+the retry runner's aggregate outcome, and the re-delivery callback
+the runner drives. The input side is
 deliberately a different shape — `recordAttempt()` takes a
 `PayoutWebhookOutboxAttempt` describing one outcome (including an
 informational HTTP `status`, which is validated as a finite integer
@@ -3774,6 +3779,62 @@ const preview = await retryPayoutWebhookOutbox(outbox, deliverOne, { dryRun: tru
 // preview: { attempted: 0, acknowledged: 0, stillPending, deadLettered, aborted: false,
 //            wouldRetry: [{ endpoint, eventId, wouldRetry: true }, ...] }
 ```
+
+`PayoutWebhookOutboxDeliverOne` is the re-delivery callback
+`retryPayoutWebhookOutbox(outbox, deliverOne, opts?)` drives — the
+one part of the retry loop the caller supplies:
+
+```ts
+export type PayoutWebhookOutboxDeliverOne = (
+  endpoint: string,
+  eventId: string,
+) => Promise<boolean>;
+```
+
+| Part | Type | Meaning |
+| --- | --- | --- |
+| `endpoint` | `string` | The destination URL half of the pair key, exactly as it sits in the round's `pending()` snapshot — the same string `recordAttempt()` stored, never normalized or rebuilt by the runner. |
+| `eventId` | `string` | The payout event half of the pair key. The callback receives the pair key and nothing else: no entry object, no attempt count, no clock reading, and no payload — exactly two arguments are passed. Rebuilding (and signing) the webhook for the pair is the callback's job; the runner never builds or signs a payload. |
+| return value | `Promise<boolean>` | Resolve `true` when the receiver accepted the re-delivery (a 2xx answer), `false` when it did not. The usual implementation wraps `deliverPayoutWebhook` and returns `result.ok` — this module reports delivery failure as `{ ok: false, ... }` instead of throwing it, so the wrapper returns the verdict rather than catching one — typically with `maxAttempts: 1`, leaving the retry policy to the runner. A plain synchronous function returning a boolean also works: the runner awaits the result either way. |
+
+How the runner reads each outcome — one `deliverOne` call per
+pending pair per round, in that round's `pending()` snapshot order
+under the serial default (`maxConcurrency` above 1 lets calls
+overlap, a new pair starting only when one settles; dead-lettered
+pairs are never passed, and a pair that dead-letters mid-run is not
+revisited by a later round):
+
+| Outcome | What the runner records |
+| --- | --- |
+| Resolves `true` | `acknowledge(endpoint, eventId)`: the pair is cleared from the ledger entirely, so a later failure starts counting from 1 again, and the summary's `acknowledged` rises by one. |
+| Resolves `false` | A failed attempt (`recordAttempt({ endpoint, eventId, ok: false, at })`) stamped with the round's resolved clock: `attempts` rises by one toward the cap, `lastAt` becomes the round time, and `lastError` is cleared — no error was supplied, so the field is absent rather than a stale earlier message. |
+| Throws or rejects | The same failed attempt, with `error` set to the thrown value's message (`Error` instances contribute their `message`; anything else is recorded as `String(err)`, so throwing `"plain string"` records `plain string` and throwing `42` records `42`). The message passes through `recordAttempt()`'s usual truncation to `MAX_OUTBOX_ERROR_LENGTH` (1024) characters ending in `…[truncated]`. A synchronous throw is treated exactly like a rejection. The run continues with the remaining pairs — a throwing transport never crashes the runner. |
+| Resolves to a non-boolean | The same failed attempt, with the named error `retryPayoutWebhookOutbox: deliverOne must resolve to a boolean, got <typeof>` — `got string` for `"yes"`, `got number` for `1`, `got undefined`, and `got object` for `null` (that is what `typeof null` reports). Truthiness is never read as acceptance: resolving `1` records a failure, not a success. The run continues with the remaining pairs. |
+
+Reading rules that follow from the table:
+
+- Every call counts in the summary's `attempted`, including calls
+  that threw or resolved to a non-boolean; only a `true` resolution
+  counts in `acknowledged`. Across rounds the same still-pending
+  pair is called again, so `attempted` can exceed the pending count
+  the run started with.
+- All failures recorded within one round share the round's single
+  resolved clock reading as their `at` — the callback is not handed
+  a timestamp, and a clock that goes bad mid-round cannot split the
+  round's ledger entries across two times.
+- A `deliverOne` that is not a function is a caller bug, not a
+  delivery outcome: the runner throws
+  `retryPayoutWebhookOutbox: deliverOne must be a function` before
+  any pair is touched. The validation order is fixed — the `outbox`
+  instance check first, then `deliverOne`, then `opts` — so a bad
+  callback is named even when `opts` is also malformed.
+- A dry run (`dryRun: true`) never calls `deliverOne` at all; the
+  callback's behaviour cannot make a rehearsal predict success.
+- The runner's `signal` aborts at round boundaries and does not
+  cancel a `deliverOne` call already in flight — a round in flight
+  runs to its end, with its results recorded. A wrapper around
+  `deliverPayoutWebhook` that wants prompt cancellation passes the
+  same signal through to the delivery.
 
 Honest limit: these types describe an in-memory ledger and an
 in-process runner. The outbox never retries on its own, the runner
