@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2835 tests, all local
+npm test   # 2853 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2234,6 +2234,50 @@ a negative one) and `undefined` when either amount was never
 recorded — unlike `payoutMismatch()`, an exact settlement is still
 a result, not `undefined`, because a zero balance is information
 a caller displays.
+
+`RemainingOwed` (`src/taskLifecycle.ts`, re-exported from the
+package entry) is that balance's shape — exactly three fields, in
+this order, every one an integer count of minor units (cents),
+never a float major-unit amount:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `quoted` | `number` | The owed amount: the `quotedAmount` on the last `ACCEPT` entry, converted through `toMinorUnits`. A later quoteless `ACCEPT` replaces an earlier quote with "no quote" rather than keeping the earlier figure. |
+| `paid` | `number` | The settled amount: the cumulative total of every `PARTIAL_PAYOUT` installment plus the `PAYOUT_COMPLETE` amount, summed in minor units so no float error accumulates (`0.1 + 0.2` against a `0.3` quote settles to exactly zero). |
+| `remaining` | `number` | `quoted - paid`. Positive means still owed, zero means settled exactly as quoted, negative means overpaid — overpayment is reported, never clamped or blocked here; the dispatch-time gates (`requireExactPayout`, `maxPayoutAmount`) are the ones that refuse it, and only when enabled. |
+
+The reading is presence-based, not state-based. A
+`PAYOUT_PENDING` task whose installments have landed already
+reports its shrinking balance — including a negative one once the
+installments pass the quote — while a task with no settled amount
+recorded reports `undefined` whatever its state, and so does a
+task whose last `ACCEPT` carries no quote. A recorded 0 is not an
+absence: a `PAYOUT_COMPLETE` amount of 0 reads as `paid: 0` with
+the full quote still remaining, and a zero quote settled at zero
+reads `{ quoted: 0, paid: 0, remaining: 0 }`. A `SPLIT_SETTLED`
+task reports `undefined` too: the arbitrated division rides on
+the audit entry as `splitCents`, not as a payout amount, so
+nothing settled is observable to compare. Amounts convert
+through `toMinorUnits`, so a legacy sub-cent amount rounds to the
+nearest cent per entry before summing; payout entries convert
+during the history scan while the quote converts only after the
+absence check, so a legacy giant payout amount throws `minor
+units conversion overflowed: …` even with no quote recorded,
+while a giant quote with nothing settled still answers
+`undefined`. A non-task input fails fast, before any field is
+read, with `invalid remainingOwed: task must be a
+TaskLifecycle` — a shape check (string `id`, string `state`,
+array `history`), not `instanceof`, so a shape-valid stand-in
+still reads. The result is a fresh detached object on every
+call; the reader never mutates or dispatches.
+
+```ts
+import { remainingOwed } from "dataquest-task-lifecycle";
+
+remainingOwed(paidTask); // => { quoted: 10000, paid: 9000, remaining: 1000 }
+remainingOwed(exactTask); // => { quoted: 10000, paid: 10000, remaining: 0 }
+remainingOwed(unsettledTask); // => undefined — nothing settled to compare
+```
 
 `IsSettlementCompleteOptions` (`src/taskLifecycle.ts`, re-exported
 from the package entry) is the predicate's optional second
@@ -5421,7 +5465,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2835 tests covering the happy path, reject→resubmit
+`npm test` runs 2853 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
