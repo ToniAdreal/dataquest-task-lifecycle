@@ -4888,6 +4888,110 @@ the governance-audit question of what moved since the last stored snapshot. The 
 `QuorumSnapshotDiff` field table is collected under "Snapshot diff types" in the Persistence
 section.
 
+#### Quorum signed snapshot option types
+
+The two option objects behind the envelope above are exported from
+the entry point. `QuorumExportSignedSnapshotOptions` is the optional
+third argument of `exportSignedQuorumSnapshot(quorum, secret,
+opts?)` — an optional expiry for the envelope, nothing else:
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `expiresAt` | `string` | Absolute expiry, a canonical ISO-8601 UTC timestamp: exactly the `new Date(ms).toISOString()` spelling `Date.parse` round-trips, so date-only (`2030-01-01`), no-milliseconds (`…T01:00:00Z`), and offset (`…+00:00`) spellings — and non-strings such as a millisecond number or a `Date` — throw `Quorum: exportSignedQuorumSnapshot option expiresAt must be a canonical ISO-8601 UTC timestamp string`. Mutually exclusive with `maxAgeMs`. A past value is accepted and exports an already-expired envelope; export never compares it against a clock. |
+| `maxAgeMs` | `number` | Relative expiry in milliseconds: the envelope's `expiresAt` becomes `new Date(now + maxAgeMs).toISOString()`. Must be a positive finite number (`0`, negatives, `NaN`, infinities, and numeric strings throw `… option maxAgeMs must be a positive finite number`). Fractional values are accepted and truncated by `Date`'s millisecond resolution. Mutually exclusive with `expiresAt`. |
+| `now` | `number` | Clock override, milliseconds since the epoch, default `Date.now()`, read only to resolve `maxAgeMs`. Supplying it without `maxAgeMs` throws `… option now is only used with maxAgeMs`; a non-finite or non-number reading (`NaN`, `null`, a string) throws `… option now must be a finite number of milliseconds since the epoch`. Fractional readings truncate like `maxAgeMs`. |
+
+`QuorumRestoreSignedSnapshotOptions` is the optional fourth argument
+of `restoreSignedQuorumSnapshot(config, envelope, secret, opts?)` and
+carries the expiry-check clock only:
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `now` | `number` | Clock override, milliseconds since the epoch, default `Date.now()`, read only when the envelope carries `expiresAt` — on a non-expiring envelope the clock is never read, so even `NaN` restores plainly. The boundary is inclusive: the envelope is expired only when `now > Date.parse(expiresAt)`, so restoring at exactly `expiresAt` succeeds and a reading half a millisecond past it already throws `Quorum: signed snapshot envelope expired at <expiresAt>`. Zero and negative finite readings are ordinary pre-boundary instants. A non-finite or non-number reading on an expiring envelope throws `Quorum: invalid signed snapshot envelope: restore option now must be a finite number of milliseconds since the epoch`. `null` and `undefined` coalesce to the real clock (`??`), unlike the export side, where `now: null` is the named finite-number error. |
+
+Reading rules:
+
+- **No expiry option means no expiry.** Omitting `opts`, passing
+  `{}`, or setting every field to `undefined` exports the plain
+  `{ v: 1, snapshot, mac }` envelope, which never expires and whose
+  MAC covers the snapshot alone. With an expiry resolved, the
+  envelope is `{ v: 1, snapshot, expiresAt, mac }` (that key order)
+  and the MAC covers `{ expiresAt, snapshot }`, so the timestamp
+  cannot be extended without the secret. Present-but-`undefined`
+  fields count as unset throughout: `{ expiresAt: undefined,
+  maxAgeMs: 1000, now }` resolves normally instead of tripping the
+  mutual-exclusion check. The secret itself is not an option — it is
+  the positional second argument (a non-empty string or `Buffer`,
+  the two forms producing identical MACs over the same snapshot) and
+  is never written into the envelope.
+- **Unknown keys fail closed on both sides.** The export scan runs
+  before any field is read, so a typo'd `expiry` throws `Quorum:
+  exportSignedQuorumSnapshot: unknown option "expiry"` — reported as
+  itself, even when its value is `undefined` and even when the known
+  fields are also wrong — instead of silently producing a
+  never-expiring envelope. The restore scan likewise rejects a
+  typo'd clock (`noww`) with `… unknown option "noww"` instead of
+  silently falling back to `Date.now()`. This is deliberately
+  stricter than this repo's `PayoutEventDedupe` / `PayoutWebhookOutbox`
+  `SignedSnapshotExportOptions`, which ignore unknown keys (a
+  misspelled `maxAge` there silently exports a non-expiring envelope)
+  and take the restore clock as a `now` *function*; the quorum
+  options take a millisecond number and refuse to guess.
+- **Validation order is fixed.** Export checks the quorum shape,
+  then the secret, then the options object (`null`, arrays, and
+  non-objects throw `… options must be an object`), then the
+  unknown-key scan, mutual exclusion, `now`-without-`maxAgeMs`, the
+  `now` finite-number check, and finally the `expiresAt` spelling or
+  the `maxAgeMs` positivity check — so a bad secret beats bad
+  options, and `now` without `maxAgeMs` beats a malformed
+  `expiresAt`. Restore checks the options object and unknown keys
+  *before* the secret, then the envelope shape, the `expiresAt`
+  spelling, and the MAC, and only then the clock and expiry, before
+  any snapshot parsing. Two consequences are worth knowing: a
+  tampered `expiresAt` spelled non-canonically fails as the spelling
+  error, while a canonically spelled but changed one fails as a MAC
+  mismatch (never as an expiry, and a `NaN` clock on a tampered
+  envelope likewise reports the MAC first); and a MAC-valid envelope
+  wrapping a malformed snapshot reports expiry past the boundary and
+  the snapshot's own validation error at it.
+- **A failed restore consumes nothing.** Caller options and the
+  envelope are never mutated (frozen option objects work on both
+  sides), and an expired attempt leaves the envelope untouched:
+  retrying the same envelope with an earlier `now` succeeds. One
+  honest wart on the export side: a `maxAgeMs` so large that
+  `now + maxAgeMs` leaves the `Date` range surfaces as a bare
+  `RangeError: Invalid time value` from `toISOString()`, not as a
+  named quorum error.
+- **The escrow twin boundary.** escrow-state-machine-ts exports
+  options with the same two names, the same fields, the same error
+  wordings, the same fail-closed unknown-key scans, and the same
+  inclusive boundary, so an envelope's expiry means the same thing in
+  both repos. What differs is downstream of the MAC: escrow's
+  unsigned `restoreQuorum()` strips `verified: true` flags and only
+  its signed path keeps them, while this repo's unsigned restore
+  already keeps the flags and the signed restore delegates to it
+  directly once the MAC and expiry check out — here the MAC is what
+  makes a carried flag trustworthy, not a separate restore path. The
+  task-level twin is collected under "Restore signed snapshot option
+  types" in the Persistence section; note its restore options accept
+  `null` and ignore unknown keys, where the quorum restore options
+  reject both.
+
+Worked example:
+
+```ts
+const envelope = exportSignedQuorumSnapshot(quorum, secret, {
+  maxAgeMs: 3_600_000,
+  now: Date.parse("2030-01-01T00:00:00.000Z"),
+}); // envelope.expiresAt === "2030-01-01T01:00:00.000Z"
+restoreSignedQuorumSnapshot(config, envelope, secret, {
+  now: Date.parse("2030-01-01T01:00:00.000Z"),
+}); // succeeds: exactly at the inclusive boundary
+restoreSignedQuorumSnapshot(config, envelope, secret, {
+  now: Date.parse("2030-01-01T01:00:00.001Z"),
+}); // throws `Quorum: signed snapshot envelope expired at 2030-01-01T01:00:00.000Z`
+```
+
 Honest caveat: approvals are caller-trust claims by default —
 `approve()` records that a signer id approved, with no cryptography
 behind it, so a counted quorum is not proof of who voted. The
