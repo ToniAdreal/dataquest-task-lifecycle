@@ -4606,9 +4606,10 @@ set, or expiry window is refused, as is any malformed snapshot
 out-of-order entries). The injected `now` clock (default `Date.now`)
 must return a finite number or reads fail closed.
 
-`dispatchArbitration(task, quorum, "approve" | "reject", opts?)`
+`dispatchArbitration(task, quorum, "approve" | "reject" | "split", opts?)`
 forwards `at` / `actor` / `evidence` / `idempotencyKey` /
-`expectedSeq` to the dispatch. The `expectedSeq` guard is checked
+`expectedSeq` to the dispatch (and `split` as the dispatch's
+`splitCents` on a split ruling). The `expectedSeq` guard is checked
 *before* the quorum gate, so a stale seq reports its conflict
 instead of the quorum error; a below-threshold rejection never
 consumes an idempotency key, so the caller can gather approvals and
@@ -4631,6 +4632,149 @@ recorded, so a restored quorum reads the restored verified count —
 the flag is only as trustworthy as the snapshot itself. A verified
 vote is signature authenticity, not arbitration fairness (see the
 honest caveat below).
+
+#### Arbitration dispatch types
+
+The entry point's two exported types (`src/arbitration.ts`,
+re-exported from the package entry) are the contract a caller codes
+against: `ArbitrationOutcome` is the third argument, and
+`ArbitrationDispatchOptions` the optional fourth. The call returns
+the new `TaskState` on success.
+
+`ArbitrationOutcome` is the three-value union `"approve" | "reject" |
+"split"` — the only rulings a `DISPUTED` task can receive (they are
+also `DISPUTED`'s only outgoing edges):
+
+| Outcome | Event dispatched | State on success | `split` option |
+| --- | --- | --- | --- |
+| `"approve"` | `ARBITRATE_APPROVE` | `APPROVED` — not terminal; `REQUEST_PAYOUT` and `EXPIRE` remain | Must be omitted |
+| `"reject"` | `ARBITRATE_REJECT` | `REJECTED` — not terminal; the task may `RESUBMIT` or `DISPUTE` again, budgets permitting | Must be omitted |
+| `"split"` | `ARBITRATE_SPLIT` | `SPLIT_SETTLED` — terminal; the quote is fully divided, nothing stays payable | Required |
+
+`ArbitrationDispatchOptions` is `Pick<DispatchOptions, "at" | "actor"
+| "evidence" | "idempotencyKey" | "expectedSeq"> & {
+requireVerifiedApprovals?: boolean; split?: ArbitrationSplitCents }`.
+Every field is optional; omitting `opts` (or passing `null` / `{}`)
+keeps the plain gated dispatch:
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `at` | `string` | Canonical ISO-8601 timestamp recorded on the ruling entry; must not be earlier than the previous entry's `at` (exactly equal is allowed), and defaults to the dispatch time. A non-canonical value throws `invalid dispatch options: at must be canonical ISO-8601, got …`. Excluded from the idempotency fingerprint, so a legitimate retry may carry a fresh `at`. |
+| `actor` | `string` | Who ruled, recorded verbatim on the entry. Must be a non-empty string of at most `MAX_ACTOR_LENGTH` (256) characters. A caller-asserted name, not a verified identity. Required when the task has `requireActor` on, or when `rolePolicy` lists the arbitration event (then it must match a listed name, else `actor not authorized for …`). |
+| `evidence` | `string` | Reference to the evidence behind the ruling, recorded verbatim. Must be a non-empty string of at most `MAX_EVIDENCE_LENGTH` (32,768) characters. Always in scope here — this entry point only ever dispatches the three arbitration events — and a task built with `requireArbitrationEvidence: true` refuses a ruling without one. An invalid value throws before anything is appended. |
+| `idempotencyKey` | `string` | Exactly-once dedupe key: a non-empty string of at most `MAX_IDEMPOTENCY_KEY_LENGTH` (256) characters. The same key with the same fingerprint (event, actor, evidence, split; `at` excluded) makes a repeated call a pure no-op that appends nothing and returns the task's *current* state — which may have moved past the ruling since (an approved task now `PAYOUT_PENDING` replays as `PAYOUT_PENDING`). The same key with a different fingerprint throws `dispatch conflict: …`. The key is consumed only when the dispatch itself succeeds: a quorum rejection, an `expectedSeq` conflict, or a validation failure consumes nothing, so the caller can fix the call — or gather approvals — and retry with the same key. |
+| `expectedSeq` | `number` | Optimistic-concurrency guard: the history length (last entry's `seq`; `0` when empty) the caller expects. Must be a non-negative integer. Pre-checked *before* the quorum gate (see the guard order below), and re-checked by the dispatch after it. A stale value throws `dispatch conflict: expected seq <n> but task is at seq <m>`; a malformed one throws `invalid dispatch options: expectedSeq must be a non-negative integer, got …` (the value is rendered with `String(...)`, so a `BigInt` reports its digits). |
+| `requireVerifiedApprovals` | `boolean` | Gate-only flag, default `false` / omitted. When `true`, the quorum gate re-counts on signature-verified votes only: a below-threshold verified count throws `arbitration requires quorum: <verified>/<threshold> verified approvals`, while `hasQuorum()` / `approvalCount()` keep reporting the full count — the flag changes what the gate requires, never what the quorum reports. The flag is stripped before forwarding and never reaches the dispatch. Verified means the signer held the key — signature authenticity, not arbitration fairness — and a restored quorum's verified count is only as trustworthy as its snapshot (see the caveat above). |
+| `split` | `ArbitrationSplitCents` (`{ workerCents: number, refundCents: number }`) | The arbitrated division for outcome `"split"` only, forwarded to the dispatch as its `splitCents`. Required on `"split"` (`split is required on ARBITRATE_SPLIT: the split amounts are the event`) and refused on `"approve"` / `"reject"` (`invalid dispatch options: splitCents only allowed on ARBITRATE_SPLIT events, got …`). Each share must be a safe non-negative integer number of cents (an unknown field inside the object is rejected by name), either share may be zero, and the two must sum exactly to the quote on the last `ACCEPT` entry, compared in `BigInt` (`split amounts must equal the quoted amount: worker … + refund … = … cents but the quote is … cents`); a quoteless last `ACCEPT` fails closed (`split requires a quote: …`). The object is copied on dispatch, and the split joins the idempotency fingerprint. |
+
+Reading rules:
+
+- **The guard order is fixed: outcome, task shape, quorum shape,
+  flag type, `expectedSeq` pre-check, quorum gate, then the
+  dispatch's own checks.** Concretely: (1) an invalid outcome throws
+  `invalid arbitration outcome: …` before anything else is read;
+  (2) `task` must be a `TaskLifecycle` instance and (3) `quorum` an
+  object carrying `hasQuorum()` / `approvalCount()` / `approvals()`
+  functions — a duck-typed quorum with exactly that surface passes,
+  anything missing a method throws `invalid dispatchArbitration: …
+  must be a Quorum, got …` here instead of crashing mid-message;
+  (4) a non-boolean `requireVerifiedApprovals` (`null` included,
+  reporting `got object`) throws its own error, because the value
+  decides which gate runs at all; (5) `expectedSeq` is shape-checked
+  and compared against the history length; (6) the quorum gate runs
+  — under `requireVerifiedApprovals: true` a quorum without
+  `verifiedApprovalCount()` / `verifiedApprovals()` fails closed at
+  this step rather than being trusted on its plain count; (7)
+  `task.dispatch` runs its own validation (unknown option keys,
+  field shapes, the `expectedSeq` re-check, the idempotency dedupe,
+  then transition, RBAC, budget, evidence-gate, and split checks).
+  The observable consequences: a stale `expectedSeq` reports its
+  conflict instead of a below-threshold quorum error; a non-boolean
+  flag reports its type error ahead of both; and a below-threshold
+  quorum reports `arbitration requires quorum: …` ahead of an
+  invalid `actor`, `evidence`, or `split`, and ahead of an
+  `invalid transition` — option validation is the dispatch's, and
+  the gate runs first. Every rejection before the dispatch leaves
+  state and history untouched and consumes no idempotency key;
+  dispatch rejections append nothing. The step-(7) re-check is
+  load-bearing, not redundant: a quorum callback that itself moves
+  the task (a reentrant `hasQuorum()` plain-dispatching
+  `ARBITRATE_APPROVE`) still ends in `dispatch conflict: expected
+  seq 7 but task is at seq 8` instead of advancing a state the
+  caller never saw.
+- **An idempotent replay still passes the gates first.** The dedupe
+  lives inside the dispatch, so a replay whose quorum has since
+  dropped below threshold (votes revoked or expired) throws the
+  quorum error instead of no-oping, and a replay carrying the
+  original `expectedSeq` throws the conflict — the seq moved when
+  the first call landed. Retry with the fresh seq (or none) to get
+  the no-op.
+- **The type is the contract; runtime forwarding is a rest
+  spread.** After stripping `requireVerifiedApprovals` and renaming
+  `split` to `splitCents`, the remaining options object is spread
+  into the dispatch. Typed callers are held to the seven fields
+  above, but a JavaScript caller passing a `DispatchOptions` field
+  outside the type — `note`, `payoutRef`, even `splitCents` under
+  its dispatch name — sees it reach the dispatch and take effect
+  (a `note` / `payoutRef` is recorded on the ruling entry;
+  `splitCents` on a split ruling settles; when both `split` and
+  `splitCents` are given, `split` wins). A key the dispatch does
+  not know fails closed with `invalid dispatch options: unknown
+  option "<key>"` — after the quorum gate, like every other
+  dispatch validation. A non-object `opts` degrades the same way:
+  `"x"` spreads to an unknown `"0"` option and throws, while `[]`
+  spreads to nothing and behaves like `{}`.
+- **Outcome validation is a table lookup, with one honest wart.**
+  An ordinary invalid outcome throws `invalid arbitration outcome:
+  <value> (expected "approve", "reject", or "split")` with the value
+  rendered by `JSON.stringify` (`null` and `42` render as
+  themselves; `"Approve"` is rejected — matching is case-sensitive).
+  A `BigInt` or circular outcome dies as a bare `TypeError` from
+  that `JSON.stringify` instead of the named error. And because the
+  lookup reads a plain object, inherited `Object.prototype` names
+  (`"toString"`, `"constructor"`, `"__proto__"`,
+  `"hasOwnProperty"`) slip past the outcome check and fail later,
+  inside the dispatch, as `invalid transition: function toString()
+  { [native code] } from DISPUTED`. TypeScript callers cannot pass
+  any of these; a JavaScript caller gets a rejection either way,
+  just later and uglier. The task is untouched in every case.
+- **No quorum note is written on the ruling entry.** Unlike
+  escrow-state-machine-ts, whose arbitration appends a quorum note,
+  this port's options carry no `note` field in the type, so there
+  is nowhere a plain signer could be listed — the gate, not a
+  note, is what distinguishes verified from plain votes here. The
+  entry records the ruling's `actor` / `evidence` / `splitCents`
+  (when given) and the hash chain, nothing about the vote count.
+- **A reached quorum does not override the state machine.** The
+  gate passing only means the dispatch is attempted: ruling from a
+  state other than `DISPUTED` throws `invalid transition`, and the
+  task's RBAC, evidence gate, and budgets apply exactly as they do
+  to a plain `dispatch`.
+
+Worked example: a task driven to `DISPUTED` at seq 7, ruled on
+with a retry-safe call —
+
+```ts
+const seq = task.history.length; // 7
+dispatchArbitration(task, quorum, "approve", {
+  actor: "senior-moderator",
+  evidence: "review-notes#42",
+  idempotencyKey: "ruling-task-042-1",
+  expectedSeq: seq,
+}); // -> "APPROVED"; the ruling entry is seq 8
+
+// A timed-out retry with the same key and fingerprint (a fresh
+// `at` is allowed) and the fresh seq is a pure no-op:
+dispatchArbitration(task, quorum, "approve", {
+  actor: "senior-moderator",
+  evidence: "review-notes#42",
+  idempotencyKey: "ruling-task-042-1",
+  expectedSeq: 8,
+}); // -> "APPROVED" again; history still 8 entries
+// The same retry with `expectedSeq: 7` would throw
+// `dispatch conflict: expected seq 7 but task is at seq 8`
+// before the dedupe is ever reached.
+```
 
 Signature-verified approvals are opt-in: register Ed25519 public
 keys in `signerPublicKeys` and collect votes with
@@ -4703,7 +4847,9 @@ A dispute does not have to end all-or-nothing. Once the quorum is
 reached, `dispatchArbitration(task, quorum, "split", { split })`
 dispatches `ARBITRATE_SPLIT` and settles the task into the new
 terminal state `SPLIT_SETTLED` (the fourth terminal state, alongside
-`PAID` / `ABANDONED` / `EXPIRED`):
+`PAID` / `ABANDONED` / `EXPIRED`). The outcome and options types
+behind this call are collected under "Arbitration dispatch types"
+above:
 
 ```ts
 dispatchArbitration(task, quorum, "split", {
