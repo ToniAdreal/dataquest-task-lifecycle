@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2819 tests, all local
+npm test   # 2835 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -3192,7 +3192,26 @@ characters) throws the same way, and a snapshot carrying one is
 rejected at restore — the dedupe key is never truncated, so a
 restored id still matches the deliveries it was recorded for.
 `size` and `stats()` (`{ size, hits, misses, evictions }`)
-expose observability, and `clear()` resets both. For a read-only question —
+expose observability, and `clear()` resets both. The
+`PayoutEventDedupeStats` counters read as follows:
+
+| Field | Meaning |
+|---|---|
+| `size` | Live (unexpired) entries against the store's clock — the same reading as the `size` getter. An entry exactly `ttlMs` old is expired and no longer counts. |
+| `hits` | `checkAndRecord` calls whose `eventId` was already recorded within the TTL (duplicates). A hit refreshes LRU recency but never extends the entry's first-seen timestamp. |
+| `misses` | `checkAndRecord` calls whose `eventId` was unseen and got recorded, including re-recording an id whose previous record had expired. |
+| `evictions` | Entries dropped while making room at capacity: expired-entry reclamation and least-recently-seen eviction both count. Re-recording an expired id is a miss, not an eviction, and expired entries are not reclaimed at all while the store is below `maxEntries`. |
+
+`stats()` returns a fresh copy — mutating it does not affect the
+store — and neither `stats()`, `has()`, nor `exportSnapshot()`
+moves any counter. A `checkAndRecord` call that throws (for
+example on an empty `eventId`) counts nothing. `clear()` drops
+every entry and resets all three counters to zero. Snapshots do
+not carry the counters: a store restored from
+`exportSnapshot()` or a signed envelope starts `hits`, `misses`,
+and `evictions` at zero while its live entries survive, and
+entries dropped at load (already expired, or over `maxEntries`)
+are not counted as evictions. For a read-only question —
 "have I seen this `eventId`?" asked before the signature is verified,
 e.g. for logging or metrics — use `has(eventId, now?)`: it returns
 `true` when the id was recorded within the TTL and `false` otherwise,
@@ -5402,7 +5421,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2819 tests covering the happy path, reject→resubmit
+`npm test` runs 2835 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
