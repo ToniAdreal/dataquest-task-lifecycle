@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2795 tests, all local
+npm test   # 2819 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -1329,6 +1329,64 @@ twin of the payout stores' `SignedSnapshotExportOptions` (same
 three fields and rules, its own resolver; the boundary is spelled
 out under "Signing key and signed snapshot types" in the payout
 webhooks section).
+
+#### Restore signed snapshot option types
+
+`TaskLifecycle.restoreSignedSnapshot(envelope, secret, opts?)` (alias
+`fromSignedSnapshot`, same options) takes
+`TaskLifecycleRestoreSignedSnapshotOptions`, which extends
+`TaskLifecycleOptions` and adds one restore-only field, `now`. The
+extension is wider than the restore path: `restoreSignedSnapshot`
+strips `now`, then `fromJSON` builds its own constructor options from
+the parsed snapshot, so only the fields below change the restored
+task. Every other inherited field keeps the snapshot's value (or its
+absence) on this path, however it is spelled in `opts`; the
+construction-time meaning of those fields is documented with
+`TaskLifecycleOptions` above and is not repeated here.
+
+| Field | Type | Default | Restore reading |
+| --- | --- | --- | --- |
+| `now` | `number` | `Date.now()` | Clock override, milliseconds since the epoch, read only when the envelope carries `expiresAt`. The boundary is inclusive: `now > Date.parse(expiresAt)` throws `signed snapshot envelope expired at <expiresAt>`, restoring at exactly `expiresAt` succeeds, and a fractional reading half a millisecond past the boundary is already expired. Zero and negative finite readings are ordinary pre-boundary instants. A non-finite or non-number reading — `NaN`, infinities, a numeric string, a `Date`, a `BigInt`, or a clock *function* (the dedupe/outbox restore shape) — throws `invalid signed snapshot envelope: restore option now must be a finite number of milliseconds since the epoch`. A JavaScript caller's `null` coalesces to the real clock like an omitted value. On an envelope without `expiresAt` the clock is never read, so even `NaN` restores plainly. `now` is stripped before `fromJSON`; it is not a constructor option. |
+| `auditSecret` | `string \| Buffer` | `undefined` | Re-verifies the history hash chain and re-attaches the keyed-chain secret, so later dispatches keep extending the keyed chain. A keyed chain restored without it, or with the wrong secret, fails as `invalid history: entry[0]: history hash chain is broken …`; an unkeyed chain restored with a secret fails the same way. An explicit `undefined` is an omission. Invalid values are named: a non-string/non-`Buffer` throws `invalid history: auditSecret must be a non-empty string or Buffer, got <typeof>`, and an empty string or empty `Buffer` throws `invalid history: auditSecret must not be empty …`. A `Buffer` secret is copied at restore, so mutating the caller's buffer afterwards cannot change what the restored task MACs with. The envelope secret and the audit secret stay independent. |
+| `requirePayoutRef`, `requirePayoutAmount`, `requireExactPayout`, `requireActor` | `boolean` | the snapshot's gate | The four payout/actor gates are the only overridable configuration: an explicit non-`undefined` value wins over the snapshot's gate in either direction (`true` arms a gate the snapshot left off, `false` disarms a stored gate), while an explicit `undefined` counts as omitted and leaves the snapshot's gate standing. The restored task's `toJSON()` reflects the override. A non-boolean value — `null` included — throws the constructor's `invalid option: <field> must be a boolean, got <value>`. |
+| `maxResubmits`, `maxDisputes`, `maxPayoutAmount`, `maxVisitsByState`, `rolePolicy`, `slaDeadlines`, `idempotencyKeys`, `idempotencyKeyFingerprints` | — | the snapshot | Inert on restore: budgets, visit caps, the role policy, SLA deadlines, and consumed idempotency keys (with their fingerprint bindings) always come from the snapshot, so a restore cannot silently re-budget, re-policy, move a deadline, or re-seed keys. Restore-side values are never validated either — a negative budget, a malformed policy, or a non-array key list restores exactly like a valid one, and a budgetless snapshot gains no budget from `opts`. |
+| `requireArbitrationEvidence` | `boolean` | gate off | Inert, and doubly so: the gate is never written into the snapshot, and the signed restore does not re-attach it, so a restored task always arbitrates gate-off — passing `requireArbitrationEvidence: true` here still lets an evidence-less ruling through, and a non-boolean value is ignored like the other inert fields. Only the history-only rebuild (`fromHistory(id, history, { requireArbitrationEvidence: true })`) re-enables it. |
+| any other key | — | ignored | Unknown option keys are silently ignored on this path: the constructor's unknown-option whitelist is never triggered, because `fromJSON` constructs its own options object. A misspelled `noww` therefore falls back to the real clock and a misspelled `maxResubmit` installs nothing — the opposite of the constructor and `fromHistory`, which both throw `invalid task options: unknown option "<key>"` (and reject `now` itself, which is not a constructor option). |
+
+Four reading rules collect the rest of the contract:
+
+- **Validation order is fixed**: the envelope secret first, then the
+  envelope shape, then the MAC, then `now` validation and expiry,
+  and only then snapshot parsing, the `auditSecret` chain check, and
+  gate validation. A tampered snapshot or a tampered `expiresAt`
+  therefore fails as a MAC mismatch before any clock complaint, an
+  expired envelope throws before an invalid gate override, a wrong
+  `auditSecret`, or a malformed snapshot is ever looked at, and at
+  the boundary the gate validation is what throws.
+- **The options object itself is loosely shaped**: omitted, `{}`,
+  `null`, and even non-object values (a string, a number, an array)
+  all restore plainly, and a frozen options object works because
+  nothing is written back into it. Neither the caller's options nor
+  the envelope is mutated, and a failed expired attempt consumes
+  nothing — the same envelope still restores at the boundary
+  afterwards.
+- **The restored task is a fresh instance**: dispatches on it never
+  touch the source task, and the snapshot's consumed idempotency
+  keys keep their fingerprint bindings (a same-fingerprint replay
+  is a no-op, a different event under the key conflicts), while
+  keys named only in `opts.idempotencyKeys` were never seeded and
+  execute normally.
+- **Worked example**: a keyed task exported with
+  `{ expiresAt: "2023-11-14T22:14:20.000Z" }` restores at
+  `{ now: 1700000060000, auditSecret, requireActor: true }` — the
+  boundary instant, the chain re-verified and re-attached, the
+  actor gate armed — while `now: 1700000060001` throws the expiry
+  error before the chain is ever checked, and the same options
+  with `maxResubmits: 99` or `bogus: 1` added restore identically,
+  because neither key reaches the task.
+
+See `test/restoreSignedSnapshotOptions.test.ts` for the pinned
+contract.
 
 To answer "what moved since the last snapshot I stored" without
 hand-written field compares, `diffTaskSnapshots(before, after)`
@@ -5240,7 +5298,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2795 tests covering the happy path, reject→resubmit
+`npm test` runs 2819 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
