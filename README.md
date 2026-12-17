@@ -3295,7 +3295,112 @@ first, and TTLs keep counting from each id's original first-seen time
 `evictions` counters are not part of the snapshot: a restored store
 starts them at zero. The snapshot bridges one process across its own
 restart only; two processes restoring the same snapshot afterwards
-diverge, so it is not a substitute for shared storage.
+diverge, so it is not a substitute for shared storage. The full
+shape is collected under "Payout dedupe snapshot types" below.
+
+#### Payout dedupe snapshot types
+
+`PayoutEventDedupeSnapshot` is the persisted form of the dedupe
+store, produced by `exportSnapshot()` and consumed by
+`PayoutEventDedupe.restore(snapshot, opts?)` (alias
+`fromSnapshot()`). It is plain JSON data — `JSON.stringify` it to
+persist it across a restart:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `v` | `1` | Always | The snapshot format version. The literal `1` is the only version that exists; `restore()` rejects any other value, including a missing `v` or the string `"1"`, instead of guessing (`PayoutEventDedupe: invalid snapshot: unsupported snapshot version … (expected 1)`). |
+| `entries` | `Array<[eventId: string, seenAtMs: number]>` | Always | One pair per recorded `eventId` still live at export time; an empty store exports `entries: []`. Export order is LRU order, least recently seen first: a duplicate hit moves its entry to the tail without changing its timestamp, so recording `evt-a`, then `evt-b`, then hitting `evt-a` exports `[evt-b, evt-a]`. The exported object and every pair in it are fresh copies; mutating them does not affect the store, and `restore()` likewise copies what it is given. |
+
+Each entry is a two-element pair, checked position by position:
+
+| Position | Type | Meaning |
+| --- | --- | --- |
+| `[0]` `eventId` | `string` | The deduplicated payout event id, verbatim. Must be non-empty and at most `MAX_EVENT_ID_LENGTH` (256) characters; restore rejects a longer id by name (`entries[i]: eventId must be at most 256 characters, got …`) and never truncates it, so a restored id still matches the deliveries it was recorded for. |
+| `[1]` `seenAtMs` | `number` | The original first-seen time in milliseconds since the epoch, in the same unit as the `now` clock — not the export time. Must be finite and non-negative (`entries[i]: seenAtMs must be a finite non-negative number (milliseconds)`); fractional values, `0`, and future timestamps are accepted verbatim, a future entry expiring at `seenAtMs + ttlMs`. |
+
+Reading rules that follow from the shape:
+
+- The snapshot carries no configuration and no counters — no
+  `ttlMs`, no `maxEntries`, no clock, no `hits`/`misses`/
+  `evictions` (a snapshot field named any of those is an unknown
+  field and is rejected). The restoring call's `opts` supply the
+  new store's configuration (defaults `ttlMs: 3_600_000`,
+  `maxEntries: 10_000`, `now: Date.now`), and liveness is
+  re-derived against the *restoring* `ttlMs` and clock: the same
+  entry restored under a shorter `ttlMs` can already be expired
+  at load, while a longer one keeps it counting from its original
+  `seenAtMs` — restoring never grants a fresh window.
+- The TTL boundary is the same on both sides: an entry is live
+  while `t - seenAtMs < ttlMs` and expired at exactly `ttlMs`.
+  Export excludes entries already expired against the exporting
+  store's clock, restore drops entries expired against the new
+  clock, and a duplicate hit refreshes LRU recency but never the
+  timestamp, so repeated duplicates cannot extend the window; an
+  expired id re-recorded through `checkAndRecord` starts over
+  with the re-record time as its new `seenAtMs`.
+- Restore shapes the surviving entries in a fixed order: expired
+  entries are dropped first, duplicate ids collapse to their last
+  live occurrence (position and timestamp — a later occurrence
+  that is itself expired is skipped and does not displace an
+  earlier live one), and if the survivors still exceed the
+  restoring `maxEntries`, the oldest by `seenAtMs` are dropped
+  first, ties breaking by their order among the survivors. The kept order becomes
+  the restored store's LRU order, so its next capacity eviction
+  reclaims expired entries first and then the head of that order.
+  Load-time drops are not counted as `evictions`: a restored
+  store starts `hits`, `misses`, and `evictions` at zero however
+  much was dropped, while evictions after the restore count
+  normally.
+- Member order in the JSON object is irrelevant on restore
+  (`{ entries, v }` restores like `{ v, entries }`) and re-export
+  normalizes to `{ v: 1, entries }`; a JSON round-trip preserves
+  pair order and timestamps exactly. Export is a pure read that
+  moves no counter, and a non-finite clock reading throws the
+  named finite-number error on export and on restore alike,
+  instead of silently reopening the deduplication window.
+- Validation is strict and ordered: the snapshot must be an
+  object (`expected an object of the form { v: 1, entries: [...] }`),
+  then unknown top-level fields are rejected by name — ahead of
+  the version check, so `{ v: 2, extra: 1 }` reports the unknown
+  field — then the `v` literal, then `entries` as an array, then
+  each entry in order (pair shape, `eventId`, `seenAtMs`, each
+  error naming its `entries[i]`). Only after the snapshot parses
+  are the restoring `opts` constructed and validated (`ttlMs` /
+  `maxEntries` / `now`, a non-object `opts` reporting `opts must
+  be an object`), so a malformed snapshot beats a bad option. A
+  failed restore produces no store and leaves every existing
+  dedupe untouched.
+- The unsigned snapshot is trusted configuration, and the signed
+  envelope below wraps exactly this snapshot: the envelope's
+  `snapshot` is exactly what `exportSnapshot()` produces at
+  the same clock, the two forms reject each other (the unsigned
+  restore reports the envelope's `snapshot` as an unknown field;
+  the signed restore rejects a bare snapshot), and a signed
+  restore applies this same load shaping after its MAC check.
+  The snapshot bridges one process across its own restart only —
+  two stores restored from the same snapshot afterwards diverge,
+  and ids recorded by one are invisible to the other — so a
+  multi-instance receiver still needs shared storage.
+
+```ts
+let t = 1_000_000;
+const dedupe = new PayoutEventDedupe({ ttlMs: 60_000, now: () => t });
+dedupe.checkAndRecord("evt-a"); // false — first sighting
+t = 1_010_000;
+dedupe.checkAndRecord("evt-b"); // false
+t = 1_020_000;
+dedupe.checkAndRecord("evt-a"); // true — duplicate; recency refreshed, seenAt stays 1_000_000
+t = 1_030_000;
+const saved = JSON.stringify(dedupe.exportSnapshot());
+// saved === '{"v":1,"entries":[["evt-b",1010000],["evt-a",1000000]]}'
+t = 1_050_000;
+const restored = PayoutEventDedupe.restore(JSON.parse(saved), { ttlMs: 60_000, now: () => t });
+restored.stats(); // => { size: 2, hits: 0, misses: 0, evictions: 0 }
+t = 1_060_000;
+restored.has("evt-a"); // false — exactly 60_000 old, expired
+restored.has("evt-b"); // true — 50_000 old
+restored.checkAndRecord("evt-a"); // false — re-recorded fresh at 1_060_000
+```
 
 The unsigned snapshot above is trusted configuration: anyone who can
 rewrite the persisted file can delete a consumed `eventId` (a retried
