@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2853 tests, all local
+npm test   # 2865 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -4123,11 +4123,42 @@ lists, counted without materializing them:
 | --- | --- | --- | --- |
 | `size` | `number` | Always | Tracked `(endpoint, eventId)` pairs — the same number as the `size` getter, and always `pending + deadLettered`. |
 | `pending` | `number` | Always | Pairs that have failed but not yet exhausted their retries (`attempts < maxAttempts`) — the same population as `pending()`, so `stats().pending === pending().length` at the same instant. |
-| `deadLettered` | `number` | Always | Pairs that have exhausted their retries (`attempts >= maxAttempts`, which given the cap means `attempts === maxAttempts`) — the same population as `deadLetter()`, the pairs that need a human. |
+| `deadLettered` | `number` | Always | Pairs that have exhausted their retries (`attempts >= maxAttempts`) — the same population as `deadLetter()`, the pairs that need a human. Record-time capping keeps `attempts` at the cap, so in a live ledger this reads as `attempts === maxAttempts`; the one way past it is a restored entry recorded under a higher cap, which still counts dead here and contributes its full recorded `attempts` to `totalAttempts` (restore does not clamp). |
 | `totalAttempts` | `number` | Always | The sum of `attempts` over every tracked pair, dead-lettered pairs included at their capped value — a pair that failed three times contributes `3`, not `1`. It is a cumulative failure count, not a delivery count: a pair stops contributing the moment it is delivered and cleared. |
 
 `stats()` is a pure read returning a fresh object: it records and
-drops nothing, and an empty ledger reports four zeros.
+drops nothing, and an empty ledger reports four zeros. Reading
+rules, each pinned by the stats tests:
+
+- The boundary is inclusive: a pair is dead-lettered the moment
+  `attempts` reaches `maxAttempts`, so under `maxAttempts: 1` the
+  first failure is already dead — while a redriven pair at
+  `attempts: 0` is pending under any cap and contributes `0` to
+  `totalAttempts` until it fails again.
+- `totalAttempts` is the plain sum of the stored `attempts`:
+  failures past the cap refresh `lastError`/`lastAt` without
+  moving it, and a restored over-cap entry (see the table) counts
+  at its recorded value, not the restoring cap.
+- The counters are derived, never stored: the snapshot carries no
+  counter fields (a smuggled `totalAttempts` key, at the top level
+  or inside an entry, is rejected by name at restore), and a
+  restore re-derives `pending`/`deadLettered` under its own
+  `maxAttempts` — a pair dead under `3` is pending again under
+  `5`, with `totalAttempts` unchanged.
+- `stats()` reads no clock and moves nothing: a rejected
+  `recordAttempt()` and a success for an untracked pair leave
+  every counter untouched, and dead-first capacity eviction (a
+  new pair at `maxEntries` evicts a dead-lettered pair first) is
+  visible in the counts immediately.
+
+Worked example (`maxAttempts: 3`): after two failures on one pair,
+three on a second and one on a third, `stats()` reports
+`{ size: 3, pending: 2, deadLettered: 1, totalAttempts: 6 }`; one
+more failure on the first pair crosses it to dead —
+`{ size: 3, pending: 1, deadLettered: 2, totalAttempts: 7 }` —
+and redriving the second pair returns it to pending at
+`attempts: 0`: `{ size: 3, pending: 2, deadLettered: 1,
+totalAttempts: 4 }`.
 
 `PayoutWebhookOutboxSnapshot` is the persisted form of the ledger,
 produced by `exportSnapshot()` and consumed by
@@ -6050,7 +6081,7 @@ Security scope, the caller-trust model, and what this library does
 
 ## Reproducibility
 
-`npm test` runs 2853 tests covering the happy path, reject→resubmit
+`npm test` runs 2865 tests covering the happy path, reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
