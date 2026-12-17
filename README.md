@@ -1965,6 +1965,97 @@ const moderatedDisputes = tasksByFilters(allTasks, {
 });
 ```
 
+#### Combined filter types
+
+`TasksByFiltersOptions` (`src/taskLifecycle.ts`, re-exported from
+the package entry) is the second argument of
+`tasksByFilters(tasks, filters, now?)` — the collected contract
+behind the paragraph above. Every field is optional; a field left
+out does not filter on that axis, and an empty condition object
+selects every task:
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `state` | `TaskState` | The task's current state must equal this value — the same matching rule as `tasksByState()`. Terminal states filter exactly like any other state (there is no terminal exclusion on this axis). A value outside the `TaskState` set — a lowercase spelling such as `"in_review"` included — throws `invalid tasksByFilters: unknown state "…"` instead of silently returning an empty list. |
+| `actor` | `string` | At least one audit-history entry must carry this actor — the same matching rule as `tasksByActor()`. The comparison is exact and case-sensitive, a task with several matching entries is still selected once, and anonymous entries (no actor recorded) never match. Must be a non-empty string: an empty or non-string value throws `invalid tasksByFilters: actor must be a non-empty string, got …` with the value rendered by `JSON.stringify`. The filter itself imposes no length cap — dispatch caps recorded actors at `MAX_ACTOR_LENGTH` (256), so an over-long filter actor simply matches nothing. |
+| `event` | `TaskEvent` | At least one audit-history entry must carry this event — the same matching rule as `tasksByEvent()`. A task that went through the event twice is still selected once, and terminal tasks match on their history. A value outside the `TaskEvent` set — a state name such as `"DISPUTED"`, or a lowercase spelling — throws `invalid tasksByFilters: unknown event "…"`. |
+| `payoutRef` | `string` | The task's `PAYOUT_COMPLETE` entry must carry this payout reference — the same matching rule as `tasksByPayoutRef()`. A reference recorded only on `REQUEST_PAYOUT` never matches: only the completion entry settles. Must be a non-empty string (`invalid tasksByFilters: payoutRef must be a non-empty string, got …`, rendered by `JSON.stringify`); as with `actor`, the filter imposes no length cap, so an over-long reference matches nothing rather than throwing. |
+| `overdue` | `boolean` | The overdue axis, judged by `isOverdue(task, now)` against the call's third argument `now` (default: the real clock). `true` keeps only tasks past the SLA deadline of their *current* state: a deadline must be set for that state, the task must be non-terminal, and `now >= deadline` — a deadline exactly at `now` counts as overdue. `false` keeps the complement: no deadline for the current state, a terminal task, or a deadline still ahead. A non-boolean value throws `invalid tasksByFilters: overdue must be a boolean, got …`. |
+
+Reading rules:
+
+- **Conditions combine with AND, in one pass.** A task is selected
+  only when it satisfies every condition given; the batch is
+  scanned once, each axis is checked per task, and no task appears
+  twice however many of its entries match. The result preserves
+  input order and holds the same task objects (a fresh array of
+  the caller's own tasks, never copies), so callers can act on the
+  selection directly. The call is pure: it reads states and
+  histories and never mutates, dispatches, or reorders anything.
+- **Validation order is fixed, and every configuration error
+  throws before any task is selected.** `tasksByFilters` checks:
+  (1) the batch — a non-array batch throws `invalid
+  tasksByFilters: tasks must be an array, got …`, and an entry
+  that is not a `TaskLifecycle` throws `invalid tasksByFilters:
+  tasks[<i>] must be a TaskLifecycle, got …` naming the index, so
+  a shape-only stand-in is rejected here even though the
+  shape-guarded `tasksByActor()` / `tasksByEvent()` /
+  `tasksByPayoutRef()` accept one (`tasksByState()` shares this
+  instance strength); (2) the `filters` object itself — `null`,
+  an array, or a non-object throws `invalid tasksByFilters:
+  filters must be an object, got …` naming what was passed;
+  (3) the fail-closed unknown-key scan — only `state`, `actor`,
+  `event`, `payoutRef`, and `overdue` are accepted, so a
+  misspelled `states` throws `invalid tasksByFilters: unknown
+  filter "states"` as itself instead of being silently ignored
+  and returning the unfiltered batch; (4) the fields in
+  declaration order — `state`, `actor`, `event`, `payoutRef`,
+  `overdue`; (5) the `now` clock, but only when the `overdue`
+  axis is present: a non-`Date` or invalid `now` then throws
+  `invalid now: expected a valid Date` (an empty batch included),
+  while without the axis `now` is never read and even a broken
+  clock cannot fail the call. Because every axis is validated up
+  front, a typo in a later axis throws even when an earlier axis
+  would have selected nothing.
+- **`undefined` reads as omitted at runtime.** A field explicitly
+  set to `undefined` behaves exactly like an absent field —
+  including `overdue: undefined`, which leaves the axis off and
+  `now` unread. Typed callers are held tighter: under
+  `exactOptionalPropertyTypes` an explicit `undefined` is a
+  compile-time error (omission only), pinned by
+  `test/exactOptionalPropertyTypes.test.ts`.
+- **Division of labor with the single-axis selectors.** Use a
+  single-axis selector for a one-condition listing; use
+  `tasksByFilters()` when the board question is an intersection —
+  it returns exactly what chaining the single-axis filters and
+  intersecting would, without re-scanning every history per axis
+  or re-validating per filter. A one-condition
+  `tasksByFilters()` call selects the same tasks as the
+  corresponding selector. The one axis with no single-axis twin
+  is `overdue`: `overdue: true` selects the same set as
+  `expiredTasks(tasks, now)`, while `overdue: false` expresses
+  the not-overdue complement no watchdog screen returns.
+
+Worked example: three tasks screened at a fixed instant —
+
+```ts
+const now = new Date("2026-06-01T00:00:00.000Z");
+const stuck = new TaskLifecycle("board-1");
+stuck.dispatch("PUBLISH", { actor: "researcher" });
+stuck.setSlaDeadline(new Date("2026-06-01T00:00:00.000Z")); // OPEN, due exactly at now
+const ahead = new TaskLifecycle("board-2");
+ahead.dispatch("PUBLISH", { actor: "researcher" });
+ahead.setSlaDeadline(new Date("2026-07-01T00:00:00.000Z")); // OPEN, due later
+const fresh = new TaskLifecycle("board-3"); // DRAFT, no deadline
+const board = [stuck, ahead, fresh];
+
+tasksByFilters(board, { state: "OPEN", actor: "researcher", event: "PUBLISH", overdue: true }, now)
+  .map((t) => t.id); // ["board-1"] — exactly-at-deadline counts as overdue
+tasksByFilters(board, { overdue: false }, now)
+  .map((t) => t.id); // ["board-2", "board-3"] — the complement
+tasksByFilters(board, { states: "OPEN" }); // throws: unknown filter "states"
+```
+
 The other half of the loop pairs those tasks against an external
 payment ledger, in both directions — a task the ledger never paid,
 and a ledger payment no task accounts for. `reconcilePayouts()`
