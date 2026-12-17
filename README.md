@@ -5228,6 +5228,98 @@ the governance-audit question of what moved since the last stored snapshot. The 
 `QuorumSnapshotDiff` field table is collected under "Snapshot diff types" in the Persistence
 section.
 
+#### Quorum config types
+
+`QuorumConfig` (`src/quorum.ts`, re-exported from the package
+entry) is the configuration both `createQuorum(config)` and
+`restoreQuorum(config, snapshot)` validate before anything else
+happens — a restore validates the config before the snapshot is
+even read. Two fields are required (`threshold`, `signers`); the
+other four are optional, and an explicit `undefined` reads as
+omitted for each of them:
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `threshold` | `number` | Approvals required. Must be an integer ≥ 1 — a fractional, zero, string, or `NaN` value throws `quorum threshold must be an integer ≥ 1` — and no larger than the signer count (`quorum threshold 4 exceeds signer count 3`). Validated after the signer list, so a bad signer id reports before a bad threshold. |
+| `signers` | `readonly string[]` | The panel. Must be a non-empty array (`quorum signers must be a non-empty array`) of unique non-empty strings, each at most `MAX_ACTOR_LENGTH` (256) characters — a signer id is stamped verbatim onto every approval log entry and snapshot, so it is audit data and the actor cap applies (`quorum signer id must be at most 256 characters, got …`). A `:` in an id throws `quorum signer id must not contain ":", got …` (the separator bar below), and a repeat throws `quorum signer id duplicated: "…"`. Per-id checks run in list order: non-empty, then length, then `:`, then duplicate. Order is preserved in snapshot exports but is not significant for identity — a restore matches signer *sets*. |
+| `now` | `() => number` (optional) | Clock for approval timestamps, in milliseconds since the Unix epoch; defaults to `Date.now`. A non-function value throws `quorum now must be a function returning milliseconds`. Every *reading* must be a finite number: a `NaN`, infinite, or non-number reading throws `quorum: now must return a finite number of milliseconds since the epoch, got …` (the value rendered with `String(...)`, so a string reading reports its digits) before anything is recorded or counted — `NaN` would otherwise make every expiry comparison false and poison the log with an unprintable timestamp. A fractional reading truncates to whole milliseconds. Inject a fixed sequence in tests for deterministic audit logs. |
+| `maxApprovalAgeMs` | `number` (optional) | Approval-expiry window in milliseconds. When present it must be a positive finite number — `0`, negatives, `NaN`, infinities, strings, and `null` all throw `quorum maxApprovalAgeMs must be a positive finite number`; fractional values are accepted. Absent means approvals never expire. An approval exactly one window old still counts (`now - at <= maxApprovalAgeMs`); only strictly older ones stop counting, and they stay in the audit log — expiry never erases history. A future-dated approval counts. |
+| `signerPublicKeys` | `Record<string, KeyObject>` (optional) | Ed25519 public keys for signature-verified approvals, keyed by signer id. Only signers listed here can use `approveSigned()`; a signer without a registered key can only approve via the unverified `approve()` claim. The value must be an object keyed by signer id (`quorum signerPublicKeys must be an object keyed by signer id` — `null` and arrays included), every key must name a configured signer (`quorum signerPublicKeys has a key for unknown signer: "…"`), and every value must be a `KeyObject` holding an Ed25519 *public* key — a private key, an RSA/EC key, or a non-`KeyObject` value is rejected at construction, so a misconfigured quorum fails fast instead of failing open at vote time. Per-entry checks run unknown-signer first, then `KeyObject`, then Ed25519-public. Keys are configuration, not data: they are never written into a snapshot. |
+| `statementContext` | `string` (optional) | A caller-chosen label for the arbitration this quorum collects votes for (a task id, an outcome, a round — e.g. `"task-042-approve"`), bound into every signed approval statement. When set, the canonical statement becomes `dataquest-quorum:approve:<signerId>:<statementContext>` and `approveSigned()` verifies against that statement only: a signature minted without a context, or under a different one, fails with `quorum signature verification failed for signer "<id>"` and records nothing, so a vote cannot be replayed across arbitrations. When unset, the signer-only statement `dataquest-quorum:approve:<signerId>` is used. Must be a non-empty string of at most `MAX_ACTOR_LENGTH` (256) characters when present, and may not contain `:` (see the separator rule). Not carried in snapshots: a restored quorum verifies new signatures under the *restoring* config's context. |
+
+Reading rules:
+
+- **Validation order is fixed, and unknown keys fail closed.**
+  `createQuorum` (and `restoreQuorum`, before it reads the
+  snapshot) checks: (1) the config is a plain object — `null`, an
+  array, or a string throws `quorum: config must be an object, got
+  …` naming the shape actually passed, instead of a misleading
+  field error; (2) the unknown-key scan against the six fields
+  above — a typo'd `threshhold` or `maxApprovalAge` throws
+  `quorum: unknown option "threshhold"` as itself, before any field
+  is read, rather than being silently dropped (a dropped
+  `maxApprovalAge` would quietly disable the expiry window);
+  (3) the signer list; (4) the threshold (integer, then
+  exceeds-count); (5) `now`'s type; (6) `maxApprovalAgeMs`;
+  (7) `statementContext` (shape, then `:`); (8) `signerPublicKeys`.
+  Every shape error is a construction-time throw: a quorum that
+  exists has a valid config. The only config failure that can
+  surface later is a bad clock *reading*.
+- **`:` is a reserved separator in signer ids and contexts.**
+  The canonical statement joins its fields with `:`, so an id or
+  context containing one is rejected at construction (and again at
+  the mint point, `approvalStatement`, with `invalid approval
+  statement: … must not contain ":"`): without the bar, `mod-1`
+  with context `x:y` and `mod-1:x` with context `y` would mint
+  byte-identical statements, and one signature could be re-read as
+  another signer's vote in another arbitration. Use `-` or `_`
+  inside ids and contexts instead.
+- **The clock is read only where a timestamp is needed.** The
+  record path (`approve()` / `approveSigned()`) reads it on every
+  call, so a non-finite reading there throws and records nothing.
+  Counting reads it only to age entries: with `maxApprovalAgeMs`
+  set and at least one entry to age, `approvalCount()` /
+  `hasQuorum()` / `approvals()` / `remainingApprovals()` /
+  `verifiedApprovalCount()` throw the finite-number error on a
+  bad reading; with no window configured, or an empty log,
+  counting never reads the clock and a broken clock goes
+  unnoticed until the next approval. `revoke()`, `approvalLog()`,
+  and `snapshot()` never read it.
+- **Three fields are snapshot-carried config; three are not.**
+  `threshold`, `signers`, and `maxApprovalAgeMs` are written into
+  every snapshot and a restore must match them exactly (see
+  "Quorum snapshot types" below). `now`, `signerPublicKeys`, and
+  `statementContext` never enter a snapshot: a restored quorum
+  counts on the restoring config's clock and verifies new
+  signatures under its keys and context, while previously recorded
+  `verified` flags survive as recorded.
+
+Worked example: a 2-of-3 panel with a one-minute expiry window
+under a fixed clock —
+
+```ts
+let t = Date.parse("2030-01-01T00:00:00.000Z");
+const quorum = createQuorum({
+  threshold: 2,
+  signers: ["mod-1", "mod-2", "mod-3"],
+  now: () => t,
+  maxApprovalAgeMs: 60_000,
+  statementContext: "task-042-approve",
+});
+quorum.approve("mod-1");
+quorum.approve("mod-2");
+quorum.hasQuorum(); // true
+
+t += 60_000; // exactly one window old: still counts
+quorum.hasQuorum(); // true
+t += 1; // strictly older: expired, but still in the log
+quorum.hasQuorum(); // false; approvalLog() still has both entries
+
+createQuorum({ threshhold: 2, signers: ["mod-1"] });
+// throws `quorum: unknown option "threshhold"` — the typo is
+// reported as itself, not as a missing threshold.
+```
+
 #### Quorum snapshot types
 
 `QuorumSnapshot` (`src/quorum.ts`, re-exported from the package
