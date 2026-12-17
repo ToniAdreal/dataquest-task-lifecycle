@@ -3840,19 +3840,98 @@ lists, counted without materializing them:
 `stats()` is a pure read returning a fresh object: it records and
 drops nothing, and an empty ledger reports four zeros.
 
-The persisted form wraps these entries without adding fields of
-their own: `exportSnapshot()` returns exactly `{ v: 1, entries }`
-(the literal `1` is the only snapshot version that exists, and
-`restore()` rejects any other value, including a missing `v`), with
-one entry per tracked pair in first-recorded order. The snapshot
-carries no configuration and no derived counts: the
-pending/dead-lettered boundary is re-derived at restore from each
-entry's `attempts` against the *restoring* outbox's `maxAttempts`,
-so the same snapshot restored under a stricter cap can read a pair
-as dead-lettered that was pending when exported, and vice versa.
-The unsigned snapshot is trusted configuration, as described above:
-use the signed envelope when the persisted file is not fully
-trusted.
+`PayoutWebhookOutboxSnapshot` is the persisted form of the ledger,
+produced by `exportSnapshot()` and consumed by
+`PayoutWebhookOutbox.restore(snapshot, opts?)` (alias
+`fromSnapshot()`). It wraps the entries above without adding fields
+of their own, and it is plain JSON data — `JSON.stringify` it to
+persist it across a restart:
+
+| Field | Type | Present | Meaning |
+| --- | --- | --- | --- |
+| `v` | `1` | Always | The snapshot format version. The literal `1` is the only version that exists; `restore()` rejects any other value, including a missing `v`, instead of guessing (`PayoutWebhookOutbox: invalid snapshot: unsupported snapshot version … (expected 1)`). |
+| `entries` | `PayoutWebhookOutboxEntry[]` | Always | One entry per tracked `(endpoint, eventId)` pair, each in the entry shape above. An empty ledger exports `entries: []`. Export order groups by endpoint: endpoint buckets in the order their first pair was recorded, and within a bucket the pairs in first-recorded order — so pairs recorded `A/e1`, `B/e1`, `A/e2` export as `A/e1`, `A/e2`, `B/e1`. The exported object and every entry in it are fresh copies; mutating them does not affect the ledger, and `restore()` likewise copies what it is given. |
+
+Reading rules that follow from the shape:
+
+- The snapshot carries no configuration and no derived counts — no
+  `maxAttempts`, no `maxEntries`, no clock, no pending/dead-lettered
+  totals. The restoring call's `opts` supply the new outbox's
+  configuration (defaults `maxAttempts: 3`, `maxEntries: 10000`),
+  and the pending/dead-lettered boundary is re-derived from each
+  entry's `attempts` against the *restoring* `maxAttempts`:
+  `attempts < maxAttempts` reads pending, `attempts >= maxAttempts`
+  reads dead-lettered. The same snapshot restored under a stricter
+  cap can therefore read a pair as dead-lettered that was pending
+  when exported, and vice versa.
+- `attempts` in an exported snapshot is capped at the *exporting*
+  outbox's `maxAttempts`, but restore does not clamp it to the
+  restoring cap: it accepts any non-negative integer as stored. A
+  hand-built entry with `attempts: 5` restored under
+  `maxAttempts: 3` reads dead-lettered and contributes 5 to
+  `stats().totalAttempts`; its next recorded failure re-caps the
+  count to 3 (`min(previous + 1, maxAttempts)`) and refreshes
+  `lastError`/`lastAt` as usual.
+- `attempts: 0` is a real record, not a missing one: it is a pair
+  redriven from the dead letter that has not failed again yet in
+  its new round. Restore accepts it and reads it as pending, its
+  next failure counts from 1, and its `lastAt` is the redrive time.
+  A pair that succeeded (or was never recorded) has no entry at
+  all — absence from `entries`, not `attempts: 0`, is what "not
+  tracked" looks like.
+- `lastError` is omitted when the most recent recorded failure
+  supplied no `error` — an errorless failure clears an earlier
+  message rather than leaving it stale — and a redriven entry
+  carries none. Absence is distinct from a supplied empty string:
+  `error: ""` is stored as a present `lastError: ""` and survives a
+  JSON round-trip and restore, while an explicit
+  `lastError: undefined` in restore input reads as absent. A
+  present value is stored verbatim at restore; the 1024-character
+  truncation is a record-time rule, so restore does not reject or
+  re-truncate a longer hand-built value.
+- Restore validates strictly and fails loudly at startup rather
+  than silently clearing a dead letter: a non-object snapshot, an
+  unknown top-level field, a `v` other than `1`, a non-array
+  `entries`, or a malformed entry (an unknown entry field, an empty
+  or non-string `endpoint`/`eventId`, an `eventId` over 256
+  characters, a negative or non-integer `attempts`, a non-string
+  `lastError`, a non-finite `lastAt`) throws
+  `PayoutWebhookOutbox: invalid snapshot: …` naming the offending
+  `entries[i]`. Duplicate `(endpoint, eventId)` pairs collapse to
+  their last occurrence, record and bucket position alike (the
+  surviving entry sits where the last occurrence put it). If the
+  snapshot holds more pairs than the restoring `maxEntries`, the
+  oldest pairs by `lastAt` are dropped until it fits, ties breaking
+  by snapshot order, earliest first.
+- The unsigned snapshot is trusted configuration, as described
+  above: anyone able to rewrite the persisted file can silently
+  clear a dead letter (the pair is then retried, or resurrected as
+  pending) or invent failures, without detection. The signed
+  envelope is the authenticated form of exactly this snapshot:
+  `exportSignedSnapshot(secret)` returns `{ v: 1, snapshot,
+  mac }` (plus `expiresAt` when an expiry is set) with `snapshot`
+  byte-for-byte what `exportSnapshot()` produces, and the two
+  forms reject each other — the unsigned `restore()` rejects an
+  envelope's `snapshot`/`mac` fields as unknown, and
+  `restoreSignedSnapshot()` rejects a bare snapshot — so a signed
+  restore cannot silently downgrade. Boundary re-derivation
+  applies after a signed restore exactly as after an unsigned one;
+  the MAC proves the entries were not rewritten, it does not
+  freeze the restoring cap's reading of them.
+
+Worked example — one snapshot, two restoring caps:
+
+```ts
+const before = new PayoutWebhookOutbox({ maxAttempts: 5 });
+before.recordAttempt({ endpoint: url, eventId: "evt-1", ok: false, error: "HTTP 500", at: 100 });
+before.recordAttempt({ endpoint: url, eventId: "evt-1", ok: false, at: 200 });
+const saved = JSON.stringify(before.exportSnapshot());
+// saved: {"v":1,"entries":[{"endpoint":"…","eventId":"evt-1","attempts":2,"lastAt":200}]}
+// (no lastError: the second failure supplied none)
+
+PayoutWebhookOutbox.restore(JSON.parse(saved), { maxAttempts: 3 }).pending().length;    // 1 — 2 < 3
+PayoutWebhookOutbox.restore(JSON.parse(saved), { maxAttempts: 2 }).deadLetter().length; // 1 — 2 >= 2
+```
 
 `PayoutWebhookOutboxRetrySummary` is the aggregate outcome of
 `retryPayoutWebhookOutbox(outbox, deliverOne, opts?)`:
