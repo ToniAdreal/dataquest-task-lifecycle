@@ -3697,7 +3697,7 @@ omitting `opts` (or passing `undefined`) applies every default:
 | `maxRetryDelayMs` | `number` | Cap on the `Retry-After` wait honored on a 429, default `60000`. Must be a finite non-negative number (`maxRetryDelayMs must be a non-negative number, got …`); `0` retries a hinted 429 immediately. Only the hint is capped — `Math.min(hinted, maxRetryDelayMs)` — the exponential backoff used when the hint is absent or unparsable is unaffected, and the armed wait is still ceiling-capped afterwards. |
 | `jitterMs` | `number` | Opt-in jitter added on top of each exponential backoff wait, default `0` (the deterministic schedule, unchanged). Must be a finite non-negative number (`jitterMs must be a non-negative number, got …`). When greater than `0`, each backoff wait becomes `backoffMs * 2^(n-1) + Math.random() * jitterMs`, spreading retries that failed together across `[backoff, backoff + jitterMs)`. `Math.random` is used only for de-synchronization — never for secrets or signatures. A 429 `Retry-After` hint is the receiver's own prescribed time and is always waited exactly, with no jitter added. |
 | `allowInsecureHttp` | `boolean` | Opt-out of the default HTTPS enforcement, default `false`. A non-boolean value throws `allowInsecureHttp must be a boolean, got …`. With the default, an `http:` URL throws `insecure http url rejected: use https or set allowInsecureHttp: true` before any request is made, because the payload carries a settlement amount and the `X-Hub-Signature-256` header could be captured and replayed in full over plaintext. Set `true` only for a loopback/test receiver or an endpoint secured some other way. Honest limit: this only rejects plaintext — it performs no certificate validation or TLS pinning, so an `https:` URL to an untrusted endpoint is still accepted. |
-| `fetchImpl` | `PayoutWebhookFetchImpl` | Fetch implementation, defaulting to the global `fetch`. A non-function value throws `fetchImpl must be a function`. It is called as `fetchImpl(url, init)` with a `POST` init carrying the JSON body byte-identical to the signed bytes, the `X-Hub-Signature-256` / `Idempotency-Key` / `X-Event-Id` headers (plus `X-Key-Id` on the Ed25519 path), the composed attempt signal, and `redirect: "manual"` — redirects are never followed with the signed payload. Inject a stub to exercise delivery with no network at all. |
+| `fetchImpl` | `PayoutWebhookFetchImpl` | Fetch implementation, defaulting to the global `fetch`. A non-function value throws `fetchImpl must be a function`. It is called as `fetchImpl(url, init)` with a `POST` init carrying the JSON body byte-identical to the signed bytes, the `X-Hub-Signature-256` / `Idempotency-Key` / `X-Event-Id` headers (plus `X-Key-Id` on the Ed25519 path), the composed attempt signal, and `redirect: "manual"` — redirects are never followed with the signed payload. Inject a stub to exercise delivery with no network at all. The full injection contract — call shape, the response surface delivery reads, and the minimal fake — is collected under "Payout webhook fetch types" below. |
 | `sleepImpl` | `(ms: number) => Promise<void>` | Sleep used between retries, defaulting to a real `setTimeout` sleep whose timer stays ref'd so an awaited delivery keeps the process alive until the backoff settles. A non-function value throws `sleepImpl must be a function`. The requested wait is clamped to the `setTimeout` ceiling before it reaches the implementation, so a recording `sleepImpl` asserts the exact capped schedule. With a `signal` set, the sleep races the abort: aborting ends the delivery immediately (the underlying sleep may still be pending in the background, but no further attempt is made). |
 | `signal` | `AbortSignal` | Optional external abort signal, wired into both the in-flight request and the backoff sleep. A value that is not an `AbortSignal` instance throws `signal must be an AbortSignal, got …` before any request. A pre-aborted signal makes zero fetch calls and reports `{ ok: false, attempts: 0, error: "payout webhook delivery aborted" }`; aborting mid-delivery stops with no further attempts and reports the attempts actually made (keeping `status` when a response was already seen). An abort is a caller request to stop, never a retryable failure, and — like every delivery outcome — it is reported, not thrown. The per-attempt `timeoutMs` still applies independently. |
 | `overallDeadlineMs` | `number` (optional) | Overall wall-clock budget for the whole delivery, unset by default (no deadline timer is armed and no result carries `deadlineExceeded`). When present it must be a positive integer — fractional, zero, and negative values throw `overallDeadlineMs must be a positive number, got …` despite the wording. One timer covers the whole call: on expiry the in-flight request (or pending backoff sleep) is aborted, no further attempt is started, and the result is `{ ok: false, attempts: <attempts actually made>, error: "payout webhook delivery timed out: overall deadline of <ms>ms exceeded", deadlineExceeded: true }`. It composes with `signal` — whichever fires first wins, and a `signal` abort keeps the plain abort text with no flag. The armed timer is ceiling-clamped like the others, and the error text still reports the configured value. Honest limit: the deadline aborts via the fetch signal, so a fetch implementation that ignores its signal cannot be force-stopped by the deadline either. |
@@ -3773,6 +3773,141 @@ attempts: 3, status: 200 }` — the 30-second hint clamped to the
 5-second cap, then the second retry's `1000 * 2^1` backoff. The
 same endpoint under the defaults would wait `[30000, 2000]`: the
 hint under the 60-second default cap, then the same backoff.
+
+#### Payout webhook fetch types
+
+`PayoutWebhookFetchImpl` (`src/settlementWebhook.ts`, re-exported
+from the package entry) is the transport seam behind the
+`fetchImpl` delivery option — the one part of a payout webhook
+delivery the caller can replace wholesale:
+
+```ts
+export type PayoutWebhookFetchImpl = (
+  url: string,
+  init: RequestInit,
+) => Promise<Response>;
+```
+
+The global `fetch` satisfies it, and it is the default: omitting
+`fetchImpl` (or passing `undefined`) calls the global `fetch`
+through a two-argument wrapper. Inject a stub to exercise
+delivery with no network at all. A non-function value — `null`
+included — is a caller configuration error:
+`cannot deliver payout webhook: fetchImpl must be a function`
+throws before any request is made, with zero fetch calls (its
+slot in the fixed validation order is spelled out under
+"Delivery option types" above).
+
+What delivery passes — exactly two arguments, once per attempt,
+with `init` carrying exactly five fields:
+
+| Part | Type | Meaning |
+| --- | --- | --- |
+| `url` | `string` | The normalized target URL string (the validated `URL`'s `toString()`: a bare origin gains its trailing `/`), identical on every attempt. |
+| `init.method` | `"POST"` | Always a POST; there is no other method. |
+| `init.headers` | plain object | A fresh object literal per attempt, not a `Headers` instance: `content-type: application/json`; `X-Hub-Signature-256` carrying the build-time signature (`sha256=<hex>` on the HMAC path, `ed25519=<base64>` on the Ed25519 path); `Idempotency-Key` and `X-Event-Id` both carrying the payload `eventId` as unsigned transport hints; and `X-Key-Id` only on the Ed25519 path — the header is omitted entirely, never sent empty, on the HMAC path. The same values ride every retry. |
+| `init.body` | `string` | The canonical JSON of the payload, byte-identical to the signed bytes (`verifyPayoutWebhook` verifies over exactly this string), identical on every retry. |
+| `init.signal` | `AbortSignal` | A fresh signal per attempt. The per-attempt `timeoutMs` timer, the caller's `signal`, and the `overallDeadlineMs` budget all abort this one composed signal — it is the only cancellation channel delivery has into the transport. |
+| `init.redirect` | `"manual"` | Redirects are never followed with the signed payload; a 3xx answer surfaces as a response and fails as not retried. |
+| return value | `Promise<Response>` | Resolve with the receiver's response, or reject (a synchronous throw counts the same) for a transport failure. |
+
+How delivery reads the settled value — the whole response
+surface it ever touches is `ok`, `status`, and, on a 429 only,
+`headers.get("retry-after")`; the body is never read (a real
+`Response` comes back unconsumed, `bodyUsed` still `false`, and
+a fake needs no `text()` or `body` at all):
+
+| Settled shape | What delivery does |
+| --- | --- |
+| Resolves with truthy `ok` | Success: `{ ok: true, attempts, status }`. `ok` is trusted as-is and never recomputed from `status` — a cast fake resolving `{ ok: true, status: 500 }` succeeds reporting `status: 500` — so keep `ok` consistent with `status` the way a real `Response` does (true exactly for 200–299). |
+| Resolves falsy `ok`, `status` 429 | Retryable. Delivery reads `headers.get("retry-after")`: a delay-seconds or HTTP-date hint prescribes the wait (clamped, no jitter; see "Delivery option types"), an absent or unparsable hint falls back to backoff. |
+| Resolves falsy `ok`, `status` 500–599 | Retryable with exponential backoff; `headers` is never touched on this branch. |
+| Resolves falsy `ok`, any other `status` | Immediate failure, not retried: `webhook delivery failed with status <s> (not retried)` — 3xx, other 4xx, and out-of-range values such as 600 alike. |
+| Rejects or throws | A retryable network failure: an `Error` contributes its `message`, anything else is reported as `String(err)`, and an exhausted delivery reports that text with no `status` key. One exception: when the attempt's signal had already fired, the rejection's own reason is discarded and the outcome is attributed to the timer or abort instead — `webhook delivery timed out after <timeoutMs>ms`, the plain abort text, or the overall-deadline text. Attribution keys on the signal's state, never the error's name: a spontaneous `AbortError`-named rejection while the signal never fired is an ordinary retryable network error. |
+| Resolves a non-`Response` | Not contained: the resolved shape is not re-validated, so resolving `undefined` or `null` rejects the delivery promise with a `TypeError` from the `ok` read instead of reporting a result, and resolving `{}` reads as a not-retried failure naming `status undefined`. Typed callers reach this only through a cast; the minimal contract below is what a cast fake must honor. |
+
+The minimal fake contract, and where fake/real equivalence ends:
+
+- **Resolve `{ ok, status }` plus, for a 429, `headers.get`.**
+  That is the entire surface: a 429 fake must provide
+  `headers.get("retry-after")` returning a string or `null` — a
+  429 without `headers` rejects the delivery with a `TypeError`,
+  and a non-string hint (a number `30`, say) rejects it with the
+  parser's named `value must be a string` error; neither is
+  reported as a delivery result. Non-429 answers never touch
+  `headers`, so a 500 fake needs none.
+- **Keep `status` a number.** The 429 branch matches strictly
+  (`status === 429`) while the 5xx branch is a range comparison,
+  so a cast string `"503"` retries as a 5xx but a string `"429"`
+  misses the hint branch and fails as not retried. A real
+  `Response` always carries a numeric status; a fake should too.
+- **Honor `init.signal`.** Reject promptly when it aborts, the
+  way the real `fetch` rejects with an `AbortError`. The
+  timeout, the caller's abort, and the overall deadline act only
+  through this signal: an implementation that ignores it cannot
+  be force-stopped — if it resolves after the timer or abort
+  fired, its response is used as-is and can still succeed. A
+  pre-aborted caller `signal` is the one case that never reaches
+  the transport at all: zero fetch calls, `attempts: 0`.
+- **One call per attempt, `maxAttempts` at most.** Each retry
+  is a fresh call with a fresh `init.signal` and the same `url`,
+  headers, and body; delivery keeps no per-attempt state in the
+  transport between calls.
+- **The fan-out resolves `fetchImpl` per endpoint.**
+  `DeliverPayoutWebhookToManyOptions` inherits the call-level
+  `fetchImpl`, validated once up front — a non-function
+  call-level value throws before any request even when every
+  endpoint carries its own override. An endpoint's own
+  `fetchImpl` beats the call-level one; a non-function endpoint
+  override is reported for that endpoint alone
+  (`{ ok: false, attempts: 0, error: "cannot deliver payout webhook: fetchImpl must be a function" }`)
+  and never blocks its siblings; an endpoint without an override
+  uses the call-level implementation (or the global `fetch`
+  default).
+
+Equivalence with the real `fetch` holds exactly over the
+surface above. The real implementation additionally performs
+DNS, TLS, and connection handling, derives `ok` from the
+status, and answers `headers.get` case-insensitively with a
+string or `null` — none of which delivery can observe beyond
+the reads in the table. A fake that honors the signal and keeps
+`ok`/`status` consistent is therefore interchangeable with the
+real transport for every delivery outcome this library reports;
+a fake that ignores the signal or lets `ok` disagree with
+`status` is testing a transport the real `fetch` never behaves
+like.
+
+Worked example: a scripted fake answering 500 once, then 200,
+under a recording sleep:
+
+```ts
+const calls: Array<{ url: string; init: RequestInit }> = [];
+const fetchImpl: PayoutWebhookFetchImpl = async (url, init) => {
+  calls.push({ url, init });
+  return new Response("{}", { status: calls.length === 1 ? 500 : 200 });
+};
+const result = await deliverPayoutWebhook(url, webhook, {
+  fetchImpl,
+  sleepImpl: async () => {},
+});
+// result: { ok: true, attempts: 2, status: 200 }
+// calls[0].init.body verifies under webhook.signature; both
+// calls carry the same url and body, each with its own
+// init.signal and headers object.
+```
+
+And the signal-honoring shape a hanging-endpoint test needs —
+the fake settles only when delivery aborts it, so under
+`timeoutMs: 50, maxAttempts: 1` the delivery reports
+`{ ok: false, attempts: 1, error: "webhook delivery timed out after 50ms" }`
+after exactly one fetch call:
+
+```ts
+const hanging: PayoutWebhookFetchImpl = (_url, init) =>
+  new Promise((_resolve, reject) => {
+    init.signal.addEventListener("abort", () => reject(new Error("AbortError")), { once: true });
+  });
+```
 
 On the sending side, delivery itself keeps no memory: a failed
 `deliverPayoutWebhook` call only tells you that one call failed.
