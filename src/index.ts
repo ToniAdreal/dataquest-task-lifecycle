@@ -52,6 +52,24 @@ export {
   verifyHistoryChain,
 } from "./taskLifecycle.js";
 export { historyFromNdjson, historyToNdjson } from "./ndjson.js";
+export { AgentTaskError, AgentTaskQueue, parseAgentTaskLog } from "./agentHarness.js";
+export type {
+  AgentJsonValue,
+  AgentTaskErrorCode,
+  AgentTaskLease,
+  AgentTaskLogEntry,
+  AgentTaskQueueOptions,
+  AgentTaskQueueSnapshot,
+  AgentTaskQueueStats,
+  AgentTaskRecord,
+  AgentTaskStatus,
+  CompleteAgentTaskResult,
+  EnqueueAgentTaskInput,
+  EnqueueAgentTaskResult,
+  FailAgentTaskResult,
+  LeasedAgentTask,
+  ParsedAgentTaskLog,
+} from "./agentHarness.js";
 export {
   approvalStatement,
   createQuorum,

@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2865 tests, all local
+npm test   # 2880 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -6214,9 +6214,114 @@ Security scope, the caller-trust model, and what this library does
   anyone without the secret can no longer recompute a valid chain —
   at the price of key management, which stays the caller's problem.
 
+## Agent task harness
+
+`AgentTaskQueue` is the durable execution layer for agent subtasks, built
+for agent harnesses that fan work out to workers (tool calls, sub-agents,
+background jobs) and must survive crashes without executing anything
+twice. The division of labor with the lifecycle above: `TaskLifecycle`
+decides whether a business result is acceptable (review, payout,
+dispute); the harness decides who runs what, when, and how often. A
+completed agent result feeds back into the lifecycle as a `SUBMIT` (see
+the worked example below), and a dead-lettered agent task is the queue
+of work that needs a human, not a lifecycle state.
+
+```ts
+import { AgentTaskQueue } from "@toniadreal/dataquest-task-lifecycle";
+
+const queue = new AgentTaskQueue({ maxAttempts: 3, backoffMs: 1_000 });
+
+// The idempotency key names one execution: re-enqueueing it returns the
+// existing task instead of running the work twice.
+const { record } = queue.enqueue({
+  idempotencyKey: "capture:task-42",
+  payload: { tool: "capture", taskId: "task-42" },
+});
+
+const leased = queue.lease("worker-a"); // undefined when nothing is leasable
+if (leased !== undefined) {
+  queue.heartbeat(record.id, leased.lease.leaseId); // extend while working
+  queue.complete(record.id, leased.lease.leaseId, { captured: ["row-1"] });
+}
+
+// Persist the append-only log wherever you keep durable state, and
+// rebuild the queue after a restart by replaying it:
+const recovered = AgentTaskQueue.fromLog(queue.exportLog());
+```
+
+How the pieces behave:
+
+- **Leases and heartbeats.** `lease(workerId)` grants the earliest
+  available task (earliest `availableAtMs`, then enqueue order) under a
+  lease that expires after `leaseMs` (default 30s). `heartbeat` extends
+  a live lease by the same length. An expired lease is reclaimable by
+  the next `lease` call — the new grant supersedes the old one, counts
+  as the next attempt, and the old worker's late `complete`/`fail`/
+  `heartbeat` throws `AgentTaskError` with code `LEASE_LOST` and stores
+  nothing. There is no background reaper; expiry is judged by the
+  injected clock at call time.
+- **Idempotent execution.** `enqueue` deduplicates on the idempotency
+  key: the same key with the same payload (compared as canonical JSON,
+  so key order does not matter) returns the existing record with
+  `deduplicated: true` and appends no log entry; the same key with a
+  different payload throws `IDEMPOTENCY_CONFLICT`. Completion is
+  idempotent per task: completing an already-completed task replays
+  the stored result with `deduplicated: true`, so a worker that crashes
+  after completing but before acknowledging can safely retry. The first
+  valid completion wins.
+- **Retries and dead letters.** `fail` returns the task to pending with
+  an exponential-backoff delay of `backoffMs * 2^(attempt-1)` (capped
+  at `maxBackoffMs`, default 60s) — the same schedule the payout outbox
+  retry runner uses. The task is leasable again exactly at the boundary
+  instant. Once `attempts` reaches `maxAttempts` (default 3, per-task
+  override at enqueue), the task dead-letters: `deadLetters()` lists
+  it with its `lastError` for human handling, and it is never leased
+  again.
+- **Crash recovery.** Every state change appends one entry to a JSONL
+  log (`enqueue`/`lease`/`heartbeat`/`complete`/`fail`, `seq` from 1
+  with no gaps). `fromLog` replays it deterministically — replay reads
+  no clock; every instant comes from the entries. A crash can leave
+  the final line half-written: an unparseable final line is dropped
+  and counted by `parseAgentTaskLog` (`droppedTailLines`), while
+  corruption anywhere else — or a final line that parses but is not a
+  valid entry — throws `LOG_CORRUPT` naming the line. For long logs,
+  `exportSnapshot()` folds the state at `lastSeq`, and
+  `recoverFromSnapshotAndLog(snapshot, logText)` replays only the
+  tail; the log may be the full history or just the tail.
+- **Worked crash example.** A worker leases `capture:task-42`, captures
+  two rows, and the process dies after the `complete` entry is appended
+  but before the caller sees the result. On restart, `fromLog` rebuilds
+  the task as completed with its result; the caller reads the result
+  and dispatches `SUBMIT` on the lifecycle task. If the process instead
+  dies mid-append, the truncated `complete` line is dropped, the task
+  replays as leased, its lease expires, another worker reclaims it, and
+  the idempotency key guarantees the capture still executes to a single
+  recorded completion.
+
+Options (`AgentTaskQueueOptions`, all validated at construction;
+non-JSON payloads/results, unknown ids, and a clock that reads
+non-finite values fail closed with named `AgentTaskError` codes):
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `now` | `Date.now` | Millisecond clock; must read finite numbers |
+| `maxAttempts` | `3` | Attempts before dead-lettering (per-task override at enqueue) |
+| `backoffMs` | `1000` | Base retry delay; attempt n waits `backoffMs * 2^(n-1)` |
+| `maxBackoffMs` | `60000` | Cap on the retry delay |
+| `leaseMs` | `30000` | Lease length; per-lease override via `lease(workerId, { leaseMs })` |
+
+Honest boundaries: single-process and storage-agnostic — the queue
+keeps in-memory indexes rebuilt from the log, and two live instances
+must not share one log (there is no cross-process locking). Payloads
+and results must be JSON values; anything else is rejected rather than
+silently dropped. Returned records are detached copies.
+
 ## Reproducibility
 
-`npm test` runs 2865 tests covering the happy path, reject→resubmit
+`npm test` runs 2880 tests covering the happy path, the agent task
+harness (worker leases and heartbeats, idempotent execution, backoff
+retries and dead letters, JSONL log replay with half-written-tail
+tolerance, and snapshot-plus-tail recovery), reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
 count), the DISPUTE appeal budget (`maxDisputes`: budget enforcement,
