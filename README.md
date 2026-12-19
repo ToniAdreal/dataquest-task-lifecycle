@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2880 tests, all local
+npm test   # 2888 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -4119,6 +4119,71 @@ limit: the runner is in-process only and persists nothing — a dead
 process loses the ledger unless it exported a snapshot first (see
 Limitations).
 
+#### Reliable payout webhook delivery
+
+`retryPayoutWebhookOutbox` is the delivery-reliability layer over
+the failure ledger: bounded rounds, exponential backoff between
+rounds, and a summary whose counts are exact — `attempted` is the
+number of `deliverOne` calls made, and `stillPending` /
+`deadLettered` are the outbox's own list lengths when the run
+ended, so the summary can be reconciled against the ledger
+instead of trusted. The engine guarantees, each pinned by a
+behaviour test in `test/payoutWebhookOutboxRetryEngine.test.ts`:
+
+- **Rounds re-read the ledger.** Every round starts from a fresh
+  `outbox.pending()` snapshot, so a pair acknowledged or
+  dead-lettered in an earlier round is never re-delivered, and a
+  pair that becomes pending mid-run is picked up by the next
+  round.
+- **Backoff is the deterministic exponential sequence.** The wait
+  before round `r` is `backoffMs * 2^(r-1)` (plus opt-in jitter),
+  the same schedule as `deliverPayoutWebhook`'s per-attempt
+  backoff, and no sleep follows the last round.
+- **Abort stops at round boundaries, never mid-round.** A round
+  already in flight finishes every pair in its snapshot — the
+  signal does not cancel an in-flight `deliverOne` — and the run
+  then stops with `aborted: true`, keeping every acknowledgement
+  and recorded failure the finished rounds made.
+- **Concurrency changes speed, not results.** `maxConcurrency`
+  bounds the in-flight re-deliveries within a round (a new pair
+  starts only when one settles); the summary counts and per-pair
+  attempt counts are identical at any concurrency.
+- **The clock fails closed.** The runner resolves `now` once per
+  round, before any pair is delivered; a non-finite reading
+  throws a configuration error there instead of corrupting the
+  round's ledger mid-flight. A dry run never reads the clock.
+- **Dry runs rehearse without touching anything.** `dryRun: true`
+  reports the pending selection as `wouldRetry` entries with zero
+  deliveries, zero ledger writes and zero sleeps — but
+  `maxRounds` / `backoffMs` are still validated, so a rehearsal
+  with a broken configuration fails the same way the live run
+  would.
+
+The eight `PayoutWebhookOutboxRetryOptions` fields:
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `maxRounds` | `1` | Rounds over the pending list; positive integer. Each round re-reads `pending()`, so acknowledged or dead-lettered pairs are not revisited. |
+| `backoffMs` | `1000` | Base between-rounds wait; round `r` waits `backoffMs * 2^(r-1)`. Non-negative; `0` is allowed (tests). |
+| `jitterMs` | `0` | Opt-in jitter added on top of each backoff (`+ Math.random() * jitterMs`). De-synchronizes schedules only; never secret material. |
+| `maxConcurrency` | `1` | In-flight re-deliveries per round; positive integer. Summary counts do not depend on it. |
+| `signal` | — | `AbortSignal` checked at round boundaries (and handed to `sleepImpl`). An in-flight round runs to its end; the summary reports `aborted: true`. |
+| `sleepImpl` | abortable `setTimeout` sleep | Between-rounds sleep; receives `(ms, signal)` and must honor the signal — rejecting while aborted ends the run as `aborted: true`, rejecting while live propagates as a sleep-implementation bug. |
+| `now` | `Date.now` | Clock for the `at` stamped on recorded attempts; resolved once per round before delivery. A non-finite reading throws a configuration error. |
+| `dryRun` | `false` | Single-pass rehearsal: reports `wouldRetry`, delivers nothing, records nothing, sleeps never. An already-aborted signal reports an empty `wouldRetry` list. |
+
+Worked example (the exact scenario pinned by the test suite): one
+pair is pending after a failed send. The receiver answers 500
+twice more, then 200. With
+`{ maxRounds: 3, backoffMs: 1000, jitterMs: 0 }` the runner
+attempts the pair in round 1 (500, recorded), sleeps 1000 ms,
+attempts it in round 2 (500, recorded), sleeps 2000 ms, and
+attempts it in round 3 (200, acknowledged). The summary is
+`{ attempted: 3, acknowledged: 1, stillPending: 0, deadLettered: 0, aborted: false }`
+and the ledger ends empty — the pair was delivered exactly three
+times, never a fourth, because the acknowledgement removed it
+from every later round's snapshot.
+
 `npm run demo` includes a payout webhook timeout segment: the
 main task's signed webhook is delivered to a hanging injected
 fetch under a pinned `timeoutMs` of 50 with `maxAttempts: 1`, and
@@ -6318,7 +6383,7 @@ silently dropped. Returned records are detached copies.
 
 ## Reproducibility
 
-`npm test` runs 2880 tests covering the happy path, the agent task
+`npm test` runs 2888 tests covering the happy path, the agent task
 harness (worker leases and heartbeats, idempotent execution, backoff
 retries and dead letters, JSONL log replay with half-written-tail
 tolerance, and snapshot-plus-tail recovery), reject→resubmit
