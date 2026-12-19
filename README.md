@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2888 tests, all local
+npm test   # 2901 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -3389,6 +3389,86 @@ restart only; two processes restoring the same snapshot afterwards
 diverge, so it is not a substitute for shared storage. The full
 shape is collected under "Payout dedupe snapshot types" below.
 
+#### Idempotent payout event handling
+
+The sender side retries: a timed-out or 5xx-answered delivery is
+re-POSTed, and a fan-out sends one logical event to several
+endpoints. Exactly-once ingestion is therefore a receiver-side
+property, and `PayoutEventDedupe` is the engine that provides it:
+verify the signature first, then run the payload's `eventId`
+through `checkAndRecord` — `false` means first sighting (process
+the payout), `true` means this exact event was already processed
+inside its window (acknowledge the delivery, credit nothing). The
+engine guarantees, each pinned by a behaviour test in
+`test/payoutEventDedupeEngine.test.ts`:
+
+- **The window ends at the first sighting, never at the last
+  hit.** An id is a duplicate while `now - firstSeenAt < ttlMs`;
+  at exactly `ttlMs` it counts as unseen again. Duplicate hits
+  refresh LRU recency but keep the original first-seen timestamp,
+  so a sender retrying right up to the deadline cannot push the
+  window out.
+- **Reclamation before eviction, wherever the expired entry
+  sits.** When a new id needs room at capacity, expired entries
+  are reclaimed first — including an expired entry sitting at
+  the LRU tail because a hit refreshed it there before it
+  expired — and reclamation stops as soon as one slot is free.
+  Only when nothing is expired does the least recently seen live
+  entry get evicted. A duplicate hit never triggers reclamation
+  at all: the hit path returns before any pruning.
+- **The clock fails closed, and is read once.** A non-finite
+  clock reading throws a configuration error before any state is
+  read or written, instead of silently reopening the window
+  (`NaN` would make every recorded id look unseen). Every
+  clock-reading call — `checkAndRecord`, `has`, `size`, `stats`,
+  `exportSnapshot` — resolves the clock exactly once, and
+  `has(id, explicitNow)` does not read the injected clock at all,
+  so no verdict is assembled from two different readings.
+- **A restart inside the window stays exactly-once.**
+  `exportSnapshot()` / `restore()` carry each id's original
+  first-seen timestamp and the LRU order, so a process that
+  restarts mid-window keeps rejecting the ids it already
+  processed, and its first post-restore eviction drops the
+  snapshot's least recently seen entry. Counters restart at
+  zero; entries do not.
+- **Memory is bounded, and the bound is honest.** At most
+  `maxEntries` ids are tracked (default 10_000, pinned at the
+  boundary). An evicted id counts as unseen again — with
+  `maxEntries: 1`, alternating ids evict each other and never
+  deduplicate — so size the cap for the sender's event volume
+  inside one TTL window. An id re-recorded after eviction (or
+  after expiry) starts a fresh window from its re-recording.
+
+The three `PayoutEventDedupeOptions` fields:
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `ttlMs` | `3_600_000` (1 hour) | How long a recorded `eventId` stays deduplicated; finite and `> 0` (fractional values accepted and compared in fractional milliseconds). Duplicate while `now - firstSeenAt < ttlMs`; exactly `ttlMs` is expired. Pick a TTL at least as long as the sender's longest re-delivery horizon (delivery retries plus fan-out), not the freshness window: once the TTL lapses, the same `eventId` is a first sighting again. |
+| `maxEntries` | `10_000` | Maximum tracked ids; positive integer. At capacity, expired entries are reclaimed first (only until room exists), then the least recently seen entry is evicted. An evicted id counts as unseen again. |
+| `now` | `Date.now` | Clock in milliseconds since the epoch, read exactly once per clock-reading call. A non-finite reading throws a configuration error instead of reopening the window. Inject a fake clock for deterministic tests. |
+
+Worked example (the exact scenario pinned by the test suite): a
+receiver credits a payout ledger only on first sightings.
+`evt-1` (5_000 cents) is credited, its re-delivery is a
+duplicate; `evt-2` (7_000 cents) is credited, and both
+re-deliveries are duplicates — the ledger holds exactly
+`{ evt-1: 5000, evt-2: 7000 }`. The receiver then restarts:
+`exportSnapshot()` before shutdown, `restore()` at startup, and
+a re-delivery of `evt-1` is still a duplicate, so the ledger is
+unchanged. Only after `ttlMs` lapses does `evt-1` become a first
+sighting again and credit a second time — the boundary that
+makes `ttlMs` a sizing decision against the sender's retry
+horizon, not a freshness knob.
+
+Honest scope: exactly-once holds inside one process (plus that
+process's own snapshot restarts), inside the TTL window, and
+inside the capacity bound. Two receiver processes cannot see
+each other's records; a multi-process receiver must deduplicate
+over shared storage (a database unique constraint, Redis, …)
+instead, and an unsigned snapshot is trusted configuration —
+use the signed envelope (see "Payout dedupe snapshot types"
+below) when the persisted file is not fully trusted.
+
 #### Payout dedupe snapshot types
 
 `PayoutEventDedupeSnapshot` is the persisted form of the dedupe
@@ -6383,7 +6463,7 @@ silently dropped. Returned records are detached copies.
 
 ## Reproducibility
 
-`npm test` runs 2888 tests covering the happy path, the agent task
+`npm test` runs 2901 tests covering the happy path, the agent task
 harness (worker leases and heartbeats, idempotent execution, backoff
 retries and dead letters, JSONL log replay with half-written-tail
 tolerance, and snapshot-plus-tail recovery), reject→resubmit
