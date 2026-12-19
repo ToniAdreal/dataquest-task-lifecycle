@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2901 tests, all local
+npm test   # 2921 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -2865,6 +2865,95 @@ time before any CSV parsing and a correctly-signed but
 arithmetically wrong CSV still reports the arithmetic error. The
 two forms never accept each other, and the secret is never written
 into the text.
+
+#### Tamper-evident settlement reports
+
+A settlement summary is a money document: whoever can edit the
+stored file can move a total. The keyed JSON form exists for that
+hop — `renderTaskSettlementsJson(summary, { auditSecret })` wraps
+the summary in an HMAC-SHA256 envelope so a silent edit to any
+figure is detected at import, and `parseTaskSettlementsJson(text,
+{ auditSecret })` fails closed on every forgery shape: a tampered
+field, an arithmetic-consistent edit that moves a total and the
+gap together, a MAC re-computed under a guessed secret, a wrong
+secret, or a downgrade attempt that drops the envelope and parses
+as plain JSON. The envelope type is
+`KeyedTaskSettlementsSummaryJson` (`src/settlementSummary.ts`,
+re-exported from the package entry):
+
+| Field | Form | Meaning |
+| --- | --- | --- |
+| `v` | The number `1` (any numeric spelling, `1e0` included) | Envelope version. It sits outside the MAC coverage — the MAC authenticates the summary, not the tag — and any other value is rejected (`unsupported keyed summary version …`) before the MAC is compared, so a future format can never be read as this one. |
+| `summary` | The eight-field `TaskSettlementsSummary` | The batch position being authenticated, written in canonical field order. On parse it must still pass the full shape and self-consistency check after the MAC verifies. |
+| `mac` | 64 lowercase hex characters | HMAC-SHA256 over the canonical JSON of `summary`: object keys sorted recursively, array order preserved, no whitespace. A JSON round-trip that reorders keys — or a pretty-printer that reflows the document — therefore still verifies, while any figure change does not. |
+
+Reading rules, each pinned by `test/keyedTaskSettlementsSummary.test.ts`
+against `src/settlementSummary.ts`:
+
+- Check order is deliberate and differs by direction. Render:
+  secret first (an empty or mistyped `auditSecret` is a
+  configuration error, never a verification result), then the
+  shape check, then the MAC — a malformed summary is refused
+  before any document exists. Parse: envelope shape first
+  (exactly `v`/`summary`/`mac`, `v` exactly `1`, `mac` exactly 64
+  lowercase hex characters), then the MAC in constant time, then
+  the summary shape — so a correctly-signed but malformed summary
+  reports a shape error, and a tampered one reports
+  `mac mismatch` even when the edit kept the arithmetic
+  consistent.
+- The MAC comparison guards the decoded length before
+  `timingSafeEqual`: a forged, truncated-then-padded, or otherwise
+  wrong digest is a `mac mismatch` verdict, never a length
+  exception. A digest that is not 64 lowercase hex characters at
+  all fails earlier, at the format gate.
+- Canonicalization fails closed instead of normalizing: a
+  non-finite figure (JSON text `1e999` parses as `Infinity`) or
+  any non-JSON value throws rather than being MACed as the `null`
+  `JSON.stringify` would have substituted, and the render-side
+  shape check refuses non-finite and `undefined` figures before
+  canonicalization is reached.
+- The secret is a non-empty string or `Buffer` (the same
+  `AuditChainOptions` shape the hash-chain functions take); the
+  two shapes holding the same bytes produce the same MAC and
+  verify each other's documents. The renderer writes only the
+  three envelope fields and never serializes the secret in any
+  encoding. An explicit `undefined` secret is an omission at
+  runtime (the plain form); the type layer rejects it under
+  `exactOptionalPropertyTypes`.
+- The two forms never accept each other, in either direction, so
+  a signed import cannot silently downgrade to the unkeyed form.
+  Both calls are pure: rendering snapshots the summary (mutating
+  the input afterwards changes nothing), and each parse returns a
+  fresh object.
+- Honest limit: a MAC is not a signature. Anyone holding the
+  secret can mint a valid envelope, so key storage and
+  distribution remain the caller's responsibility, and the MAC
+  authenticates the document only — it does not re-verify the
+  audit histories the summary claims to summarize (that still
+  belongs to `verifyHistoryChain` over the tasks' own histories).
+
+```ts
+import {
+  parseTaskSettlementsJson,
+  renderTaskSettlementsJson,
+} from "dataquest-task-lifecycle";
+
+const summary = { tasks: 6, paid: 3, quotedTotal: 650000,
+  paidTotal: 1634900, gap: -984900, mismatched: 1,
+  unquotedPaid: 1, unquotedPaidTotal: 1009850 };
+const text = renderTaskSettlementsJson(summary, { auditSecret: "settlement-audit-secret" });
+// => '{"v":1,"summary":{"tasks":6,"paid":3,"quotedTotal":650000,"paidTotal":1634900,"gap":-984900,"mismatched":1,"unquotedPaid":1,"unquotedPaidTotal":1009850},"mac":"14c53c81a259a1a8b30b2109036269f378169ac943f6123dc82251fcd8f2b16e"}'
+parseTaskSettlementsJson(text, { auditSecret: "settlement-audit-secret" });
+// => the same summary
+
+// An arithmetic-consistent forgery: quote and gap raised together,
+// so gap === quotedTotal - paidTotal still holds.
+const forged = JSON.parse(text);
+forged.summary.quotedTotal += 100000;
+forged.summary.gap += 100000;
+parseTaskSettlementsJson(JSON.stringify(forged), { auditSecret: "settlement-audit-secret" });
+// throws: cannot parse task settlements JSON: mac mismatch
+```
 
 #### Summary CSV types
 
@@ -6463,7 +6552,7 @@ silently dropped. Returned records are detached copies.
 
 ## Reproducibility
 
-`npm test` runs 2901 tests covering the happy path, the agent task
+`npm test` runs 2921 tests covering the happy path, the agent task
 harness (worker leases and heartbeats, idempotent execution, backoff
 retries and dead letters, JSONL log replay with half-written-tail
 tolerance, and snapshot-plus-tail recovery), reject→resubmit
@@ -6596,7 +6685,16 @@ rejection, string/Buffer secret interchangeability, canonical
 MAC over a reordered document, valid-MAC-but-malformed-summary
 shape error, unkeyed regression, empty/mistyped-secret
 configuration errors, and snapshot secrecy — the secret never
-enters the rendered text),
+enters the rendered text), and the tamper-evident settlement
+report envelope guarantees (the MAC golden over the literal
+canonical bytes, render key-order independence, per-field and
+arithmetic-consistent forgery rejection, a re-MAC under a guessed
+secret, pretty-printed and envelope-reordered verification,
+numeric version spellings, overlong/non-hex/non-string MAC format
+rejection, truncated-then-padded mismatch, valid-MAC null and
+nested-figure shape errors, non-finite canonicalization refusal,
+empty-`Buffer` configuration errors, secret-encoding absence, and
+render snapshotting),
 and the audit-history
 SHA-256 hash chain (`verifyHistoryChain`: genesis linkage, tamper/deletion/
 reorder/forgery detection, legacy pass-through, mixed-history rejection,
