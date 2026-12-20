@@ -25,10 +25,24 @@
  * Lease expiry is judged by the injected clock at call time — there
  * is no background reaper; an expired lease is reclaimed lazily by
  * the next {@link AgentTaskQueue.lease} call.
+ *
+ * Human approval gate: a task enqueued with `requiresApproval`
+ * (explicitly, or by declaring `valueTier: "high"`) starts in
+ * `awaiting_approval` and is never leased until a human decision is
+ * recorded with {@link AgentTaskQueue.approve}. Rejection — including
+ * the automatic rejection when the approval deadline passes — is
+ * terminal. Every decision is appended to a hash-chained audit log
+ * ({@link AgentTaskQueue.approvalAudit}) in the same form as the
+ * lifecycle audit chain: SHA-256 links by default, HMAC-SHA256 when
+ * the queue is given an `auditSecret`. Approver identities are
+ * caller-declared strings, not authentication; the chain makes
+ * recorded decisions tamper-evident, it does not prove who made them.
  */
 
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+
 /** Lifecycle of one agent task inside the harness. */
-export type AgentTaskStatus = "pending" | "leased" | "completed" | "dead";
+export type AgentTaskStatus = "awaiting_approval" | "pending" | "leased" | "completed" | "dead" | "rejected";
 
 /** A JSON value: the only shape payloads and results may take. */
 export type AgentJsonValue =
@@ -46,7 +60,9 @@ export type AgentTaskErrorCode =
   | "LEASE_LOST"
   | "IDEMPOTENCY_CONFLICT"
   | "LOG_CORRUPT"
-  | "SNAPSHOT_INVALID";
+  | "SNAPSHOT_INVALID"
+  | "APPROVAL_STATE"
+  | "APPROVAL_EXPIRED";
 
 /** Named error thrown by harness operations; `code` is stable. */
 export class AgentTaskError extends Error {
@@ -57,6 +73,78 @@ export class AgentTaskError extends Error {
     this.name = "AgentTaskError";
     this.code = code;
   }
+}
+
+/**
+ * Declared value tier of a task. `"high"` tasks require human
+ * approval by default; `"standard"` tasks run automatically unless
+ * `requiresApproval` is set explicitly.
+ */
+export type AgentTaskValueTier = "standard" | "high";
+
+/** State of a task's human-approval gate. */
+export type AgentTaskApprovalState = "awaiting" | "approved" | "rejected" | "timeout_rejected";
+
+/** The approval gate attached to a task that requires approval. */
+export interface AgentTaskApproval {
+  state: AgentTaskApprovalState;
+  /** When the task entered the gate (queue clock, ms). */
+  requestedAtMs: number;
+  /** The gate auto-rejects at this instant (queue clock, ms). */
+  deadlineMs: number;
+  /** When the decision was recorded, once decided. */
+  decidedAtMs?: number;
+  /** Caller-declared approver identity, once decided. Not authentication. */
+  approver?: string;
+  /** Decision rationale, once decided. */
+  reason?: string;
+}
+
+/** A recorded approval decision. `timeout_reject` is the automatic deadline decision. */
+export type ApprovalDecision = "approve" | "reject" | "timeout_reject";
+
+/** Input to {@link AgentTaskQueue.approve} and {@link AgentTaskQueue.reject}. */
+export interface ApprovalDecisionInput {
+  /** Caller-declared approver identity. Recorded verbatim; not authenticated. */
+  approver: string;
+  /** Decision rationale. Required (non-empty) for rejection; optional for approval. */
+  reason?: string;
+}
+
+/**
+ * One entry of the approval audit chain. `hash` links to `prevHash`
+ * (the genesis entry links to `"GENESIS"`), so rewriting, reordering,
+ * or dropping a recorded decision breaks verification — the same
+ * tamper-evidence form as the lifecycle audit-history chain.
+ */
+export interface ApprovalAuditEntry {
+  /** Position in the audit chain, starting at 1. */
+  seq: number;
+  atMs: number;
+  taskId: string;
+  decision: ApprovalDecision;
+  approver: string;
+  reason: string;
+  prevHash: string;
+  hash: string;
+}
+
+/** Outcome of {@link verifyApprovalAuditChain}. */
+export interface ApprovalAuditVerification {
+  valid: boolean;
+  /** Number of entries checked. */
+  entries: number;
+  /** Audit seq of the first broken entry, when invalid. */
+  brokenAtSeq?: number;
+  /** Why verification failed, when invalid. */
+  reason?: string;
+}
+
+/** Result of an approval decision. */
+export interface ApprovalDecisionResult {
+  record: AgentTaskRecord;
+  /** The audit-chain entry recording this decision. */
+  audit: ApprovalAuditEntry;
 }
 
 /** Options accepted by {@link AgentTaskQueue}. */
@@ -71,6 +159,20 @@ export interface AgentTaskQueueOptions {
   maxBackoffMs?: number;
   /** Default lease length in milliseconds. Default 30000. */
   leaseMs?: number;
+  /**
+   * How long a task may sit in the approval gate before it is
+   * auto-rejected. Default 86400000 (24 hours). Per-task override at
+   * enqueue.
+   */
+  approvalTimeoutMs?: number;
+  /**
+   * Secret keying the approval audit chain (HMAC-SHA256 links
+   * instead of plain SHA-256). Anyone without the secret can then no
+   * longer recompute a valid chain after rewriting it. Key
+   * generation, storage, and distribution stay the caller's problem;
+   * replaying a keyed log requires the same secret.
+   */
+  auditSecret?: string;
 }
 
 /** Input to {@link AgentTaskQueue.enqueue}. */
@@ -88,6 +190,18 @@ export interface EnqueueAgentTaskInput {
   payload: AgentJsonValue;
   /** Per-task attempt cap. Default: the queue's `maxAttempts`. */
   maxAttempts?: number;
+  /**
+   * Declared value tier. Default `"standard"`. `"high"` requires
+   * human approval unless `requiresApproval` is explicitly `false`.
+   */
+  valueTier?: AgentTaskValueTier;
+  /**
+   * Hold the task in `awaiting_approval` until a human approves it.
+   * Default: `true` for `valueTier: "high"`, otherwise `false`.
+   */
+  requiresApproval?: boolean;
+  /** Approval-gate deadline override. Default: the queue's `approvalTimeoutMs`. */
+  approvalTimeoutMs?: number;
 }
 
 /** A live lease on one task. */
@@ -113,6 +227,12 @@ export interface AgentTaskRecord {
   maxAttempts: number;
   /** Earliest time the task may be leased (queue clock, ms). */
   availableAtMs: number;
+  /** Whether the task was enqueued behind the human approval gate. */
+  requiresApproval: boolean;
+  /** Declared value tier of the task. */
+  valueTier: AgentTaskValueTier;
+  /** Present when `requiresApproval` is true. */
+  approval?: AgentTaskApproval;
   /** Present while `status` is `"leased"`. */
   lease?: AgentTaskLease;
   /** Present once `status` is `"completed"`. */
@@ -153,10 +273,14 @@ export interface FailAgentTaskResult {
 /** Counters describing the queue at a glance. */
 export interface AgentTaskQueueStats {
   total: number;
+  /** Tasks paused in the human approval gate. */
+  awaitingApproval: number;
   pending: number;
   leased: number;
   completed: number;
   dead: number;
+  /** Tasks terminally rejected at the approval gate. */
+  rejected: number;
   totalAttempts: number;
 }
 
@@ -170,6 +294,23 @@ export type AgentTaskLogEntry =
       idempotencyKey: string;
       payload: AgentJsonValue;
       maxAttempts: number;
+      /** Absent in logs written before the approval gate existed. */
+      requiresApproval?: boolean;
+      valueTier?: AgentTaskValueTier;
+      approvalTimeoutMs?: number;
+    }
+  | {
+      seq: number;
+      atMs: number;
+      kind: "approval";
+      taskId: string;
+      decision: ApprovalDecision;
+      approver: string;
+      reason: string;
+      /** Audit-chain link: the previous decision's hash, or "GENESIS". */
+      prevHash: string;
+      /** Audit-chain hash of this decision. */
+      hash: string;
     }
   | {
       seq: number;
@@ -209,6 +350,8 @@ export interface AgentTaskQueueSnapshot {
   leaseCounter: number;
   taskCounter: number;
   records: AgentTaskRecord[];
+  /** Approval audit chain folded into this snapshot. Absent in older snapshots. */
+  approvalAudit?: ApprovalAuditEntry[];
 }
 
 interface InternalRecord {
@@ -220,6 +363,10 @@ interface InternalRecord {
   attempts: number;
   maxAttempts: number;
   availableAtMs: number;
+  requiresApproval: boolean;
+  valueTier: AgentTaskValueTier;
+  approvalTimeoutMs: number;
+  approval: AgentTaskApproval | undefined;
   lease: AgentTaskLease | undefined;
   result: AgentJsonValue | undefined;
   lastError: string | undefined;
@@ -303,6 +450,64 @@ function assertNonEmptyString(value: unknown, name: string): string {
   return value;
 }
 
+const APPROVAL_GENESIS = "GENESIS";
+
+function approvalHashContent(entry: Omit<ApprovalAuditEntry, "hash">): string {
+  return [
+    "agent-approval/v1",
+    String(entry.seq),
+    String(entry.atMs),
+    entry.taskId,
+    entry.decision,
+    entry.approver,
+    entry.reason,
+    entry.prevHash,
+  ].join("\n");
+}
+
+function hashApprovalEntry(entry: Omit<ApprovalAuditEntry, "hash">, secret: string | undefined): string {
+  const content = approvalHashContent(entry);
+  return secret === undefined
+    ? createHash("sha256").update(content, "utf8").digest("hex")
+    : createHmac("sha256", secret).update(content, "utf8").digest("hex");
+}
+
+function hashesEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Verify an approval audit chain: sequence numbers gapless from 1,
+ * every `prevHash` naming the previous entry's `hash`, and every
+ * `hash` recomputing from the entry's content. Unkeyed verification
+ * catches edits made without recomputing hashes; pass the queue's
+ * `auditSecret` to verify a keyed chain. This proves the recorded
+ * decisions were not rewritten after the fact — it does not prove
+ * the named approvers are who they claim to be.
+ */
+export function verifyApprovalAuditChain(
+  entries: readonly ApprovalAuditEntry[],
+  opts: { auditSecret?: string | undefined } = {},
+): ApprovalAuditVerification {
+  let prevHash = APPROVAL_GENESIS;
+  for (const [index, entry] of entries.entries()) {
+    const expectedSeq = index + 1;
+    if (entry.seq !== expectedSeq) {
+      return { valid: false, entries: entries.length, brokenAtSeq: entry.seq, reason: `expected seq ${expectedSeq}, got ${entry.seq}` };
+    }
+    if (entry.prevHash !== prevHash) {
+      return { valid: false, entries: entries.length, brokenAtSeq: entry.seq, reason: "prevHash does not name the previous entry" };
+    }
+    if (!hashesEqual(hashApprovalEntry(entry, opts.auditSecret), entry.hash)) {
+      return { valid: false, entries: entries.length, brokenAtSeq: entry.seq, reason: "hash does not recompute from entry content" };
+    }
+    prevHash = entry.hash;
+  }
+  return { valid: true, entries: entries.length };
+}
+
 /**
  * A durable queue of agent tasks: enqueue with idempotency keys,
  * lease work to workers under expiring leases, complete or fail with
@@ -315,9 +520,12 @@ export class AgentTaskQueue {
   private readonly _backoffMs: number;
   private readonly _maxBackoffMs: number;
   private readonly _leaseMs: number;
+  private readonly _approvalTimeoutMs: number;
+  private readonly _auditSecret: string | undefined;
   private readonly _byId = new Map<string, InternalRecord>();
   private readonly _byKey = new Map<string, InternalRecord>();
   private readonly _entries: AgentTaskLogEntry[] = [];
+  private readonly _approvalAudit: ApprovalAuditEntry[] = [];
   private _lastSeq = 0;
   private _leaseCounter = 0;
   private _taskCounter = 0;
@@ -331,6 +539,11 @@ export class AgentTaskQueue {
     this._backoffMs = assertNonNegativeFinite(opts.backoffMs ?? 1000, "backoffMs");
     this._maxBackoffMs = assertNonNegativeFinite(opts.maxBackoffMs ?? 60000, "maxBackoffMs");
     this._leaseMs = assertPositiveFinite(opts.leaseMs ?? 30000, "leaseMs");
+    this._approvalTimeoutMs = assertPositiveFinite(opts.approvalTimeoutMs ?? 86_400_000, "approvalTimeoutMs");
+    if (opts.auditSecret !== undefined && (typeof opts.auditSecret !== "string" || opts.auditSecret.length === 0)) {
+      fail("VALIDATION", "invalid agent task option: auditSecret must be a non-empty string");
+    }
+    this._auditSecret = opts.auditSecret;
   }
 
   private readNow(): number {
@@ -359,9 +572,12 @@ export class AgentTaskQueue {
       attempts: record.attempts,
       maxAttempts: record.maxAttempts,
       availableAtMs: record.availableAtMs,
+      requiresApproval: record.requiresApproval,
+      valueTier: record.valueTier,
       createdAtMs: record.createdAtMs,
       updatedAtMs: record.updatedAtMs,
     };
+    if (record.approval !== undefined) out.approval = { ...record.approval };
     if (record.lease !== undefined) out.lease = { ...record.lease };
     if (record.result !== undefined) out.result = copyJson(record.result);
     if (record.lastError !== undefined) out.lastError = record.lastError;
@@ -398,6 +614,18 @@ export class AgentTaskQueue {
     const payload = JSON.parse(payloadCanonical) as AgentJsonValue;
     const maxAttempts =
       input.maxAttempts === undefined ? this._maxAttempts : assertPositiveInteger(input.maxAttempts, "maxAttempts");
+    const valueTier = input.valueTier ?? "standard";
+    if (valueTier !== "standard" && valueTier !== "high") {
+      fail("VALIDATION", 'invalid agent task input: valueTier must be "standard" or "high"');
+    }
+    if (input.requiresApproval !== undefined && typeof input.requiresApproval !== "boolean") {
+      fail("VALIDATION", "invalid agent task input: requiresApproval must be a boolean");
+    }
+    const requiresApproval = input.requiresApproval ?? valueTier === "high";
+    const approvalTimeoutMs =
+      input.approvalTimeoutMs === undefined
+        ? this._approvalTimeoutMs
+        : assertPositiveFinite(input.approvalTimeoutMs, "approvalTimeoutMs");
 
     const existing = this._byKey.get(idempotencyKey);
     if (existing !== undefined) {
@@ -405,6 +633,16 @@ export class AgentTaskQueue {
         fail(
           "IDEMPOTENCY_CONFLICT",
           `agent task idempotency conflict: key ${idempotencyKey} already names task ${existing.id} with a different payload`,
+        );
+      }
+      if (
+        existing.requiresApproval !== requiresApproval ||
+        existing.valueTier !== valueTier ||
+        existing.approvalTimeoutMs !== approvalTimeoutMs
+      ) {
+        fail(
+          "IDEMPOTENCY_CONFLICT",
+          `agent task idempotency conflict: key ${idempotencyKey} already names task ${existing.id} with different approval terms`,
         );
       }
       return { record: this.toRecord(existing), deduplicated: true };
@@ -429,10 +667,16 @@ export class AgentTaskQueue {
       idempotencyKey,
       payload,
       payloadCanonical,
-      status: "pending",
+      status: requiresApproval ? "awaiting_approval" : "pending",
       attempts: 0,
       maxAttempts,
       availableAtMs: atMs,
+      requiresApproval,
+      valueTier,
+      approvalTimeoutMs,
+      approval: requiresApproval
+        ? { state: "awaiting", requestedAtMs: atMs, deadlineMs: atMs + approvalTimeoutMs }
+        : undefined,
       lease: undefined,
       result: undefined,
       lastError: undefined,
@@ -449,8 +693,138 @@ export class AgentTaskQueue {
       idempotencyKey,
       payload: copyJson(payload),
       maxAttempts,
+      requiresApproval,
+      valueTier,
+      approvalTimeoutMs,
     });
     return { record: this.toRecord(record), deduplicated: false };
+  }
+
+  private recordApprovalDecision(
+    record: InternalRecord,
+    decision: ApprovalDecision,
+    approver: string,
+    reason: string,
+    atMs: number,
+  ): ApprovalAuditEntry {
+    const prevHash = this._approvalAudit[this._approvalAudit.length - 1]?.hash ?? APPROVAL_GENESIS;
+    const draft: Omit<ApprovalAuditEntry, "hash"> = {
+      seq: this._approvalAudit.length + 1,
+      atMs,
+      taskId: record.id,
+      decision,
+      approver,
+      reason,
+      prevHash,
+    };
+    const audit: ApprovalAuditEntry = { ...draft, hash: hashApprovalEntry(draft, this._auditSecret) };
+    this._approvalAudit.push(audit);
+    const approval = record.approval;
+    if (approval !== undefined) {
+      approval.state = decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "timeout_rejected";
+      approval.decidedAtMs = atMs;
+      approval.approver = approver;
+      approval.reason = reason;
+    }
+    record.updatedAtMs = atMs;
+    if (decision === "approve") {
+      record.status = "pending";
+      record.availableAtMs = atMs;
+    } else {
+      record.status = "rejected";
+    }
+    this.append({
+      seq: this.nextSeq(),
+      atMs,
+      kind: "approval",
+      taskId: record.id,
+      decision,
+      approver,
+      reason,
+      prevHash: audit.prevHash,
+      hash: audit.hash,
+    });
+    return { ...audit };
+  }
+
+  private expireApprovalIfDue(record: InternalRecord, atMs: number): boolean {
+    if (record.status !== "awaiting_approval" || record.approval === undefined) return false;
+    if (atMs < record.approval.deadlineMs) return false;
+    this.recordApprovalDecision(record, "timeout_reject", "system", "approval timeout", atMs);
+    return true;
+  }
+
+  private requireAwaitingApproval(record: InternalRecord, atMs: number): void {
+    if (this.expireApprovalIfDue(record, atMs)) {
+      fail("APPROVAL_EXPIRED", `agent task approval expired: ${record.id} was auto-rejected at its approval deadline`);
+    }
+    if (record.status !== "awaiting_approval") {
+      fail("APPROVAL_STATE", `agent task approval state: ${record.id} is ${record.status}, not awaiting_approval`);
+    }
+  }
+
+  /**
+   * Approve a task held in the approval gate: the decision is
+   * hash-chained into the audit log and the task becomes leasable
+   * immediately. Approving after the deadline records the automatic
+   * timeout rejection instead and throws `APPROVAL_EXPIRED`;
+   * approving a task that is not awaiting approval throws
+   * `APPROVAL_STATE`. The approver string is recorded verbatim — it
+   * is the caller's declaration, not an authenticated identity.
+   */
+  approve(taskId: string, input: ApprovalDecisionInput): ApprovalDecisionResult {
+    const record = this.requireTask(assertNonEmptyString(taskId, "taskId"));
+    if (!isRecord(input)) fail("VALIDATION", "invalid agent task input: approval input must be an object");
+    const approver = assertNonEmptyString(input.approver, "approver");
+    const reason = input.reason ?? "";
+    if (typeof reason !== "string") fail("VALIDATION", "invalid agent task input: reason must be a string");
+    const atMs = this.readNow();
+    this.requireAwaitingApproval(record, atMs);
+    const audit = this.recordApprovalDecision(record, "approve", approver, reason, atMs);
+    return { record: this.toRecord(record), audit };
+  }
+
+  /**
+   * Reject a task held in the approval gate. Rejection is terminal:
+   * the task is never leased and never retried, and the decision
+   * (approver plus a required rationale) is hash-chained into the
+   * audit log.
+   */
+  reject(taskId: string, input: ApprovalDecisionInput): ApprovalDecisionResult {
+    const record = this.requireTask(assertNonEmptyString(taskId, "taskId"));
+    if (!isRecord(input)) fail("VALIDATION", "invalid agent task input: approval input must be an object");
+    const approver = assertNonEmptyString(input.approver, "approver");
+    const reason = assertNonEmptyString(input.reason, "reason");
+    const atMs = this.readNow();
+    this.requireAwaitingApproval(record, atMs);
+    const audit = this.recordApprovalDecision(record, "reject", approver, reason, atMs);
+    return { record: this.toRecord(record), audit };
+  }
+
+  /**
+   * Auto-reject every task whose approval deadline has passed,
+   * recording each timeout decision in the audit chain. Returns the
+   * rejected records. There is no background reaper: deadlines are
+   * also swept lazily by {@link AgentTaskQueue.lease} and by any
+   * decision attempt on the expired task.
+   */
+  expireApprovals(): AgentTaskRecord[] {
+    const atMs = this.readNow();
+    const expired: AgentTaskRecord[] = [];
+    for (const record of this._byId.values()) {
+      if (this.expireApprovalIfDue(record, atMs)) expired.push(this.toRecord(record));
+    }
+    return expired;
+  }
+
+  /** Tasks currently paused in the approval gate, in enqueue order. */
+  awaitingApprovals(): AgentTaskRecord[] {
+    return this.list("awaiting_approval");
+  }
+
+  /** The approval audit chain as detached copies, oldest first. */
+  approvalAudit(): ApprovalAuditEntry[] {
+    return this._approvalAudit.map((entry) => ({ ...entry }));
   }
 
   /**
@@ -465,6 +839,7 @@ export class AgentTaskQueue {
     if (!isRecord(opts)) fail("VALIDATION", "invalid agent task input: lease options must be an object");
     const leaseMs = opts.leaseMs === undefined ? this._leaseMs : assertPositiveFinite(opts.leaseMs, "leaseMs");
     const atMs = this.readNow();
+    for (const record of this._byId.values()) this.expireApprovalIfDue(record, atMs);
 
     let best: InternalRecord | undefined;
     let bestAvailableAt = Number.POSITIVE_INFINITY;
@@ -609,10 +984,21 @@ export class AgentTaskQueue {
 
   /** Queue counters. Leased counts reflect stored state, not clock expiry. */
   stats(): AgentTaskQueueStats {
-    const stats: AgentTaskQueueStats = { total: 0, pending: 0, leased: 0, completed: 0, dead: 0, totalAttempts: 0 };
+    const stats: AgentTaskQueueStats = {
+      total: 0,
+      awaitingApproval: 0,
+      pending: 0,
+      leased: 0,
+      completed: 0,
+      dead: 0,
+      rejected: 0,
+      totalAttempts: 0,
+    };
     for (const record of this._byId.values()) {
       stats.total += 1;
-      stats[record.status] += 1;
+      if (record.status === "awaiting_approval") stats.awaitingApproval += 1;
+      else if (record.status === "rejected") stats.rejected += 1;
+      else stats[record.status] += 1;
       stats.totalAttempts += record.attempts;
     }
     return stats;
@@ -631,6 +1017,7 @@ export class AgentTaskQueue {
       leaseCounter: this._leaseCounter,
       taskCounter: this._taskCounter,
       records: this.list(),
+      approvalAudit: this.approvalAudit(),
     };
   }
 
@@ -640,15 +1027,23 @@ export class AgentTaskQueue {
         if (this._byId.has(entry.taskId) || this._byKey.has(entry.idempotencyKey)) {
           fail("LOG_CORRUPT", `agent task log corrupt: duplicate enqueue for ${entry.taskId} at seq ${entry.seq}`);
         }
+        const requiresApproval = entry.requiresApproval ?? false;
+        const approvalTimeoutMs = entry.approvalTimeoutMs ?? this._approvalTimeoutMs;
         const record: InternalRecord = {
           id: entry.taskId,
           idempotencyKey: entry.idempotencyKey,
           payload: copyJson(entry.payload),
           payloadCanonical: canonicalJson(entry.payload, "payload", new Set()),
-          status: "pending",
+          status: requiresApproval ? "awaiting_approval" : "pending",
           attempts: 0,
           maxAttempts: entry.maxAttempts,
           availableAtMs: entry.atMs,
+          requiresApproval,
+          valueTier: entry.valueTier ?? "standard",
+          approvalTimeoutMs,
+          approval: requiresApproval
+            ? { state: "awaiting", requestedAtMs: entry.atMs, deadlineMs: entry.atMs + approvalTimeoutMs }
+            : undefined,
           lease: undefined,
           result: undefined,
           lastError: undefined,
@@ -659,9 +1054,42 @@ export class AgentTaskQueue {
         this._byKey.set(record.idempotencyKey, record);
         break;
       }
+      case "approval": {
+        const record = this.requireTaskForReplay(entry);
+        if (record.status !== "awaiting_approval" || record.approval === undefined) {
+          fail("LOG_CORRUPT", `agent task log corrupt: approval for ${record.status} task ${record.id} at seq ${entry.seq}`);
+        }
+        const auditDraft: Omit<ApprovalAuditEntry, "hash"> = {
+          seq: this._approvalAudit.length + 1,
+          atMs: entry.atMs,
+          taskId: entry.taskId,
+          decision: entry.decision,
+          approver: entry.approver,
+          reason: entry.reason,
+          prevHash: entry.prevHash,
+        };
+        const expectedPrev = this._approvalAudit[this._approvalAudit.length - 1]?.hash ?? APPROVAL_GENESIS;
+        if (entry.prevHash !== expectedPrev || !hashesEqual(hashApprovalEntry(auditDraft, this._auditSecret), entry.hash)) {
+          fail("LOG_CORRUPT", `agent task log corrupt: approval audit chain broken at seq ${entry.seq}`);
+        }
+        this._approvalAudit.push({ ...auditDraft, hash: entry.hash });
+        record.approval.state =
+          entry.decision === "approve" ? "approved" : entry.decision === "reject" ? "rejected" : "timeout_rejected";
+        record.approval.decidedAtMs = entry.atMs;
+        record.approval.approver = entry.approver;
+        record.approval.reason = entry.reason;
+        record.updatedAtMs = entry.atMs;
+        if (entry.decision === "approve") {
+          record.status = "pending";
+          record.availableAtMs = entry.atMs;
+        } else {
+          record.status = "rejected";
+        }
+        break;
+      }
       case "lease": {
         const record = this.requireTaskForReplay(entry);
-        if (record.status === "completed" || record.status === "dead") {
+        if (record.status === "completed" || record.status === "dead" || record.status === "rejected" || record.status === "awaiting_approval") {
           fail("LOG_CORRUPT", `agent task log corrupt: lease for ${record.status} task ${record.id} at seq ${entry.seq}`);
         }
         if (entry.attempt !== record.attempts + 1) {
@@ -804,6 +1232,17 @@ export class AgentTaskQueue {
       this._byId.set(record.id, record);
       this._byKey.set(record.idempotencyKey, record);
     }
+    if (snapshot.approvalAudit !== undefined) {
+      if (!Array.isArray(snapshot.approvalAudit)) {
+        fail("SNAPSHOT_INVALID", "agent task snapshot invalid: approvalAudit must be an array");
+      }
+      const audit = snapshot.approvalAudit.map((entry, index) => parseSnapshotAuditEntry(entry, index));
+      const verification = verifyApprovalAuditChain(audit, { auditSecret: this._auditSecret });
+      if (!verification.valid) {
+        fail("SNAPSHOT_INVALID", `agent task snapshot invalid: approval audit chain broken at seq ${verification.brokenAtSeq}: ${verification.reason}`);
+      }
+      this._approvalAudit.push(...audit);
+    }
     this._lastSeq = lastSeq;
     this._leaseCounter = leaseCounter;
     this._taskCounter = taskCounter;
@@ -820,8 +1259,62 @@ function parseSnapshotRecord(raw: unknown, index: number): InternalRecord {
   if (typeof idempotencyKey !== "string" || idempotencyKey.length === 0) {
     fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.idempotencyKey must be a non-empty string`);
   }
-  if (status !== "pending" && status !== "leased" && status !== "completed" && status !== "dead") {
+  if (
+    status !== "awaiting_approval" &&
+    status !== "pending" &&
+    status !== "leased" &&
+    status !== "completed" &&
+    status !== "dead" &&
+    status !== "rejected"
+  ) {
     fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.status is not a known status`);
+  }
+  const requiresApproval: unknown = raw.requiresApproval ?? false;
+  if (typeof requiresApproval !== "boolean") {
+    fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.requiresApproval must be a boolean`);
+  }
+  const valueTier: unknown = raw.valueTier ?? "standard";
+  if (valueTier !== "standard" && valueTier !== "high") {
+    fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.valueTier is not a known tier`);
+  }
+  let approval: AgentTaskApproval | undefined;
+  if (raw.approval !== undefined) {
+    if (!isRecord(raw.approval)) fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.approval must be an object`);
+    const state = raw.approval.state;
+    if (state !== "awaiting" && state !== "approved" && state !== "rejected" && state !== "timeout_rejected") {
+      fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.approval.state is not a known state`);
+    }
+    for (const field of ["requestedAtMs", "deadlineMs"] as const) {
+      const value = raw.approval[field];
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.approval.${field} must be a finite number`);
+      }
+    }
+    approval = {
+      state: state as AgentTaskApprovalState,
+      requestedAtMs: raw.approval.requestedAtMs as number,
+      deadlineMs: raw.approval.deadlineMs as number,
+    };
+    if (raw.approval.decidedAtMs !== undefined) {
+      if (typeof raw.approval.decidedAtMs !== "number" || !Number.isFinite(raw.approval.decidedAtMs)) {
+        fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.approval.decidedAtMs must be a finite number`);
+      }
+      approval.decidedAtMs = raw.approval.decidedAtMs;
+    }
+    if (raw.approval.approver !== undefined) {
+      if (typeof raw.approval.approver !== "string") fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.approval.approver must be a string`);
+      approval.approver = raw.approval.approver;
+    }
+    if (raw.approval.reason !== undefined) {
+      if (typeof raw.approval.reason !== "string") fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.approval.reason must be a string`);
+      approval.reason = raw.approval.reason;
+    }
+  }
+  if (status === "awaiting_approval" && (approval === undefined || approval.state !== "awaiting")) {
+    fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where} is awaiting_approval but carries no awaiting gate`);
+  }
+  if (status === "rejected" && (approval === undefined || (approval.state !== "rejected" && approval.state !== "timeout_rejected"))) {
+    fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where} is rejected but carries no rejection decision`);
   }
   const attempts = raw.attempts;
   const maxAttempts = raw.maxAttempts;
@@ -896,11 +1389,43 @@ function parseSnapshotRecord(raw: unknown, index: number): InternalRecord {
     attempts: attempts as number,
     maxAttempts: maxAttempts as number,
     availableAtMs: raw.availableAtMs as number,
+    requiresApproval: requiresApproval as boolean,
+    valueTier: valueTier as AgentTaskValueTier,
+    approvalTimeoutMs: approval === undefined ? 86_400_000 : approval.deadlineMs - approval.requestedAtMs,
+    approval,
     lease,
     result,
     lastError: lastError as string | undefined,
     createdAtMs: raw.createdAtMs as number,
     updatedAtMs: raw.updatedAtMs as number,
+  };
+}
+
+function parseSnapshotAuditEntry(raw: unknown, index: number): ApprovalAuditEntry {
+  const where = `approvalAudit[${index}]`;
+  if (!isRecord(raw)) fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where} must be an object`);
+  const seq = raw.seq;
+  const atMs = raw.atMs;
+  if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 1) fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.seq must be a positive integer`);
+  if (typeof atMs !== "number" || !Number.isFinite(atMs)) fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.atMs must be a finite number`);
+  const decision = raw.decision;
+  if (decision !== "approve" && decision !== "reject" && decision !== "timeout_reject") {
+    fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.decision is not a known decision`);
+  }
+  for (const field of ["taskId", "approver", "prevHash", "hash"] as const) {
+    const value = raw[field];
+    if (typeof value !== "string" || value.length === 0) fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.${field} must be a non-empty string`);
+  }
+  if (typeof raw.reason !== "string") fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.reason must be a string`);
+  return {
+    seq: seq as number,
+    atMs: atMs as number,
+    taskId: raw.taskId as string,
+    decision: decision as ApprovalDecision,
+    approver: raw.approver as string,
+    reason: raw.reason as string,
+    prevHash: raw.prevHash as string,
+    hash: raw.hash as string,
   };
 }
 
@@ -938,7 +1463,46 @@ function parseLogEntry(rawInput: unknown, line: number): AgentTaskLogEntry {
       if (typeof maxAttempts !== "number" || !Number.isInteger(maxAttempts) || maxAttempts < 1) {
         corrupt("maxAttempts must be a positive integer");
       }
-      return { ...base, kind: "enqueue", idempotencyKey, payload: needJson(raw.payload, "payload"), maxAttempts: maxAttempts as number };
+      const entry: Extract<AgentTaskLogEntry, { kind: "enqueue" }> = {
+        ...base,
+        kind: "enqueue",
+        idempotencyKey,
+        payload: needJson(raw.payload, "payload"),
+        maxAttempts: maxAttempts as number,
+      };
+      if (raw.requiresApproval !== undefined) {
+        if (typeof raw.requiresApproval !== "boolean") corrupt("requiresApproval must be a boolean");
+        entry.requiresApproval = raw.requiresApproval as boolean;
+      }
+      if (raw.valueTier !== undefined) {
+        if (raw.valueTier !== "standard" && raw.valueTier !== "high") corrupt("valueTier is not a known tier");
+        entry.valueTier = raw.valueTier as AgentTaskValueTier;
+      }
+      if (raw.approvalTimeoutMs !== undefined) {
+        entry.approvalTimeoutMs = needFinite(raw.approvalTimeoutMs, "approvalTimeoutMs");
+        if (entry.approvalTimeoutMs <= 0) corrupt("approvalTimeoutMs must be > 0");
+      }
+      if (entry.requiresApproval === true && entry.approvalTimeoutMs === undefined) {
+        corrupt("approvalTimeoutMs is required when requiresApproval is true");
+      }
+      return entry;
+    }
+    case "approval": {
+      const decision = raw.decision;
+      if (decision !== "approve" && decision !== "reject" && decision !== "timeout_reject") {
+        corrupt("decision is not a known decision");
+      }
+      const reason = raw.reason;
+      if (typeof reason !== "string") corrupt("reason must be a string");
+      return {
+        ...base,
+        kind: "approval",
+        decision: decision as ApprovalDecision,
+        approver: needString(raw.approver, "approver"),
+        reason: reason as string,
+        prevHash: needString(raw.prevHash, "prevHash"),
+        hash: needString(raw.hash, "hash"),
+      };
     }
     case "lease": {
       const workerId = needString(raw.workerId, "workerId");

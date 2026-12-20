@@ -57,7 +57,7 @@ test("agent harness: enqueue, lease, complete happy path with stats", () => {
   assert.equal(done.record.lease, undefined);
 
   assert.equal(queue.lease("worker-b"), undefined);
-  assert.deepEqual(queue.stats(), { total: 1, pending: 0, leased: 0, completed: 1, dead: 0, totalAttempts: 1 });
+  assert.deepEqual(queue.stats(), { total: 1, awaitingApproval: 0, pending: 0, leased: 0, completed: 1, dead: 0, rejected: 0, totalAttempts: 1 });
 });
 
 test("agent harness: same idempotency key executes once", () => {
@@ -180,7 +180,7 @@ test("agent harness: backoff is capped and the attempt cap dead-letters", () => 
   assert.equal(dead[0]?.id, record.id);
   assert.equal(dead[0]?.lastError, "boom");
   assert.equal(queue.lease("worker-a"), undefined);
-  assert.deepEqual(queue.stats(), { total: 1, pending: 0, leased: 0, completed: 0, dead: 1, totalAttempts: 4 });
+  assert.deepEqual(queue.stats(), { total: 1, awaitingApproval: 0, pending: 0, leased: 0, completed: 0, dead: 1, rejected: 0, totalAttempts: 4 });
 });
 
 test("agent harness: log replay rebuilds the queue after a restart", () => {

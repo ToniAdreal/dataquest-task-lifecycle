@@ -52,9 +52,11 @@ export {
   verifyHistoryChain,
 } from "./taskLifecycle.js";
 export { historyFromNdjson, historyToNdjson } from "./ndjson.js";
-export { AgentTaskError, AgentTaskQueue, parseAgentTaskLog } from "./agentHarness.js";
+export { AgentTaskError, AgentTaskQueue, parseAgentTaskLog, verifyApprovalAuditChain } from "./agentHarness.js";
 export type {
   AgentJsonValue,
+  AgentTaskApproval,
+  AgentTaskApprovalState,
   AgentTaskErrorCode,
   AgentTaskLease,
   AgentTaskLogEntry,
@@ -63,6 +65,12 @@ export type {
   AgentTaskQueueStats,
   AgentTaskRecord,
   AgentTaskStatus,
+  AgentTaskValueTier,
+  ApprovalAuditEntry,
+  ApprovalAuditVerification,
+  ApprovalDecision,
+  ApprovalDecisionInput,
+  ApprovalDecisionResult,
   CompleteAgentTaskResult,
   EnqueueAgentTaskInput,
   EnqueueAgentTaskResult,

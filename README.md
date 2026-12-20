@@ -15,7 +15,7 @@ Node.js ≥ 20.
 ```bash
 npm install
 npm run build
-npm test   # 2921 tests, all local
+npm test   # 2932 tests, all local
 ```
 
 Prefer the demo: `npm run demo` builds, then runs `dist/src/demo.js` — one task
@@ -6512,7 +6512,7 @@ How the pieces behave:
   it with its `lastError` for human handling, and it is never leased
   again.
 - **Crash recovery.** Every state change appends one entry to a JSONL
-  log (`enqueue`/`lease`/`heartbeat`/`complete`/`fail`, `seq` from 1
+  log (`enqueue`/`approval`/`lease`/`heartbeat`/`complete`/`fail`, `seq` from 1
   with no gaps). `fromLog` replays it deterministically — replay reads
   no clock; every instant comes from the entries. A crash can leave
   the final line half-written: an unparseable final line is dropped
@@ -6532,6 +6532,57 @@ How the pieces behave:
   the idempotency key guarantees the capture still executes to a single
   recorded completion.
 
+- **Human approval gate.** A task enqueued with `valueTier: "high"`
+  (or `requiresApproval: true` on any tier) starts in
+  `awaiting_approval` and is never leased until a human decision is
+  recorded. `approve(taskId, { approver, reason })` releases it to
+  normal execution; `reject(taskId, { approver, reason })` is
+  terminal — never leased, never retried. A gate left undecided past
+  its deadline (`approvalTimeoutMs`, default 24h, per-task override)
+  auto-rejects: `expireApprovals()` sweeps explicitly, and `lease()`
+  plus any late decision attempt sweep lazily (a late `approve`
+  records the timeout rejection and throws `APPROVAL_EXPIRED`).
+  `stats()` counts `awaitingApproval` and `rejected` separately, and
+  `awaitingApprovals()` lists the paused work. Every decision —
+  approve, reject, timeout — is appended to a hash-chained audit log
+  (`approvalAudit()`, verified by `verifyApprovalAuditChain`): each
+  entry links to the previous entry's SHA-256 hash (genesis
+  `"GENESIS"`), or HMAC-SHA256 when the queue is constructed with an
+  `auditSecret`. The chain is replayed from the JSONL log and folded
+  into snapshots, and a rewritten decision fails recovery closed.
+  Honest boundary: approver identities are caller-declared strings,
+  not authentication — the chain proves recorded decisions were not
+  rewritten after the fact, not who actually made them. The unkeyed
+  chain catches edits made without recomputing hashes; the keyed
+  chain also stops a full-log rewrite by anyone without the secret.
+
+Worked approval example — a high-value payout pauses, is approved,
+and executes; a second one is rejected and never runs:
+
+```ts
+const queue = new AgentTaskQueue({ approvalTimeoutMs: 3_600_000 });
+
+const payout = queue.enqueue({
+  idempotencyKey: "pay:invoice-9",
+  payload: { tool: "pay", amount: 9_900 },
+  valueTier: "high", // requiresApproval defaults to true
+}).record;
+queue.lease("worker-a"); // undefined — the gate holds the task
+
+queue.approve(payout.id, { approver: "ops-lead", reason: "invoice verified" });
+const leased = queue.lease("worker-a"); // now leasable
+queue.complete(payout.id, leased!.lease.leaseId, { paid: true });
+
+const dubious = queue.enqueue({
+  idempotencyKey: "pay:invoice-10",
+  payload: { tool: "pay", amount: 9_900 },
+  valueTier: "high",
+}).record;
+queue.reject(dubious.id, { approver: "risk", reason: "duplicate invoice" });
+queue.stats(); // { ..., awaitingApproval: 0, rejected: 1 }
+verifyApprovalAuditChain(queue.approvalAudit()); // { valid: true, entries: 2 }
+```
+
 Options (`AgentTaskQueueOptions`, all validated at construction;
 non-JSON payloads/results, unknown ids, and a clock that reads
 non-finite values fail closed with named `AgentTaskError` codes):
@@ -6543,6 +6594,8 @@ non-finite values fail closed with named `AgentTaskError` codes):
 | `backoffMs` | `1000` | Base retry delay; attempt n waits `backoffMs * 2^(n-1)` |
 | `maxBackoffMs` | `60000` | Cap on the retry delay |
 | `leaseMs` | `30000` | Lease length; per-lease override via `lease(workerId, { leaseMs })` |
+| `approvalTimeoutMs` | `86400000` | Approval-gate deadline before auto-rejection; per-task override at enqueue |
+| `auditSecret` | — | Keys the approval audit chain with HMAC-SHA256; replaying a keyed log needs the same secret |
 
 Honest boundaries: single-process and storage-agnostic — the queue
 keeps in-memory indexes rebuilt from the log, and two live instances
@@ -6552,9 +6605,10 @@ silently dropped. Returned records are detached copies.
 
 ## Reproducibility
 
-`npm test` runs 2921 tests covering the happy path, the agent task
+`npm test` runs 2932 tests covering the happy path, the agent task
 harness (worker leases and heartbeats, idempotent execution, backoff
-retries and dead letters, JSONL log replay with half-written-tail
+retries and dead letters, the human approval gate with its
+hash-chained decision audit, JSONL log replay with half-written-tail
 tolerance, and snapshot-plus-tail recovery), reject→resubmit
 (including the RESUBMIT retry budget: budget enforcement, invalid
 budgets, and snapshot round-trips that preserve the budget and used
