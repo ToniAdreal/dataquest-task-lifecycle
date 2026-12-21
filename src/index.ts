@@ -52,6 +52,30 @@ export {
   verifyHistoryChain,
 } from "./taskLifecycle.js";
 export { historyFromNdjson, historyToNdjson } from "./ndjson.js";
+export {
+  assertTransitionOracle,
+  checkFuzzInvariants,
+  createSeededRandom,
+  DEFAULT_FUZZ_SEEDS,
+  DEFAULT_FUZZ_STEPS,
+  DEFAULT_FUZZ_TASK_OPTIONS,
+  FUZZ_ALL_EVENTS,
+  FUZZ_ALL_STATES,
+  FUZZ_EXPECTED_EDGES,
+  FuzzInvariantError,
+  generateFuzzSteps,
+  replayFuzzSteps,
+  runFuzz,
+  runFuzzSeeds,
+  shrinkFuzzSteps,
+} from "./fuzz.js";
+export type {
+  FuzzMoneyRecomputation,
+  FuzzReport,
+  FuzzRunOptions,
+  FuzzStep,
+  FuzzTaskSnapshot,
+} from "./fuzz.js";
 export { AgentTaskError, AgentTaskQueue, parseAgentTaskLog, verifyApprovalAuditChain } from "./agentHarness.js";
 export type {
   AgentJsonValue,

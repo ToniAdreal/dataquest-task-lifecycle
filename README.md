@@ -6603,9 +6603,65 @@ must not share one log (there is no cross-process locking). Payloads
 and results must be JSON values; anything else is rejected rather than
 silently dropped. Returned records are detached copies.
 
+## Property-based fuzz testing
+
+Beyond the hand-written suites, a seeded property fuzz harness
+(`src/fuzz.ts`, backlog #1839) drives the state machine with
+generated event sequences — legal and illegal events mixed, logical
+time advances, and duplicate deliveries under idempotency keys —
+and re-derives the expected state from the audit history after
+every step:
+
+- the recorded history is a walk over an **independent oracle copy**
+  of the transition table (not read from `transitionTable()`), so a
+  relaxed transition guard cannot silently re-define legality;
+- seq numbers are contiguous, from/to links continuous, timestamps
+  canonical and non-decreasing, and the hash chain verifies;
+- a rejected dispatch mutates nothing, an accepted dispatch appends
+  exactly one entry, and a duplicate delivery under a consumed
+  idempotency key is an exact no-op;
+- money is conserved in integer minor units: the quote, cumulative
+  installments plus final payment, split sums, and `remainingOwed`
+  all agree with an independent recomputation over the history;
+- resubmit/dispute/visit budget counters never exceed their budgets
+  and never move backwards; time alone never moves a task; and
+  every task rebuilds identically from its history (`fromHistory`)
+  and from a JSON snapshot round-trip.
+
+Generation and execution read no wall clock — every dispatch
+carries an explicit `at` from a logical clock — so a seed always
+produces the same step table, the same report, and the same
+failure. A failure throws `FuzzInvariantError` with the seed, the
+step index, and the step prefix that reproduces it;
+`shrinkFuzzSteps` greedily removes steps while the failure persists
+to minimise the reproduction. The harness is exported
+(`runFuzz`, `runFuzzSeeds`, `generateFuzzSteps`, `replayFuzzSteps`,
+`checkFuzzInvariants`, `shrinkFuzzSteps`) and runnable:
+
+```sh
+npm run fuzz              # default seed set: 20 seeds x 240 steps
+npm run fuzz -- --long    # long run: 200 seeds x 400 steps
+npm run fuzz -- --seeds 1839,42 --steps 300 --json
+```
+
+Measured coverage (2026-12-21): the default set runs 4,800 steps
+over 645 tasks — 2,576 accepted, 1,770 rejected (invalid-transition
+1,533, seq-conflict 220, budget 15, settlement-gate 2), 1,650
+illegal attempts, 408 duplicate deliveries (63 idempotent no-ops),
+391 time advances — covering all 14 states, all 24 transition
+edges, and all four terminal states. The long run
+(`--long`, 80,000 steps over 9,606 tasks, 80,000 invariant checks,
+~7 s) passes with the same full coverage and a maximum history
+length of 22.
+
+Honest boundary: this is in-process, model-level fuzzing of one
+task at a time. It does not fuzz concurrent dispatchers racing on
+one instance, persistence-layer corruption, or wall-clock SLA
+behaviour.
+
 ## Reproducibility
 
-`npm test` runs 2932 tests covering the happy path, the agent task
+`npm test` runs 2941 tests covering the happy path, the agent task
 harness (worker leases and heartbeats, idempotent execution, backoff
 retries and dead letters, the human approval gate with its
 hash-chained decision audit, JSONL log replay with half-written-tail
@@ -6645,7 +6701,11 @@ legacy snapshots without `v` still accepted, any other `v` rejected
 before structural checks, plus fail-closed unknown-field rejection at
 both the snapshot and history-entry level), event-sourced replay (golden paths, input detachment, and 10
 malformed-history shapes), invalid transitions, terminal-state
-locking, the README-diagram sync guard, the `npm run diagram` CLI
+locking, the seeded property fuzz harness (default seed set with
+full 14-state / 24-edge coverage, deterministic replay, injected
+illegal-transition / split-sum / hash-chain tampering caught by
+name, failure repro shrinking, CLI exit codes), the
+README-diagram sync guard, the `npm run diagram` CLI
 output, audit-history integrity (seq increment, from/to chain continuity,
 canonical ISO timestamps, no partial entry on failed dispatch,
 dispatch actor/note input validation (non-empty actor, `MAX_NOTE_LENGTH`

@@ -16,6 +16,7 @@
     "bench": "npm run build && node dist/bench/bench.js",
     "build": "tsc",
     "demo": "npm run build && node dist/src/demo.js",
+    "fuzz": "npm run build && node dist/src/fuzzCli.js",
     "diagram": "npm run build && node dist/src/diagram.js",
     "test": "npm run build && node --test dist/test/*.test.js",
     "prepack": "npm run build"
