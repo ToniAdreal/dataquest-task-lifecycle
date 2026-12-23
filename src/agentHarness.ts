@@ -37,6 +37,16 @@
  * the queue is given an `auditSecret`. Approver identities are
  * caller-declared strings, not authentication; the chain makes
  * recorded decisions tamper-evident, it does not prove who made them.
+ *
+ * Priority aging: each task carries a base `priority` (higher leases
+ * first, ties break by enqueue order). A waiting task's effective
+ * priority rises by one point per `priorityAgingIntervalMs` waited
+ * since it became leasable, capped at `maxPriorityAgingBonus`, so a
+ * low-priority task cannot be starved forever by a stream of newer
+ * high-priority work whose priority gap fits inside the cap. Time in
+ * the approval gate and in retry backoff does not age a task: aging
+ * starts when the task becomes leasable. This is in-process,
+ * logical-clock scheduling, not a distributed fair queue.
  */
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
@@ -173,6 +183,17 @@ export interface AgentTaskQueueOptions {
    * replaying a keyed log requires the same secret.
    */
   auditSecret?: string;
+  /**
+   * Milliseconds of waiting per +1 effective-priority aging point.
+   * Default 60000. `0` disables aging (static priority, FIFO ties).
+   */
+  priorityAgingIntervalMs?: number;
+  /**
+   * Cap on the aging bonus added to a task's base priority.
+   * Default 10. A priority gap larger than the cap can still starve
+   * the lower task; size the cap above the gaps you must bridge.
+   */
+  maxPriorityAgingBonus?: number;
 }
 
 /** Input to {@link AgentTaskQueue.enqueue}. */
@@ -202,6 +223,12 @@ export interface EnqueueAgentTaskInput {
   requiresApproval?: boolean;
   /** Approval-gate deadline override. Default: the queue's `approvalTimeoutMs`. */
   approvalTimeoutMs?: number;
+  /**
+   * Base scheduling priority: higher leases first, ties break by
+   * enqueue order. Integer, default 0; waiting adds an aging bonus
+   * on top (see the queue's aging options).
+   */
+  priority?: number;
 }
 
 /** A live lease on one task. */
@@ -227,6 +254,8 @@ export interface AgentTaskRecord {
   maxAttempts: number;
   /** Earliest time the task may be leased (queue clock, ms). */
   availableAtMs: number;
+  /** Base scheduling priority declared at enqueue (higher first). */
+  priority: number;
   /** Whether the task was enqueued behind the human approval gate. */
   requiresApproval: boolean;
   /** Declared value tier of the task. */
@@ -284,6 +313,20 @@ export interface AgentTaskQueueStats {
   totalAttempts: number;
 }
 
+/** Scheduling observability: how long leasable work has waited and how far aging has lifted it. */
+export interface AgentTaskSchedulingStats {
+  /** Tasks leasable right now (pending and available, plus expired leases). */
+  leasable: number;
+  /** Longest current wait among leasable tasks, in ms (0 when none). */
+  longestWaitMs: number;
+  /** Leasable tasks whose aging bonus is currently above zero. */
+  agedTasks: number;
+  /** Sum of current aging bonuses across leasable tasks. */
+  totalAgingBonus: number;
+  /** Largest current aging bonus among leasable tasks (never above the cap). */
+  maxAgingBonus: number;
+}
+
 /** One append-only log entry. `seq` starts at 1 and never gaps. */
 export type AgentTaskLogEntry =
   | {
@@ -298,6 +341,8 @@ export type AgentTaskLogEntry =
       requiresApproval?: boolean;
       valueTier?: AgentTaskValueTier;
       approvalTimeoutMs?: number;
+      /** Absent in logs written before priority aging existed (= 0). */
+      priority?: number;
     }
   | {
       seq: number;
@@ -363,6 +408,9 @@ interface InternalRecord {
   attempts: number;
   maxAttempts: number;
   availableAtMs: number;
+  priority: number;
+  /** Monotonic enqueue order; the FIFO tie-break at equal effective priority. */
+  enqueueSeq: number;
   requiresApproval: boolean;
   valueTier: AgentTaskValueTier;
   approvalTimeoutMs: number;
@@ -439,6 +487,13 @@ function assertNonNegativeFinite(value: unknown, name: string): number {
 function assertPositiveFinite(value: unknown, name: string): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     fail("VALIDATION", `invalid agent task option: ${name} must be a finite number > 0`);
+  }
+  return value;
+}
+
+function assertInteger(value: unknown, name: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    fail("VALIDATION", `invalid agent task input: ${name} must be an integer`);
   }
   return value;
 }
@@ -522,6 +577,8 @@ export class AgentTaskQueue {
   private readonly _leaseMs: number;
   private readonly _approvalTimeoutMs: number;
   private readonly _auditSecret: string | undefined;
+  private readonly _priorityAgingIntervalMs: number;
+  private readonly _maxPriorityAgingBonus: number;
   private readonly _byId = new Map<string, InternalRecord>();
   private readonly _byKey = new Map<string, InternalRecord>();
   private readonly _entries: AgentTaskLogEntry[] = [];
@@ -529,6 +586,7 @@ export class AgentTaskQueue {
   private _lastSeq = 0;
   private _leaseCounter = 0;
   private _taskCounter = 0;
+  private _enqueueCounter = 0;
 
   constructor(opts: AgentTaskQueueOptions = {}) {
     if (!isRecord(opts)) fail("VALIDATION", "invalid agent task option: options must be an object");
@@ -544,6 +602,15 @@ export class AgentTaskQueue {
       fail("VALIDATION", "invalid agent task option: auditSecret must be a non-empty string");
     }
     this._auditSecret = opts.auditSecret;
+    this._priorityAgingIntervalMs = assertNonNegativeFinite(
+      opts.priorityAgingIntervalMs ?? 60_000,
+      "priorityAgingIntervalMs",
+    );
+    const maxBonus = opts.maxPriorityAgingBonus ?? 10;
+    if (typeof maxBonus !== "number" || !Number.isInteger(maxBonus) || maxBonus < 0) {
+      fail("VALIDATION", "invalid agent task option: maxPriorityAgingBonus must be a non-negative integer");
+    }
+    this._maxPriorityAgingBonus = maxBonus;
   }
 
   private readNow(): number {
@@ -572,6 +639,7 @@ export class AgentTaskQueue {
       attempts: record.attempts,
       maxAttempts: record.maxAttempts,
       availableAtMs: record.availableAtMs,
+      priority: record.priority,
       requiresApproval: record.requiresApproval,
       valueTier: record.valueTier,
       createdAtMs: record.createdAtMs,
@@ -626,6 +694,7 @@ export class AgentTaskQueue {
       input.approvalTimeoutMs === undefined
         ? this._approvalTimeoutMs
         : assertPositiveFinite(input.approvalTimeoutMs, "approvalTimeoutMs");
+    const priority = input.priority === undefined ? 0 : assertInteger(input.priority, "priority");
 
     const existing = this._byKey.get(idempotencyKey);
     if (existing !== undefined) {
@@ -633,6 +702,12 @@ export class AgentTaskQueue {
         fail(
           "IDEMPOTENCY_CONFLICT",
           `agent task idempotency conflict: key ${idempotencyKey} already names task ${existing.id} with a different payload`,
+        );
+      }
+      if (existing.priority !== priority) {
+        fail(
+          "IDEMPOTENCY_CONFLICT",
+          `agent task idempotency conflict: key ${idempotencyKey} already names task ${existing.id} with a different priority`,
         );
       }
       if (
@@ -671,6 +746,8 @@ export class AgentTaskQueue {
       attempts: 0,
       maxAttempts,
       availableAtMs: atMs,
+      priority,
+      enqueueSeq: (this._enqueueCounter += 1),
       requiresApproval,
       valueTier,
       approvalTimeoutMs,
@@ -696,6 +773,7 @@ export class AgentTaskQueue {
       requiresApproval,
       valueTier,
       approvalTimeoutMs,
+      priority,
     });
     return { record: this.toRecord(record), deduplicated: false };
   }
@@ -827,9 +905,73 @@ export class AgentTaskQueue {
     return this._approvalAudit.map((entry) => ({ ...entry }));
   }
 
+  /** When a task became leasable and started waiting, if it is leasable at `atMs`. */
+  private waitingSinceMs(record: InternalRecord, atMs: number): number | undefined {
+    if (record.status === "pending" && record.availableAtMs <= atMs) return record.availableAtMs;
+    if (record.status === "leased" && record.lease !== undefined && record.lease.expiresAtMs <= atMs) {
+      return record.lease.expiresAtMs;
+    }
+    return undefined;
+  }
+
+  /** Aging bonus for a wait of `waitMs`: one point per interval, capped. */
+  private agingBonus(waitMs: number): number {
+    if (this._priorityAgingIntervalMs === 0 || waitMs <= 0) return 0;
+    return Math.min(this._maxPriorityAgingBonus, Math.floor(waitMs / this._priorityAgingIntervalMs));
+  }
+
+  /** Effective priority of a record at `atMs`: base plus its current aging bonus. */
+  private effectivePriorityAt(record: InternalRecord, atMs: number): number {
+    const since = this.waitingSinceMs(record, atMs);
+    return record.priority + (since === undefined ? 0 : this.agingBonus(atMs - since));
+  }
+
   /**
-   * Lease the earliest available task to `workerId`, or return
-   * `undefined` when nothing is leasable. A task whose lease has
+   * The task's effective priority right now: its base `priority`
+   * plus the aging bonus for its current wait. Tasks that are not
+   * waiting to be leased (in the approval gate, in backoff, leased,
+   * or terminal) report their base priority — gate and backoff time
+   * never ages a task.
+   */
+  effectivePriority(taskId: string): number {
+    const record = this.requireTask(assertNonEmptyString(taskId, "taskId"));
+    return this.effectivePriorityAt(record, this.readNow());
+  }
+
+  /**
+   * Scheduling observability at the current clock reading: how many
+   * tasks are leasable, the longest current wait, and how far aging
+   * has lifted the waiting set. Approval-gated and backoff tasks are
+   * not leasable and contribute nothing.
+   */
+  schedulingStats(): AgentTaskSchedulingStats {
+    const atMs = this.readNow();
+    const stats: AgentTaskSchedulingStats = {
+      leasable: 0,
+      longestWaitMs: 0,
+      agedTasks: 0,
+      totalAgingBonus: 0,
+      maxAgingBonus: 0,
+    };
+    for (const record of this._byId.values()) {
+      const since = this.waitingSinceMs(record, atMs);
+      if (since === undefined) continue;
+      const waitMs = atMs - since;
+      const bonus = this.agingBonus(waitMs);
+      stats.leasable += 1;
+      if (waitMs > stats.longestWaitMs) stats.longestWaitMs = waitMs;
+      if (bonus > 0) stats.agedTasks += 1;
+      stats.totalAgingBonus += bonus;
+      if (bonus > stats.maxAgingBonus) stats.maxAgingBonus = bonus;
+    }
+    return stats;
+  }
+
+  /**
+   * Lease the highest-effective-priority available task to `workerId`, or return
+   * `undefined` when nothing is leasable. Ordering is effective
+   * priority (base plus aging bonus) descending, enqueue order
+   * ascending on ties. A task whose lease has
    * expired is reclaimable: the new lease supersedes the old one and
    * the old worker's late completion is rejected. Each grant counts
    * as one execution attempt.
@@ -842,24 +984,17 @@ export class AgentTaskQueue {
     for (const record of this._byId.values()) this.expireApprovalIfDue(record, atMs);
 
     let best: InternalRecord | undefined;
-    let bestAvailableAt = Number.POSITIVE_INFINITY;
+    let bestEffective = Number.NEGATIVE_INFINITY;
     for (const record of this._byId.values()) {
-      let availableAt: number | undefined;
-      if (record.status === "pending" && record.availableAtMs <= atMs) {
-        availableAt = record.availableAtMs;
-      } else if (record.status === "leased" && record.lease !== undefined && record.lease.expiresAtMs <= atMs) {
-        availableAt = record.lease.expiresAtMs;
-      }
-      if (availableAt === undefined) continue;
+      if (this.waitingSinceMs(record, atMs) === undefined) continue;
+      const effective = this.effectivePriorityAt(record, atMs);
       if (
         best === undefined ||
-        availableAt < bestAvailableAt ||
-        (availableAt === bestAvailableAt &&
-          (record.createdAtMs < best.createdAtMs ||
-            (record.createdAtMs === best.createdAtMs && record.id < best.id)))
+        effective > bestEffective ||
+        (effective === bestEffective && record.enqueueSeq < best.enqueueSeq)
       ) {
         best = record;
-        bestAvailableAt = availableAt;
+        bestEffective = effective;
       }
     }
     if (best === undefined) return undefined;
@@ -1038,6 +1173,8 @@ export class AgentTaskQueue {
           attempts: 0,
           maxAttempts: entry.maxAttempts,
           availableAtMs: entry.atMs,
+          priority: entry.priority ?? 0,
+          enqueueSeq: entry.seq,
           requiresApproval,
           valueTier: entry.valueTier ?? "standard",
           approvalTimeoutMs,
@@ -1052,6 +1189,7 @@ export class AgentTaskQueue {
         };
         this._byId.set(record.id, record);
         this._byKey.set(record.idempotencyKey, record);
+        if (entry.seq > this._enqueueCounter) this._enqueueCounter = entry.seq;
         break;
       }
       case "approval": {
@@ -1246,6 +1384,8 @@ export class AgentTaskQueue {
     this._lastSeq = lastSeq;
     this._leaseCounter = leaseCounter;
     this._taskCounter = taskCounter;
+    // Snapshot records are in enqueue order; new enqueues queue behind them.
+    this._enqueueCounter = Math.max(this._enqueueCounter, snapshot.records.length);
   }
 }
 
@@ -1276,6 +1416,10 @@ function parseSnapshotRecord(raw: unknown, index: number): InternalRecord {
   const valueTier: unknown = raw.valueTier ?? "standard";
   if (valueTier !== "standard" && valueTier !== "high") {
     fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.valueTier is not a known tier`);
+  }
+  const priority: unknown = raw.priority ?? 0;
+  if (typeof priority !== "number" || !Number.isInteger(priority)) {
+    fail("SNAPSHOT_INVALID", `agent task snapshot invalid: ${where}.priority must be an integer`);
   }
   let approval: AgentTaskApproval | undefined;
   if (raw.approval !== undefined) {
@@ -1389,6 +1533,8 @@ function parseSnapshotRecord(raw: unknown, index: number): InternalRecord {
     attempts: attempts as number,
     maxAttempts: maxAttempts as number,
     availableAtMs: raw.availableAtMs as number,
+    priority: priority as number,
+    enqueueSeq: index + 1,
     requiresApproval: requiresApproval as boolean,
     valueTier: valueTier as AgentTaskValueTier,
     approvalTimeoutMs: approval === undefined ? 86_400_000 : approval.deadlineMs - approval.requestedAtMs,
@@ -1484,6 +1630,12 @@ function parseLogEntry(rawInput: unknown, line: number): AgentTaskLogEntry {
       }
       if (entry.requiresApproval === true && entry.approvalTimeoutMs === undefined) {
         corrupt("approvalTimeoutMs is required when requiresApproval is true");
+      }
+      if (raw.priority !== undefined) {
+        if (typeof raw.priority !== "number" || !Number.isInteger(raw.priority)) {
+          corrupt("priority must be an integer");
+        }
+        entry.priority = raw.priority as number;
       }
       return entry;
     }

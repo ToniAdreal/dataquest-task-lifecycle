@@ -6485,8 +6485,9 @@ const recovered = AgentTaskQueue.fromLog(queue.exportLog());
 
 How the pieces behave:
 
-- **Leases and heartbeats.** `lease(workerId)` grants the earliest
-  available task (earliest `availableAtMs`, then enqueue order) under a
+- **Leases and heartbeats.** `lease(workerId)` grants the available
+  task with the highest effective priority (base `priority` plus its
+  aging bonus; ties break by enqueue order) under a
   lease that expires after `leaseMs` (default 30s). `heartbeat` extends
   a live lease by the same length. An expired lease is reclaimable by
   the next `lease` call — the new grant supersedes the old one, counts
@@ -6556,6 +6557,43 @@ How the pieces behave:
   chain catches edits made without recomputing hashes; the keyed
   chain also stops a full-log rewrite by anyone without the secret.
 
+- **Priority aging (queue fairness).** Each task declares a base
+  `priority` at enqueue (integer, default 0; higher leases first,
+  equal effective priority leases in enqueue order). A waiting task's
+  effective priority rises by one point per
+  `priorityAgingIntervalMs` waited since it became leasable (default
+  60s per point, `0` disables aging), capped at
+  `maxPriorityAgingBonus` (default 10), so a low-priority task
+  cannot be starved forever by newer high-priority work whose gap
+  fits inside the cap. Aging never bypasses the other gates: time
+  in the approval gate and in retry backoff does not age a task
+  (aging starts when it becomes leasable), and an expired lease
+  ages from its expiry while reclaimable. `effectivePriority(id)`
+  reads one task's current effective priority, and
+  `schedulingStats()` reports the leasable count, the longest
+  current wait, and the aged-task / total / max aging bonuses.
+  Priority survives log replay and snapshots; logs written before
+  priority existed read as priority 0. Honest boundaries: this is
+  in-process, logical-clock scheduling, not a distributed fair
+  queue, and a priority gap larger than the aging cap can still
+  starve the lower task — size the cap above the gaps you must
+  bridge.
+
+Worked starvation example — a priority-0 task waits five minutes,
+then leases ahead of a fresh priority-5 task on the FIFO tie-break:
+
+```ts
+let at = 0;
+const queue = new AgentTaskQueue({ now: () => at, priorityAgingIntervalMs: 60_000 });
+queue.enqueue({ id: "low", idempotencyKey: "low", payload: null, priority: 0 });
+at += 5 * 60_000;
+queue.enqueue({ id: "high", idempotencyKey: "high", payload: null, priority: 5 });
+queue.effectivePriority("low"); // 5 (0 + 5 aging points)
+queue.schedulingStats();
+// { leasable: 2, longestWaitMs: 300000, agedTasks: 1, totalAgingBonus: 5, maxAgingBonus: 5 }
+queue.lease("worker-a")?.record.id; // "low" — tie at 5, enqueued first
+```
+
 Worked approval example — a high-value payout pauses, is approved,
 and executes; a second one is rejected and never runs:
 
@@ -6596,6 +6634,8 @@ non-finite values fail closed with named `AgentTaskError` codes):
 | `leaseMs` | `30000` | Lease length; per-lease override via `lease(workerId, { leaseMs })` |
 | `approvalTimeoutMs` | `86400000` | Approval-gate deadline before auto-rejection; per-task override at enqueue |
 | `auditSecret` | — | Keys the approval audit chain with HMAC-SHA256; replaying a keyed log needs the same secret |
+| `priorityAgingIntervalMs` | `60000` | Waiting time per +1 aging point; `0` disables aging |
+| `maxPriorityAgingBonus` | `10` | Cap on the aging bonus added to a task's base `priority` |
 
 Honest boundaries: single-process and storage-agnostic — the queue
 keeps in-memory indexes rebuilt from the log, and two live instances
@@ -6661,8 +6701,9 @@ behaviour.
 
 ## Reproducibility
 
-`npm test` runs 2941 tests covering the happy path, the agent task
-harness (worker leases and heartbeats, idempotent execution, backoff
+`npm test` runs 2953 tests covering the happy path, the agent task
+harness (worker leases and heartbeats, priority aging against
+starvation, idempotent execution, backoff
 retries and dead letters, the human approval gate with its
 hash-chained decision audit, JSONL log replay with half-written-tail
 tolerance, and snapshot-plus-tail recovery), reject→resubmit

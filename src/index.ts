@@ -88,6 +88,7 @@ export type {
   AgentTaskQueueSnapshot,
   AgentTaskQueueStats,
   AgentTaskRecord,
+  AgentTaskSchedulingStats,
   AgentTaskStatus,
   AgentTaskValueTier,
   ApprovalAuditEntry,
