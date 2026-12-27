@@ -121,6 +121,24 @@ export type {
   QuorumSnapshot,
   QuorumSnapshotDiff,
 } from "./quorum.js";
+export {
+  contributorEligibility,
+  contributorReputation,
+  DEFAULT_REPUTATION_WEIGHTS,
+  scoreContributors,
+} from "./reputation.js";
+export type {
+  ContributorEligibility,
+  ContributorEligibilityOptions,
+  ContributorReputation,
+  ContributorReputationCounts,
+  ContributorReputationOptions,
+  ContributorReputationReport,
+  ContributorTier,
+  ReputationReason,
+  ReputationSignalCode,
+  ReputationWeights,
+} from "./reputation.js";
 export { dispatchArbitration } from "./arbitration.js";
 export type {
   ArbitrationDispatchOptions,

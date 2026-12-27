@@ -6448,6 +6448,67 @@ Security scope, the caller-trust model, and what this library does
   anyone without the secret can no longer recompute a valid chain —
   at the price of key management, which stays the caller's problem.
 
+## Contributor reputation
+
+`scoreContributors(tasks)` derives a per-contributor trust score from
+the audit histories the lifecycle already records, so work-allocation
+decisions (how much a contributor may hold at once, how closely their
+submissions need review) read from the same evidence as everything
+else instead of a parallel score table that can drift.
+
+Attribution is the `actor` on each task's `ACCEPT` entry: dispatch
+`ACCEPT` with the contributor's id as the actor to get per-person
+scores. Tasks with no attributable acceptance are counted in
+`unattributedTasks` and never scored. Signals are first-pass vs
+after-rework approval, paid completion, rejections, resubmits, dispute
+rulings (upheld / split / rejected), abandonment, and expiry from
+contributor-held states (`ACCEPTED`/`CAPTURING`); expiry during review
+or payout is reported but never counted against the contributor. Each
+signal adds weighted evidence to a Beta posterior seeded with a
+neutral prior (score 50), so volume moves the score and one task
+cannot mint or destroy a reputation, and evidence decays with a
+configurable half-life (default 180 days) so recent behaviour
+outweighs old behaviour. Every score carries its raw counts and a
+ranked `reasons` breakdown, because a trust decision a moderator
+cannot explain is a trust decision nobody should automate.
+
+```ts
+import {
+  contributorEligibility,
+  scoreContributors,
+} from "@toniadreal/dataquest-task-lifecycle";
+
+const report = scoreContributors(allTasks); // sorted by score desc
+for (const contributor of report.contributors) {
+  const gate = contributorEligibility(contributor);
+  // gate: { tier, canAcceptNewTask, maxConcurrentTasks,
+  //         requiresEnhancedReview, reasons }
+}
+```
+
+Tiers are `trusted` (score >= 75 over at least 3 attributed tasks),
+`standard`, `new` (good score, not enough history yet), `watch`
+(score < 50), and `restricted` (score < 35 with enough history, or a
+severe signal such as abandonment or a denied dispute).
+`contributorEligibility` maps a tier — or `undefined`, for a newcomer
+with no history — to a concurrency cap (trusted 5, standard 3, new
+and watch 1, restricted 0) and an enhanced-review flag. Real output
+for three first-pass paid tasks (alice) and one abandonment (bob),
+decay disabled:
+
+```
+alice: score 87.5 tier trusted confidence 0.75 maxConcurrent 5 enhancedReview false reasons FIRST_PASS_APPROVALx3=6, PAID_COMPLETIONx3=6
+bob: score 22.2 tier restricted confidence 0.56 maxConcurrent 0 enhancedReview true reasons ABANDONMENTx1=5
+unattributed 0/4
+```
+
+Honest boundary: actor strings are caller-declared, not
+authentication, so scores are only as trustworthy as the caller's
+dispatch discipline. There is no submission-quality model and no
+identity verification behind the score — it summarises recorded
+outcomes, nothing more. Duplicate task ids in the input are rejected
+rather than double-counted.
+
 ## Agent task harness
 
 `AgentTaskQueue` is the durable execution layer for agent subtasks, built
