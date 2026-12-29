@@ -158,6 +158,26 @@ export type {
   RequestExtensionInput,
   SubmissionTimeliness,
 } from "./deadlineExtension.js";
+export {
+  DEFAULT_TASK_BIDDING_POLICY,
+  TaskBiddingManager,
+} from "./bidding.js";
+export type {
+  AcceptBidInput,
+  AcceptBidResult,
+  BidAuditEntry,
+  BidAuditType,
+  BidCloseReason,
+  BidShortlist,
+  BidStatus,
+  PlaceBidInput,
+  ShortlistEntry,
+  ShortlistExclusion,
+  ShortlistExclusionReason,
+  ShortlistOptions,
+  TaskBid,
+  TaskBiddingPolicy,
+} from "./bidding.js";
 export { dispatchArbitration } from "./arbitration.js";
 export type {
   ArbitrationDispatchOptions,

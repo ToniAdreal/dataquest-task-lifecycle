@@ -6584,6 +6584,86 @@ notifications (the caller owns webhooks/email), persists nothing by
 itself (export `auditTrail()` / `requests()` to store them), and
 actor strings are caller-declared, not authentication.
 
+## Task bidding and assignment
+
+`TaskBiddingManager` is the comparison surface between `OPEN` and
+`ACCEPT`: instead of first-come-first-served acceptance, contributors
+bid and the requester picks with price, speed, and track record in
+view.
+
+- `placeBid(task, { contributorId, quoteAmount, estimatedDurationMs })`
+  requires an `OPEN` task. The quote is major units with at most two
+  decimal places (stored also as integer minor units), the duration
+  estimate is capped (default 90 days), and the optional message is
+  length-capped (default 500 chars). One active bid per contributor
+  per task: re-bidding updates the existing bid in place (same id,
+  `revision` steps) instead of double-counting, and a per-contributor
+  cap on active bids across tasks (default 5) bounds bid spam —
+  updates never count against it, `withdrawBid` frees room.
+- Every bid expires. The effective `expiresAt` is the caller's
+  `expiresAt`/`ttlMs` (default 7 days) clamped to the task's `OPEN`
+  SLA deadline, so a bid never outlives its task, and bidding at or
+  after the task deadline fails closed (`TASK_EXPIRED`).
+  `expireBids` sweeps due bids with a named reason (`BID_EXPIRED` for
+  the bid's own clock, `TASK_EXPIRED` for the task's); `shortlist`
+  and `acceptBid` sweep first, so an expired bid can never be ranked
+  or accepted. The expiry instant itself already counts as expired.
+- `shortlist(task, { reputations })` ranks active bids by a pinned,
+  recomputable key: reputation score descending (a contributor with
+  no reputation entry ranks at the neutral prior 50, tier `new`),
+  then quote ascending in minor units, estimated duration ascending,
+  `placedAt` ascending, contributor id ascending. Trust outranks
+  price. Unrankable bids are named in `excluded` —
+  `REPUTATION_RESTRICTED`, `BID_EXPIRED`, `TASK_EXPIRED`,
+  `BID_NOT_ACTIVE` — never silently dropped.
+- `acceptBid(task, bidId, { requesterId })` assigns atomically: the
+  lifecycle `ACCEPT` dispatch (winner as actor, bid quote as
+  `quotedAmount`) runs first, so a role-policy refusal leaves every
+  bid untouched; then the winner becomes `accepted` and every other
+  active bid becomes `rejected` (`not-selected`), each named in the
+  result. A second acceptance fails closed because the task is no
+  longer `OPEN`. The requester cannot accept their own bid, and a
+  `restricted`-tier winner is refused when reputation data is
+  supplied. Every placement, update, withdrawal, expiry, acceptance,
+  and rejection lands in an append-only audit trail.
+
+```ts
+import {
+  scoreContributors,
+  TaskBiddingManager,
+} from "@toniadreal/dataquest-task-lifecycle";
+
+const mgr = new TaskBiddingManager();
+mgr.placeBid(task, {
+  contributorId: "alice",
+  quoteAmount: 120,
+  estimatedDurationMs: 2 * 24 * 3600_000,
+});
+const { ranked, excluded } = mgr.shortlist(task, {
+  reputations: scoreContributors(allTasks).contributors,
+});
+mgr.acceptBid(task, ranked[0].bid.id, { requesterId: "researcher" });
+// task is now ACCEPTED, quoted at the winning bid
+```
+
+Real output for alice bidding 120 then revising to 115, bob bidding
+110, reputations alice 90 / bob 70:
+
+```
+shortlist: #1 alice quote=115 rep=90 rev=2 | #2 bob quote=110 rep=70 rev=1
+accepted: alice state: ACCEPTED rejected: bid-task-1-2
+audit: BID_PLACED BID_PLACED BID_UPDATED BID_REJECTED BID_ACCEPTED
+```
+
+Honest boundary: single-process state machine. A bid quote is an
+offer recorded for comparison, not a payment commitment or escrow
+deposit — settlement still runs through the lifecycle payout path.
+It sends no notifications, persists nothing by itself (export
+`bids()` / `auditTrail()`), and actor strings are caller-declared,
+not authentication. Reputation is caller-supplied; with none, every
+bidder ranks at the neutral prior and nobody is excluded on
+reputation grounds.
+
 ## Agent task harness
 
 `AgentTaskQueue` is the durable execution layer for agent subtasks, built
