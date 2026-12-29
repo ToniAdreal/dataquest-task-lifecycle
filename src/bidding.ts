@@ -35,9 +35,18 @@
  *   quote ascending in integer minor units, estimated duration
  *   ascending, `placedAt` ascending, contributor id ascending.
  *   Trust outranks price: a cheaper bid from a weaker record does
- *   not jump a stronger one. Bids that cannot be ranked are returned
- *   in `excluded` with a named reason instead of silently vanishing —
+ *   not jump a stronger one. When the caller also supplies skill
+ *   matches (`skillMatches`, from `matchContributors` in
+ *   `skillMatching.ts`), the match score sits FIRST in the sort key —
+ *   match score descending, then quote, duration, `placedAt`,
+ *   contributor id — and reputation is not a separate key, because
+ *   it is already inside the match score at its pinned weight;
+ *   counting it again would double-weight track record against fit.
+ *   Bids that cannot be ranked are returned in `excluded` with a
+ *   named reason instead of silently vanishing —
  *   `REPUTATION_RESTRICTED` for a `restricted`-tier contributor,
+ *   `MISSING_REQUIRED_SKILL` for a skill-match hard exclusion,
+ *   `SKILL_MATCH_MISSING` for a bidder with no supplied match,
  *   `BID_EXPIRED` / `TASK_EXPIRED` for swept bids, `BID_NOT_ACTIVE`
  *   for withdrawn/rejected/accepted ones.
  * - `acceptBid` — the requester accepts one bid and the assignment
@@ -68,6 +77,7 @@
  */
 
 import type { ContributorReputation, ContributorTier } from "./reputation.js";
+import type { SkillMatchResult } from "./skillMatching.js";
 import {
   fromMinorUnits,
   MAX_ACTOR_LENGTH,
@@ -207,10 +217,19 @@ export interface ShortlistEntry {
   reputationTier: ContributorTier;
   /** False when the contributor had no reputation entry (newcomer). */
   reputationKnown: boolean;
+  /**
+   * Skill match score; present only when `skillMatches` was supplied.
+   * In that mode it is the first sort key (see `shortlist`).
+   */
+  matchScore?: number;
+  /** Skill component of `matchScore`; present with `matchScore`. */
+  skillScore?: number;
 }
 
 export type ShortlistExclusionReason =
   | "REPUTATION_RESTRICTED"
+  | "MISSING_REQUIRED_SKILL"
+  | "SKILL_MATCH_MISSING"
   | "BID_EXPIRED"
   | "TASK_EXPIRED"
   | "BID_NOT_ACTIVE";
@@ -219,6 +238,8 @@ export interface ShortlistExclusion {
   bidId: string;
   contributorId: string;
   reason: ShortlistExclusionReason;
+  /** Extra naming for skill exclusions (the missing skill ids). */
+  detail?: string;
 }
 
 export interface BidShortlist {
@@ -230,6 +251,13 @@ export interface BidShortlist {
 export interface ShortlistOptions {
   now?: Date | string;
   reputations?: readonly ContributorReputation[];
+  /**
+   * Skill match results (e.g. from `matchContributors`), matched by
+   * contributor id. When supplied, match score is the first sort key
+   * and ineligible or unmatched bidders are excluded by name. When
+   * omitted, ranking is reputation-first exactly as before.
+   */
+  skillMatches?: readonly SkillMatchResult[];
   /** Keep at most this many ranked entries. Default: all. */
   limit?: number;
 }
@@ -329,6 +357,50 @@ function reputationByContributor(
       throw new Error(
         `invalid ${label}: each reputation needs a contributorId and a ` +
           "finite score",
+      );
+    }
+    byId.set(entry.contributorId, entry);
+  }
+  return byId;
+}
+
+function skillMatchByContributor(
+  skillMatches: readonly SkillMatchResult[] | undefined,
+): Map<string, SkillMatchResult> | undefined {
+  if (skillMatches === undefined) return undefined;
+  if (!Array.isArray(skillMatches)) {
+    throw new Error("invalid shortlist: skillMatches must be an array");
+  }
+  const byId = new Map<string, SkillMatchResult>();
+  for (const entry of skillMatches) {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      typeof entry.contributorId !== "string" ||
+      typeof entry.eligible !== "boolean" ||
+      !Array.isArray(entry.exclusions)
+    ) {
+      throw new Error(
+        "invalid shortlist: each skill match needs a contributorId, " +
+          "an eligible flag, and exclusions",
+      );
+    }
+    if (byId.has(entry.contributorId)) {
+      throw new Error(
+        `invalid shortlist: duplicate skill match for contributor ` +
+          `"${entry.contributorId}"`,
+      );
+    }
+    if (
+      entry.eligible &&
+      (typeof entry.matchScore !== "number" ||
+        !Number.isFinite(entry.matchScore) ||
+        typeof entry.skillScore !== "number" ||
+        !Number.isFinite(entry.skillScore))
+    ) {
+      throw new Error(
+        `invalid shortlist: eligible skill match for ` +
+          `"${entry.contributorId}" must carry finite match/skill scores`,
       );
     }
     byId.set(entry.contributorId, entry);
@@ -570,10 +642,14 @@ export class TaskBiddingManager {
   }
 
   /**
-   * Rank the task's active bids by the pinned sort key (reputation
-   * score desc, quote minor units asc, estimated duration asc,
-   * placedAt asc, contributor id asc). Due bids are swept first;
-   * everything unrankable is named in `excluded`.
+   * Rank the task's active bids by the pinned sort key. Default:
+   * reputation score desc, quote minor units asc, estimated duration
+   * asc, placedAt asc, contributor id asc. With `skillMatches`
+   * supplied, match score desc replaces reputation as the first key
+   * (reputation is already inside the match score), followed by the
+   * same quote/duration/placedAt/id keys; skill-ineligible and
+   * unmatched bidders are excluded by name. Due bids are swept
+   * first; everything unrankable is named in `excluded`.
    */
   shortlist(task: TaskLifecycle, opts?: ShortlistOptions): BidShortlist {
     assertTask(task, "shortlist");
@@ -589,6 +665,7 @@ export class TaskBiddingManager {
     }
     const nowMs = resolveTime(opts?.now, "shortlist now");
     const reputations = reputationByContributor(opts?.reputations, "shortlist");
+    const skillMatches = skillMatchByContributor(opts?.skillMatches);
     this._sweepTask(task, nowMs);
 
     const ranked: ShortlistEntry[] = [];
@@ -615,17 +692,50 @@ export class TaskBiddingManager {
         });
         continue;
       }
-      ranked.push({
+      const entry: ShortlistEntry = {
         rank: 0,
         bid: Object.freeze({ ...bid }),
         reputationScore: reputation?.score ?? 50,
         reputationTier: reputation?.tier ?? "new",
         reputationKnown: reputation !== undefined,
-      });
+      };
+      if (skillMatches !== undefined) {
+        const match = skillMatches.get(bid.contributorId);
+        if (match === undefined) {
+          excluded.push({
+            bidId: bid.id,
+            contributorId: bid.contributorId,
+            reason: "SKILL_MATCH_MISSING",
+            detail: "no skill match supplied for this bidder",
+          });
+          continue;
+        }
+        if (!match.eligible) {
+          excluded.push({
+            bidId: bid.id,
+            contributorId: bid.contributorId,
+            reason: "MISSING_REQUIRED_SKILL",
+            detail:
+              "missing required skill(s): " +
+              match.exclusions.map((exclusion) => exclusion.skill).join(", "),
+          });
+          continue;
+        }
+        entry.matchScore = match.matchScore!;
+        entry.skillScore = match.skillScore!;
+      }
+      ranked.push(entry);
     }
-    ranked.sort(
-      (a, b) =>
-        b.reputationScore - a.reputationScore ||
+    ranked.sort((a, b) => {
+      // Match score, when supplied, is the first key and reputation
+      // drops out (already inside the match score); otherwise the
+      // original reputation-first key applies unchanged.
+      const primary =
+        skillMatches !== undefined
+          ? b.matchScore! - a.matchScore!
+          : b.reputationScore - a.reputationScore;
+      return (
+        primary ||
         a.bid.quoteMinorUnits - b.bid.quoteMinorUnits ||
         a.bid.estimatedDurationMs - b.bid.estimatedDurationMs ||
         Date.parse(a.bid.placedAt) - Date.parse(b.bid.placedAt) ||
@@ -633,8 +743,9 @@ export class TaskBiddingManager {
           ? -1
           : a.bid.contributorId > b.bid.contributorId
             ? 1
-            : 0),
-    );
+            : 0)
+      );
+    });
     const limited =
       opts?.limit === undefined ? ranked : ranked.slice(0, opts.limit);
     limited.forEach((entry, index) => {

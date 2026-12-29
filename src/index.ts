@@ -178,6 +178,31 @@ export type {
   TaskBid,
   TaskBiddingPolicy,
 } from "./bidding.js";
+export {
+  buildSkillProfiles,
+  matchContributor,
+  matchContributors,
+  MAX_SKILL_ID_LENGTH,
+  NEUTRAL_REPUTATION_SCORE,
+  NEUTRAL_SKILL_SCORE,
+  SKILL_MATCH_WEIGHTS,
+  SKILL_VERIFICATION_SOURCE,
+  SkillTaxonomy,
+} from "./skillMatching.js";
+export type {
+  ClaimedSkillProfile,
+  ContributorSkillEntry,
+  ContributorSkillProfile,
+  SkillMatchEntry,
+  SkillMatchExclusion,
+  SkillMatchRanking,
+  SkillMatchReason,
+  SkillMatchReasonCode,
+  SkillMatchResult,
+  SkillRequirement,
+  SkillVerificationSource,
+  TaskSkillTags,
+} from "./skillMatching.js";
 export { dispatchArbitration } from "./arbitration.js";
 export type {
   ArbitrationDispatchOptions,

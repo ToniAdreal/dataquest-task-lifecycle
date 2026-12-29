@@ -6615,7 +6615,9 @@ view.
   `placedAt` ascending, contributor id ascending. Trust outranks
   price. Unrankable bids are named in `excluded` —
   `REPUTATION_RESTRICTED`, `BID_EXPIRED`, `TASK_EXPIRED`,
-  `BID_NOT_ACTIVE` — never silently dropped.
+  `BID_NOT_ACTIVE` — never silently dropped. Supplying
+  `skillMatches` (see "Skill-based matching") puts match score first
+  in the key instead of reputation.
 - `acceptBid(task, bidId, { requesterId })` assigns atomically: the
   lifecycle `ACCEPT` dispatch (winner as actor, bid quote as
   `quotedAmount`) runs first, so a role-policy refusal leaves every
@@ -6663,6 +6665,104 @@ It sends no notifications, persists nothing by itself (export
 not authentication. Reputation is caller-supplied; with none, every
 bidder ranks at the neutral prior and nobody is excluded on
 reputation grounds.
+
+## Skill-based matching
+
+`SkillTaxonomy` + `buildSkillProfiles` + `matchContributors` answer
+the question reputation and bidding cannot: can this contributor do
+*this* task, and can the score be explained factor by factor?
+
+- The taxonomy is a controlled vocabulary injected by the caller.
+  Any skill outside it — in a claim, a requirement, or a task tag —
+  fails closed with a named `UNKNOWN_SKILL` error. Proficiency is an
+  integer 1–5 everywhere; anything else is rejected.
+- Claimed and verified levels are stored separately on every profile
+  entry, never merged. The verified level is derived from this
+  engine's own task history by a recomputable rule: a task counts
+  when it carries the skill tag (caller-supplied via `taskSkillTags`),
+  its `ACCEPT` actor is the contributor, and its history contains an
+  approval (`APPROVE` / `ARBITRATE_APPROVE`);
+  `verifiedLevel = min(5, approved tagged task count)`, with the
+  contributing task ids listed and the verification source named
+  (`task-history:approved-tagged-tasks`, or `none`). When verified
+  evidence exists it overrides the claim for matching, including
+  downward — evidence outranks assertion. The claim is used only
+  when there is no verified evidence for that skill.
+- A required skill that is neither claimed nor verified is a hard
+  exclusion named `MISSING_REQUIRED_SKILL`; no reputation compensates
+  for it. A present skill below the required level is scored, not
+  excluded: per required skill,
+  `clamp(80 + 10 * min(surplus, 2) - 20 * gap, 0, 100)` (meeting the
+  requirement scores 80, each level above adds 10 up to +20, each
+  level below subtracts 20), averaged into `skillScore` (neutral 50
+  when a task requires no skills). The combined score uses pinned,
+  non-tunable weights so scores stay comparable:
+  `matchScore = 0.7 * skillScore + 0.3 * reputationScore`, with the
+  neutral prior 50 for a contributor with no reputation entry. Every
+  factor appears in `reasons` with its weighted `contribution`, and
+  the contributions sum to `matchScore`.
+- Composition with bidding: pass the results to
+  `TaskBiddingManager.shortlist` as `skillMatches` and the match
+  score sits first in the sort key (match score descending, then
+  quote, duration, `placedAt`, contributor id). Reputation is not a
+  separate key in that mode because it is already inside the match
+  score at weight 0.3. Skill-ineligible bidders are excluded as
+  `MISSING_REQUIRED_SKILL`, bidders with no supplied match as
+  `SKILL_MATCH_MISSING`. Without `skillMatches`, the original
+  reputation-first key is unchanged.
+
+```ts
+import {
+  buildSkillProfiles,
+  matchContributors,
+  scoreContributors,
+  SkillTaxonomy,
+} from "@toniadreal/dataquest-task-lifecycle";
+
+const taxonomy = new SkillTaxonomy(["python", "sql", "annotation"]);
+const profiles = buildSkillProfiles(
+  taxonomy,
+  [{ contributorId: "alice", claimed: { python: 5, sql: 3 } }],
+  allTasks,
+  { "task-1": ["python"], "task-2": ["python"] },
+);
+const ranking = matchContributors(
+  taxonomy,
+  profiles,
+  [
+    { skill: "python", requiredLevel: 3 },
+    { skill: "sql", requiredLevel: 3 },
+  ],
+  scoreContributors(allTasks).contributors,
+);
+// ranking.ranked / ranking.excluded, each with reasons[];
+// feed [...ranking.ranked, ...ranking.excluded] to
+// mgr.shortlist(task, { reputations, skillMatches }) to rank bids.
+```
+
+Real output for alice (claimed python 5 / sql 3, two approved
+python-tagged tasks so verified python 2, reputation 90), bob
+(claimed python 4 / sql 4, no verified evidence, reputation 70), and
+carol (no python at all, reputation 99), requiring python 3 and
+sql 3:
+
+```
+#1 bob match=84.0 skill=90.0 rep=70 reasons=SKILL_LEVEL:31.5 SKILL_LEVEL:31.5 REPUTATION:21.0
+#2 alice match=76.0 skill=70.0 rep=90 reasons=SKILL_LEVEL:21.0 SKILL_LEVEL:28.0 REPUTATION:27.0
+excluded carol: MISSING_REQUIRED_SKILL python
+```
+
+Alice's claimed python 5 does not save her: her verified level 2 is
+what gets scored against the required 3 (gap 1, per-skill 60), so
+bob's unverified-but-consistent claim outranks her stronger record.
+
+Honest boundary: derived verification is based only on this engine's
+task history — approved tasks carrying caller-supplied skill tags.
+It is not external skill certification, not a test, and not identity
+verification. A tag is only as honest as the caller who attached it,
+and an approval proves the work was accepted, not that the skill was
+exercised at any particular depth. Actor strings are caller-declared,
+not authentication.
 
 ## Agent task harness
 
