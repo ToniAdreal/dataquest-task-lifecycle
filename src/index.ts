@@ -139,6 +139,25 @@ export type {
   ReputationSignalCode,
   ReputationWeights,
 } from "./reputation.js";
+export {
+  DeadlineExtensionManager,
+  DEFAULT_DEADLINE_EXTENSION_POLICY,
+  evaluateDeadline,
+} from "./deadlineExtension.js";
+export type {
+  DecideExtensionInput,
+  DeadlineAssessment,
+  DeadlineExtensionPolicy,
+  DeadlineStatus,
+  ExtensionAuditEntry,
+  ExtensionAuditType,
+  ExtensionReasonCode,
+  ExtensionReputationSignal,
+  ExtensionRequest,
+  ExtensionRequestStatus,
+  RequestExtensionInput,
+  SubmissionTimeliness,
+} from "./deadlineExtension.js";
 export { dispatchArbitration } from "./arbitration.js";
 export type {
   ArbitrationDispatchOptions,

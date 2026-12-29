@@ -6509,6 +6509,81 @@ identity verification behind the score — it summarises recorded
 outcomes, nothing more. Duplicate task ids in the input are rejected
 rather than double-counted.
 
+## Deadline extensions and grace period
+
+`DeadlineExtensionManager` models the marketplace operations loop
+between an SLA deadline and `EXPIRE`: a contributor who can see they
+will miss a deadline asks for more time, the requester approves or
+rejects, and a grace window names slightly-late submissions instead
+of silently expiring them.
+
+- `requestExtension(task, { contributor, reasonCode, requestedMs })`
+  is contributor-initiated with a closed reason-code set (`ILLNESS`,
+  `EQUIPMENT`, `DATA_ACCESS`, `SCOPE_CLARIFICATION`,
+  `DEPENDENCY_DELAY`, `OTHER`). It fails closed on a state the
+  contributor does not hold, no deadline to extend, a contributor who
+  is not the task's recorded `ACCEPT` actor, a second pending request
+  for the same task, and any ask over the per-request cap (default
+  72h) or the cumulative per-task cap (default 7 days, approved total
+  plus the new ask) — over-cap asks never enter the queue.
+- `approveExtension` moves the task's SLA deadline for the request's
+  state by exactly the requested amount. The contributor cannot
+  decide their own request, and approval fails closed if the task has
+  left the state the request was made in or the deadline moved since
+  the request. `rejectExtension` leaves the original deadline
+  untouched. Both decisions land in an append-only audit trail.
+- While a request is pending, expiry is suspended:
+  `assessDeadline(task, now)` reports `pending-extension` with
+  `shouldExpire: false` even past the grace window, because expiring
+  work whose extension is still being decided punishes the
+  contributor for the requester's latency. Rejection ends the
+  suspension immediately; the original deadline plus grace applies
+  again on the next assessment.
+- The grace window (default 24h, zero disables it) is half-open,
+  `[deadline, deadline + grace)`: a submission inside it is named
+  `late-but-accepted` by `classifySubmission`, and at the grace end
+  the task is `overdue` with `shouldExpire: true`. The boundary
+  mirrors `isOverdue`, where the deadline instant itself already
+  counts as overdue. A request may still be made inside grace, but
+  not at or after the grace end — an extension cannot resurrect an
+  expirable task.
+- `reputationSignal(contributor)` returns request counts, the
+  approved total, and a light frequency penalty (first approved
+  extension free by default, 0.5 points per extra). Approved
+  extensions are agreed schedule changes, never violations
+  (`approvedIsViolation: false`).
+
+```ts
+import {
+  DeadlineExtensionManager,
+} from "@toniadreal/dataquest-task-lifecycle";
+
+const mgr = new DeadlineExtensionManager();
+const req = mgr.requestExtension(task, {
+  contributor: "alice",
+  reasonCode: "DATA_ACCESS",
+  requestedMs: 24 * 3600_000,
+});
+mgr.approveExtension(task, req.id, { decidedBy: "researcher" });
+// watchdog: if (mgr.assessDeadline(task).shouldExpire) task.dispatch("EXPIRE", ...)
+```
+
+Real output for a 2026-06-03 deadline, a one-day request, and a
+watchdog check on 2026-06-10 while the request still pends:
+
+```
+pending past grace: {"taskId":"task-1","state":"CAPTURING","status":"pending-extension","lateButAccepted":true,"shouldExpire":false,"deadline":"2026-06-03T00:00:00.000Z","graceEndsAt":"2026-06-04T00:00:00.000Z","pendingRequestId":"ext-task-1-1"}
+deadline now: 2026-06-04T00:00:00.000Z
+classify in grace: late-but-accepted
+signal: {"contributor":"alice","requests":1,"approved":1,"rejected":0,"pending":0,"totalApprovedMs":86400000,"penaltyPoints":0,"approvedIsViolation":false}
+audit: 1:EXTENSION_REQUESTED 2:EXTENSION_APPROVED
+```
+
+Honest boundary: single-process state machine. It sends no
+notifications (the caller owns webhooks/email), persists nothing by
+itself (export `auditTrail()` / `requests()` to store them), and
+actor strings are caller-declared, not authentication.
+
 ## Agent task harness
 
 `AgentTaskQueue` is the durable execution layer for agent subtasks, built
