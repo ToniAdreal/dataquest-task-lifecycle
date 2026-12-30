@@ -203,6 +203,22 @@ export type {
   SkillVerificationSource,
   TaskSkillTags,
 } from "./skillMatching.js";
+export { MilestonePlan } from "./milestones.js";
+export type {
+  Milestone,
+  MilestoneActionInput,
+  MilestoneAuditEntry,
+  MilestoneAuditType,
+  MilestoneDisputeOutcome,
+  MilestoneMode,
+  MilestonePlanInput,
+  MilestoneReputationSignal,
+  MilestoneReputationSignalCode,
+  MilestoneSettlementRow,
+  MilestoneSettlementSummary,
+  MilestoneSpec,
+  MilestoneStatus,
+} from "./milestones.js";
 export { dispatchArbitration } from "./arbitration.js";
 export type {
   ArbitrationDispatchOptions,

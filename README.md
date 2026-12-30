@@ -6764,6 +6764,76 @@ and an approval proves the work was accepted, not that the skill was
 exercised at any particular depth. Actor strings are caller-declared,
 not authentication.
 
+## Milestone-based delivery
+
+`MilestonePlan` splits a task into funded stages instead of one
+all-or-nothing submission and payout. It sits next to a real
+`TaskLifecycle` (typically after `TaskBiddingManager.acceptBid`
+picks the contributor and quote):
+
+- Milestone amounts are positive integer minor units and must sum
+  to the task total *exactly*; a mismatch fails closed at
+  construction (`MILESTONE_SUM_MISMATCH`), as do duplicate ids and
+  empty plans. Mode is pinned at construction: `sequential`
+  (default) requires every earlier milestone to be terminal
+  (`released` or `refunded`) before the next may be submitted
+  (`MILESTONE_DEPENDENCY_UNMET` names the blocker); `parallel`
+  allows any order.
+- Each milestone runs `pending -> submitted -> accepted ->
+  released`, with `requestChanges` looping a submission back to
+  `pending` (counted in `resubmissions`). Only the named
+  contributor submits; only the named requester accepts, requests
+  changes, or releases. Illegal moves fail with
+  `ILLEGAL_MILESTONE_TRANSITION` naming the current status.
+- A dispute (either party, from `submitted` or `accepted`) freezes
+  only its own milestone: siblings keep their full lifecycle and
+  can be released while one milestone is disputed in parallel
+  mode. Resolution is by a third-party arbiter with a named
+  outcome: `release`, `refund`, or `resubmit`.
+- `settlementSummary()` gives one row per milestone plus totals
+  with `released + refunded + locked === total` and a
+  `reconciles` flag. Reputation signals are counted **per
+  milestone**, not per task (`MILESTONE_RELEASED`,
+  `MILESTONE_DISPUTE_REFUNDED`, `MILESTONE_CHANGES_REQUESTED`), so
+  a five-milestone task contributes up to five signals to
+  `reputationSignals()`; per-task weighting is the caller's job.
+  Every step lands in an append-only `auditTrail()`.
+
+```ts
+import { MilestonePlan } from "@toniadreal/dataquest-task-lifecycle";
+
+const plan = new MilestonePlan({
+  taskId: "task-1",
+  requesterId: "researcher",
+  contributorId: "alice",
+  totalMinor: 10000,
+  mode: "parallel",
+  milestones: [
+    { id: "m1", title: "Collect", amountMinor: 4000 },
+    { id: "m2", title: "Clean", amountMinor: 3500 },
+    { id: "m3", title: "Report", amountMinor: 2500 },
+  ],
+});
+plan.submit("m1", { actor: "alice" });
+plan.dispute("m1", { actor: "researcher", reason: "wrong schema" });
+// m2 and m3 still submit, accept, and release while m1 is disputed.
+```
+
+Real output for that plan after m2/m3 release, then an arbiter
+refunds m1:
+
+```
+released=6000 refunded=0 locked=4000 reconciles=true complete=false
+after ruling: released=6000 refunded=4000 locked=0 complete=true
+m2:MILESTONE_RELEASED m3:MILESTONE_RELEASED m1:MILESTONE_DISPUTE_REFUNDED
+```
+
+Honest boundary: this is a single-process state machine. Release
+and refund are bookkeeping events, not real payouts; no escrow
+account is debited and settlement still runs through the lifecycle
+payout path. Actor strings are caller-declared, not
+authentication.
+
 ## Agent task harness
 
 `AgentTaskQueue` is the durable execution layer for agent subtasks, built
