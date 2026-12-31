@@ -336,3 +336,27 @@ export type {
   TransitionEdge,
   UnknownPayoutAgingEntry,
 } from "./taskLifecycle.js";
+export {
+  contentHashOf,
+  DEFAULT_ORIGINALITY_POLICY,
+  jaccardSimilarity,
+  minHashEstimate,
+  minHashSignature,
+  normalizeSubmissionText,
+  OriginalityError,
+  resolveOriginalityPolicy,
+  shinglesOf,
+  SubmissionOriginalityIndex,
+  submissionWords,
+} from "./originality.js";
+export type {
+  OriginalityAuditEntry,
+  OriginalityMatch,
+  OriginalityPolicy,
+  OriginalityRelationship,
+  OriginalityReport,
+  OriginalityVerdict,
+  RegisteredSubmission,
+  ResolvedOriginalityPolicy,
+  SubmissionInput,
+} from "./originality.js";

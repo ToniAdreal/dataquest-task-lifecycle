@@ -6834,6 +6834,54 @@ account is debited and settlement still runs through the lifecycle
 payout path. Actor strings are caller-declared, not
 authentication.
 
+## Submission originality and duplicate detection
+
+`SubmissionOriginalityIndex` screens submissions before acceptance,
+where the cheapest marketplace fraud is submitting someone else's
+work or the same work twice:
+
+- Text is normalized first (Unicode NFKC, case folding,
+  punctuation/whitespace collapsing), so respelling cannot launder
+  a copy. Exact duplicates match on the SHA-256 of the normalized
+  text; near duplicates score exact Jaccard similarity over word
+  shingles (default 5-grams, unigram fallback for short answers),
+  with a deterministic MinHash signature whose agreement rate
+  estimates the same similarity for cheap pre-screening. The
+  estimate is reported next to the exact score, never instead of it.
+- Verdicts are relationship-aware: `original`, `review` (similarity
+  in the review band, default >= 0.5), or `duplicate` (default
+  >= 0.8). A contributor revising their own submission on the same
+  task is a `self_revision` and never convicts; recycling the same
+  work across tasks is `recycled`; matching a different contributor
+  is `cross_contributor_copy`. Every report names the best match,
+  the shared-shingle count, and explainable reasons; every check
+  lands in an append-only `auditTrail()` with `stats()` counters.
+
+```ts
+import { SubmissionOriginalityIndex } from "@toniadreal/dataquest-task-lifecycle";
+
+const index = new SubmissionOriginalityIndex();
+index.register({ submissionId: "s1", taskId: "t1", contributorId: "alice", text });
+const report = index.check({
+  submissionId: "s2", taskId: "t1", contributorId: "bob",
+  text: text.replace("quick brown fox", "quick red fox"),
+});
+```
+
+Real output for that near-copy:
+
+```
+duplicate cross_contributor_copy 0.829 0.828 29
+similarity 0.829 to s1 (29 shared shingles) | matched submission belongs to a different contributor (alice)
+```
+
+Honest boundary: this is lexical similarity over caller-supplied
+text in a single process. It does not detect LLM paraphrase,
+translation, or image/audio copies, and a high score is evidence
+for human review, not proof of intent — templated tasks can
+legitimately overlap, which is why the review band exists.
+Contributor and task ids are caller-declared, not authentication.
+
 ## Agent task harness
 
 `AgentTaskQueue` is the durable execution layer for agent subtasks, built
