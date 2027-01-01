@@ -6945,6 +6945,56 @@ downweight formula are sample policy, not an annotation standard.
 Ids are caller-declared, not authentication, and state is
 in-process.
 
+## Contributor tax reporting
+
+`ContributorTaxReporting` is the year-end surface for contributor
+payouts: who crossed the reporting threshold, whose tax form is
+missing or expired, and what changed after a report was issued.
+
+- Every payout is recorded once under a caller payout id;
+  re-recording the id is a named `PAYOUT_CONFLICT`, never a silent
+  double count. Amounts are signed minor units (negative is a
+  reversal/clawback of its category). Reimbursements are tracked
+  but excluded from the reportable net.
+- The annual summary is per contributor, UTC tax year, and
+  currency (no FX conversion is invented): gross, reversals, net
+  reportable, a 12-month breakdown, and the date the running net
+  first crossed the threshold (default 60000 minor units). A
+  contributor who crossed and later dropped back below through a
+  reversal is named `dropped_below_threshold`, not quietly
+  unreportable.
+- Tax profiles (W-9 / W-8BEN / W-8BEN-E) store only the TIN's
+  last four digits; a full TIN is rejected. Missing profile,
+  missing TIN, an expired W-8, or a backup-withholding (B-) notice
+  each name a withholding reason, and the summary estimates backup
+  withholding at the policy rate (default 24%).
+- Issuing a report freezes a versioned snapshot. Payouts recorded
+  afterwards surface as `pendingCorrectionMinor`; issuing again
+  creates a corrected version that supersedes the previous one and
+  names the delta. `annualCsv(year)` exports the year's summaries
+  for the filing pipeline.
+
+```ts
+import { ContributorTaxReporting } from "@toniadreal/dataquest-task-lifecycle";
+
+const tax = new ContributorTaxReporting();
+tax.recordProfile({ contributorId: "alice", legalName: "Alice Example",
+  formType: "W-9", tinLast4: "6789", country: "US",
+  certifiedAt: "2026-01-15T00:00:00.000Z" });
+tax.recordPayout({ payoutId: "p1", contributorId: "alice",
+  category: "task_payout", amountMinor: 80_000, currency: "USD",
+  paidAt: "2026-03-01T00:00:00.000Z" });
+tax.summary("alice", 2026, "USD");
+// status "reportable", netReportableMinor 80000,
+// thresholdCrossedAt "2026-03-01T00:00:00.000Z"
+const v1 = tax.issueReport("alice", 2026, "USD", "2027-01-15T00:00:00.000Z");
+```
+
+Honest boundary: the threshold, withholding rate, and form
+validity are sample policy defaults mirroring common US practice,
+not tax advice and not a filing. Ids are caller-declared, not
+authentication, and state is in-process.
+
 ## Agent task harness
 
 `AgentTaskQueue` is the durable execution layer for agent subtasks, built

@@ -387,3 +387,25 @@ export type {
   ResolvedAnnotationConsensusPolicy,
   TaskConsensus,
 } from "./annotationConsensus.js";
+export {
+  ContributorTaxReporting,
+  DEFAULT_TAX_REPORTING_POLICY,
+  TaxReportingError,
+} from "./taxReporting.js";
+export type {
+  ContributorTaxSummary,
+  IssuedTaxReport,
+  PayoutCategory,
+  RecordPayoutInput,
+  ResolvedTaxReportingPolicy,
+  TaxAuditEntry,
+  TaxAuditType,
+  TaxFormType,
+  TaxMonthBreakdown,
+  TaxProfileAssessment,
+  TaxProfileInput,
+  TaxReportStatus,
+  TaxReportingErrorCode,
+  TaxReportingPolicy,
+  WithholdingReasonCode,
+} from "./taxReporting.js";

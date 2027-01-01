@@ -109,10 +109,13 @@ describe("isOverdue fails fast on an invalid now (#1334)", () => {
     // triggers the `new Date()` default, so it cannot throw — the
     // guard only ever sees a real Date. Pin the behaviour instead:
     // past deadline is overdue, future deadline is not, both against
-    // the real clock (2026-11-22 at authoring time, well past
-    // 2026-03-02 and well before 2027-01-01).
+    // the real clock. The future deadline is relative to now so the
+    // test cannot expire as the calendar advances.
     const past = openTask("undefined-now-past", DEADLINE);
-    const future = openTask("undefined-now-future", "2027-01-01T09:00:00.000Z");
+    const future = openTask(
+      "undefined-now-future",
+      new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    );
     assert.equal(isOverdue(past, undefined), true);
     assert.equal(isOverdue(future, undefined), false);
   });
