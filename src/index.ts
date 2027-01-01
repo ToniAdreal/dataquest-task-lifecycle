@@ -360,3 +360,30 @@ export type {
   ResolvedOriginalityPolicy,
   SubmissionInput,
 } from "./originality.js";
+export {
+  AnnotationConsensus,
+  AnnotationConsensusError,
+  cohensKappa,
+  DEFAULT_ANNOTATION_CONSENSUS_POLICY,
+  fleissKappa,
+  interpretKappa,
+} from "./annotationConsensus.js";
+export type {
+  Adjudication,
+  AdjudicationQueueEntry,
+  AnnotationAuditEntry,
+  AnnotationConsensusErrorCode,
+  AnnotationConsensusPolicy,
+  AnnotationConsensusStats,
+  AnnotatorStats,
+  CalibrationStatus,
+  ConsensusReasonCode,
+  ConsensusStatus,
+  ContributorCalibration,
+  KappaInterpretation,
+  KappaResult,
+  KappaStatus,
+  LabelTally,
+  ResolvedAnnotationConsensusPolicy,
+  TaskConsensus,
+} from "./annotationConsensus.js";

@@ -6882,6 +6882,69 @@ for human review, not proof of intent — templated tasks can
 legitimately overlap, which is why the review band exists.
 Contributor and task ids are caller-declared, not authentication.
 
+## Annotation consensus and inter-rater agreement
+
+`AnnotationConsensus` is the quality surface for tasks labeled by
+several contributors, where a silent majority vote would hide ties,
+weak pluralities, and raters who cannot pass known-answer tasks:
+
+- Consensus is recomputed from the ratings, weighted by rater
+  calibration. The leading label decides only at or above the
+  strength threshold (default 0.6 of the weighted vote); a tie for
+  first place is named `TIE` and a weak plurality `LOW_CONSENSUS`,
+  and both route to an adjudication queue instead of an arbitrary
+  pick. Too few ratings is `INSUFFICIENT_RATINGS` and decides
+  nothing.
+- Agreement is measured, not assumed: Cohen's kappa for a pair of
+  raters (`pairwiseAgreement`, or the pure `cohensKappa`) and
+  Fleiss' kappa across raters (`overallAgreement` / `fleissKappa`),
+  with Landis and Koch interpretation bands. Below the sample
+  minimum (default 5) the result is `INSUFFICIENT_RATINGS` with
+  `kappa: null` — no number is fabricated from two data points.
+  Gold tasks are excluded from agreement statistics.
+- Gold tasks carry a known expected label and calibrate their
+  raters. With at least 5 gold attempts, accuracy below 0.8
+  downweights a rater's labels (weight = accuracy, floored at
+  0.25), the downweight is named in every consensus it touches,
+  and `calibration(id).reputationSignal` exposes it as a named
+  signal for contributor reputation. Too few gold attempts is
+  `GOLD_CALIBRATION_PENDING` at full weight, not silent trust.
+- An adjudicator who did not rate the task resolves queued tasks
+  with a final label; the task closes to new ratings and each
+  rater's `agreementWithFinal` statistics update from the outcome.
+
+```ts
+import { AnnotationConsensus } from "@toniadreal/dataquest-task-lifecycle";
+
+const engine = new AnnotationConsensus();
+// Gold tasks calibrate raters; mallory gets 2 of 5 right.
+for (let i = 0; i < 5; i += 1) {
+  engine.registerGoldTask(`gold-${i}`, "cat");
+  engine.submitAnnotation({ taskId: `gold-${i}`, contributorId: "mallory",
+    label: i < 2 ? "cat" : "dog" });
+  engine.submitAnnotation({ taskId: `gold-${i}`, contributorId: "alice", label: "cat" });
+}
+engine.calibration("mallory").reputationSignal;
+// { code: "GOLD_CALIBRATION_DOWNWEIGHT", weight: 0.4, goldAccuracy: 0.4, ... }
+
+engine.submitAnnotation({ taskId: "t2", contributorId: "alice", label: "cat" });
+engine.submitAnnotation({ taskId: "t2", contributorId: "mallory", label: "dog" });
+// consensus "cat" at strength 0.714: raw 1-1, weighted 1 vs 0.4,
+// with mallory named in downweightedRaters.
+
+engine.submitAnnotation({ taskId: "t3", contributorId: "alice", label: "cat" });
+engine.submitAnnotation({ taskId: "t3", contributorId: "bob", label: "dog" });
+// status "tie", label null, tiedLabels ["cat", "dog"], queued TIE.
+engine.adjudicate({ taskId: "t3", adjudicatorId: "judge", label: "dog" });
+```
+
+Honest boundary: kappa measures agreement between raters, not
+correctness — raters can agree and all be wrong, which is what gold
+tasks and adjudication are for. Thresholds, sample minimums, and the
+downweight formula are sample policy, not an annotation standard.
+Ids are caller-declared, not authentication, and state is
+in-process.
+
 ## Agent task harness
 
 `AgentTaskQueue` is the durable execution layer for agent subtasks, built
