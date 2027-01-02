@@ -6995,6 +6995,57 @@ validity are sample policy defaults mirroring common US practice,
 not tax advice and not a filing. Ids are caller-declared, not
 authentication, and state is in-process.
 
+## Gold-standard quality control
+
+`GoldStandardQc` mixes known-answer (gold) tasks blind into
+contributor queues and gates continued assignment on blind accuracy,
+complementing the consensus weighting above: consensus downweights a
+weak rater, the gold gate pauses assignment entirely. Consensus alone
+can be gamed by collusion or shared misunderstanding; gold items
+cannot, because the answer is known before the contributor sees the
+task.
+
+- `planQueue` interleaves gold items evenly at the policy ratio
+  (default 10%, one gold per nine regular tasks), with a
+  per-contributor deficit carry so small queues honor the ratio over
+  time instead of overshooting it. The contributor view carries only
+  an assignment id and a task id: no gold flag, no expected answer.
+  A gold item is never assigned twice to the same contributor, and
+  planning fails atomically with `INSUFFICIENT_GOLD_POOL` when the
+  unused pool cannot cover the ratio.
+- Accuracy is computed over the most recent `windowSize` gold
+  attempts (default 20). Below `minGoldAttempts` (default 5) the
+  status is the named `INSUFFICIENT_GOLD` with a null accuracy; no
+  score is fabricated from a handful of items. Accuracy exactly at
+  the threshold (default 0.8) passes; below it the contributor is
+  paused with `GOLD_ACCURACY_BELOW_GATE` and `planQueue` refuses new
+  work. The gold gate is checked before reputation or consensus
+  considerations: a paused contributor receives no queue regardless
+  of reputation.
+- A paused contributor may appeal. Reinstatement opens a fresh
+  measurement epoch (assignable on probation, accuracy re-earned from
+  zero); upholding keeps the pause in force. Submission receipts and
+  the audit trail record outcomes only; the expected answer never
+  appears in any contributor- or operator-facing surface.
+
+```ts
+import { GoldStandardQc } from "@toniadreal/dataquest-task-lifecycle";
+
+const qc = new GoldStandardQc();
+qc.registerGoldItem({ itemId: "gold-1", expectedAnswer: "cat" });
+const plan = qc.planQueue("alice", regularTaskIds); // 18 tasks -> 2 gold, blind
+qc.submitAnswer(plan.assignments[0].assignmentId, "alice", "cat");
+qc.assessment("alice");
+// { status: "insufficient_gold", reason: "INSUFFICIENT_GOLD", accuracy: null, ... }
+```
+
+Honest boundary: gold items and expected answers are caller-supplied;
+this module generates no annotation content and cannot judge whether
+a gold answer is itself correct. Answer comparison is exact after
+trimming whitespace (case-sensitive), which suits label-style tasks,
+not free text. Contributor ids are caller-declared, not
+authentication, and state is in-process.
+
 ## Agent task harness
 
 `AgentTaskQueue` is the durable execution layer for agent subtasks, built

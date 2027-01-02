@@ -409,3 +409,28 @@ export type {
   TaxReportingPolicy,
   WithholdingReasonCode,
 } from "./taxReporting.js";
+export {
+  DEFAULT_GOLD_STANDARD_QC_POLICY,
+  GoldStandardQc,
+  GoldStandardQcError,
+  resolveGoldStandardQcPolicy,
+} from "./goldStandardQc.js";
+export type {
+  AppealInput,
+  GoldAppeal,
+  GoldAssessment,
+  GoldAuditEntry,
+  GoldAuditType,
+  GoldGateReasonCode,
+  GoldGateStatus,
+  GoldStandardQcErrorCode,
+  GoldStandardQcPolicy,
+  GoldStandardQcStats,
+  OperatorAssignment,
+  PlannedQueue,
+  QueuedAssignment,
+  RegisterGoldItemInput,
+  ResolveAppealInput,
+  ResolvedGoldStandardQcPolicy,
+  SubmissionReceipt,
+} from "./goldStandardQc.js";
